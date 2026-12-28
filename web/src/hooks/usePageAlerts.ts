@@ -8,8 +8,8 @@ import { thisBrowser } from '@/lib/browser-push';
 import { subscribePageAlerts } from '@/lib/live-events';
 
 export interface PageInView {
-  /** Whether the card on the screen has what this one asks. */
-  shows: (cardId: string) => boolean;
+  /** Whether the card on the screen has what this one asks, or what it asks for the day that has come. */
+  shows: (cardId: string, day?: string) => boolean;
   /** Something that fills the window hides the page, such as setup. */
   covered: boolean;
 }
@@ -31,7 +31,7 @@ export function usePageAlerts(page: PageInView, show: (cardIds: string[], days: 
     const choice = chosenAlerts() ?? 'off';
     const inView = choice !== 'off' && !document.hidden && !covered;
     const inUse = inView && document.hasFocus();
-    const readsIt = inUse && cardIds.every(shows);
+    const readsIt = inUse && cardIds.every((id) => shows(id, days[id]));
     const sound = async (): Promise<PageSound> => (choice !== 'sound' || readsIt ? 'off' : (await soundReady()) ? 'ready' : 'blocked');
     void (async () => {
       const [browser, canRing] = await Promise.all([thisBrowser(), sound()]);

@@ -1,6 +1,8 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { namedReply } from '@dusk/shared';
+import { selectionFor } from '@/components/decision/logic';
 import { changeDraft, useDecisionDraft, type DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import type { CameAs } from '@/components/inbox/card-actions';
 import { cardAtWork, dueCard, ownAsk } from '@/components/request/__tests__/request-builders';
@@ -8,13 +10,15 @@ import { piece } from '@/lib/__tests__/work-builders';
 import { api } from '@/lib/api';
 import { askedOn } from '@/lib/card-request';
 import { cardToast } from '@/lib/cardToast';
-import { fileKey, hasUnsentComposerInput, setStagedCardAttachments, sha256Hex } from '@/lib/draft-store';
+import { appendVoiceTranscriptToStoredCardDraft, fileKey, hasUnsentComposerInput, setStagedCardAttachments, sha256Hex } from '@/lib/draft-store';
 import { finishedCard } from '@/lib/finished-card';
 import { askOf, change, outgoing, send, take, TURN_MS, type Outgoing } from '@/lib/outgoing';
 import { startSending } from '@/lib/sending';
+import { buildExpectedReplyItems } from '@/lib/items-seen';
 import type { InboxCard } from '@/lib/types';
+import { rowsOfCard, type CardRow } from '@/lib/urgency';
 import { LOOK_MS, useCardReply, type CardReplyState } from '../useCardReply';
-import { badgesOf, buildExpectedReplyItems, useAnswersOnTheirWay, useOutbox, withAnswersOnTheirWay, type CardOutboxBadge, type OnCard } from '../useOutbox';
+import { badgesOf, messagesOfRow, useAnswersOnTheirWay, useOutbox, withAnswersOnTheirWay, type CardOutboxBadge, type OnCard } from '../useOutbox';
 import { useSendAtOnce } from '../useSendAtOnce';
 import { card } from './card-harness';
 
@@ -1094,5 +1098,266 @@ describe('A card in the list', () => {
     const others = [message('card-2'), message('card-2', { stopped: true, mayHaveArrived: true })];
     const badges = badgesOf([others[0], ...messages.map((more) => message('card-1', more)), others[1]], online);
     expect([badges.get('card-1'), badges.get('card-3'), badges.size]).toEqual([badge, undefined, 2]);
+  });
+});
+
+describe('a row with the questions of one day', () => {
+  const needed = (day: string) => ({ needed: { day, at: null, is: 'by', quote: day, messageId: 'm', saidBy: 'agent' } }) as object;
+  const [now, soon, late] = [item('Red or blue?'), { ...item('Which size?', 'Small'), ...needed('2099-01-05') }, { ...item('Print it?', 'Yes'), ...needed('2099-02-05') }];
+  const size = item('Which size?', 'Small');
+  const poster = (items: InboxCard['items'] = [now, soon, late] as InboxCard['items'], more: Partial<InboxCard> = {}) => linked({ items, body: 'Three things', ...more });
+  /** Its rows, from the first to the last. */
+  const rows = (card = poster()) => rowsOfCard(card) as CardRow[];
+  /** Opens a row, as the list does it: another one starts anew. */
+  let opened = 0;
+  const open = (row: CardRow, anew = true) => act(async () => root.render(<Pane key={anew ? ++opened : opened} shown={row} />));
+  /** What the agent gets of it. */
+  const goes = () => outgoing().map(({ questions, request }) => [questions, request.options.questions, request.to]);
+
+  it('keeps what is typed and pressed on it, and sends it alone', async () => {
+    const [today, january, february] = rows();
+    await open(today);
+    await write('Red, please.');
+    await open(january);
+    expect(box()).toEqual({ note: '', choices: [] });
+    await on(() => pane.decision.setChoice(1, 'default'));
+    await write('Two of them.');
+    await open(february);
+    expect(box()).toEqual({ note: '', choices: [] });
+    await open(january);
+    expect(box()).toEqual({ note: 'Two of them.', choices: [[1, 'default', '']] });
+    await press();
+    expect(goes()).toEqual([[[1], [1], 'decide']]);
+    expect(outgoing()[0].request.options).toMatchObject({ decisions: [{ index: 1 }], note: 'Two of them.', questionsQuoted: ['Which size?'] });
+    expect(box()).toEqual({ note: '', choices: [] });
+    await open(today);
+    expect(box()).toEqual({ note: 'Red, please.', choices: [] });
+    await press();
+    expect(goes()[1]).toEqual([[0], [0], 'reply']);
+    expect(outgoing()[1].text).toContain('Red or blue?');
+  });
+
+  it('keeps its files, and the words that were spoken on it', async () => {
+    vi.spyOn(api, 'uploadFile').mockResolvedValue({ path: '/files/a.png' } as Awaited<ReturnType<typeof api.uploadFile>>);
+    const [today, january] = rows();
+    await open(january);
+    await on(() => pane.reply.addFiles([new File(['x'], 'a.png')]));
+    await on(() => appendVoiceTranscriptToStoredCardDraft('card-1', 'ask-1', 'Medium is better', undefined, undefined, undefined, january.part!.first));
+    await open(today);
+    expect([pane.reply.files, box().note]).toEqual([[], '']);
+    await open(january);
+    expect([pane.reply.files.map(({ name }) => name), pane.reply.askChangedLine, box().note]).toEqual([['a.png'], null, 'Medium is better']);
+    await press();
+    expect(goes()).toEqual([[[1], [1], 'reply']]);
+    expect([pane.reply.files, box().note]).toEqual([[], '']);
+  });
+
+  it('takes its text and files along when its question moves, or its row joins another', async () => {
+    vi.spyOn(api, 'uploadFile').mockResolvedValue({ path: '/files/a.png' } as Awaited<ReturnType<typeof api.uploadFile>>);
+    const [today, january] = rows();
+    await open(today);
+    await write('Red.');
+    await open(january);
+    await write('Medium.');
+    await on(() => pane.reply.addFiles([new File(['x'], 'a.png')]));
+    // The plan reads the card again, and both are for the same day now.
+    const joined = rows(poster([now, item('Which size?', 'Small'), late] as InboxCard['items']))[0];
+    expect(joined.part!.shows).toEqual([0, 1]);
+    await open(joined, false);
+    expect([box(), pane.reply.files.length]).toEqual([{ note: 'Medium.\n\nRed.', choices: [] }, 1]);
+    // And apart again, with the first question on another row.
+    // It was typed for more than what stands here now, so it says that and a press right then sends nothing.
+    await open(rows()[1], false);
+    expect([box(), pane.reply.files.length]).toEqual([{ note: 'Medium.\n\nRed.', choices: [], askChanged: 'text' }, 1]);
+    await press();
+    expect(outgoing()).toEqual([]);
+    expect(vi.mocked(cardToast.warning).mock.lastCall![1]!.description).toMatch(/^Nothing was sent\. Look at/);
+    await open(rows()[0]);
+    expect([box().note, pane.reply.files]).toEqual(['', []]);
+  });
+
+  it('says that its text was for more when one of its questions gets a later day, and sends it after a look', async () => {
+    const both = poster([item('Red or blue?'), item('Who prints it?'), late] as InboxCard['items']);
+    await open(rows(both)[0]);
+    await write('Red.');
+    const apart = rows(poster([{ ...item('Red or blue?'), ...needed('2099-01-05') }, item('Who prints it?'), late] as InboxCard['items']));
+    await open(apart.find((row) => row.part!.shows.includes(1))!, false);
+    expect(box()).toEqual({ note: 'Red.', choices: [], askChanged: 'text' });
+    await press();
+    expect(outgoing()).toEqual([]);
+    const later = performance.now() + LOOK_MS;
+    vi.spyOn(performance, 'now').mockReturnValue(later);
+    await press();
+    expect(goes()).toEqual([[[1], [1], 'reply']]);
+  });
+
+  it('shows and sends the line above its words with its own question, and never with the title of the card', async () => {
+    const summary = 'Three things for the poster';
+    for (const [row, question] of [[rows(poster(undefined, { title: summary, summary }))[1], 'Which size?'], [rows(poster([now, size, late] as InboxCard['items'], { title: summary, summary }))[0], 'Red or blue?']] as const) {
+      await open(row);
+      await write('Ask Dana first.');
+      const { previewText } = pane.reply;
+      expect(namedReply(previewText)).toMatchObject({ question, about: null, words: 'Ask Dana first.' });
+      expect(previewText).not.toMatch(/Three things|Print it/);
+      await press();
+      expect(outgoing().at(-1)!.text).toBe(previewText);
+    }
+  });
+
+  describe('that loses its second question', () => {
+    const together = rows(poster([now, item('Which size?', 'Small'), late] as InboxCard['items']))[0];
+    beforeEach(() => {
+      setStagedCardAttachments('card-1', null);
+      vi.spyOn(api, 'uploadFile').mockResolvedValue({ path: '/files/a.png' } as Awaited<ReturnType<typeof api.uploadFile>>);
+    });
+    const attach = (name = 'a.png') => on(() => pane.reply.addFiles([new File(['x'], name)]));
+    const speak = () => on(() => appendVoiceTranscriptToStoredCardDraft('card-1', 'ask-1', 'Medium.', undefined, undefined, undefined, 0));
+
+    it.each<[string, () => Promise<void>, string]>([['typed', () => write('Medium.'), 'text'], ['spoken', speak, 'text'], ['attached', attach, 'files']])(
+      'says that what was %s there was for something else until it has it again', async (_how, put, mark) => {
+        await open(together);
+        await put();
+        expect(pane.reply.askChangedLine).toBeNull();
+        await open(rows()[0], false);
+        expect(pane.reply.askChangedLine).toBe(mark);
+        await press();
+        expect(outgoing()).toEqual([]);
+        // Another row in between, and back.
+        await open(rows()[1]);
+        expect([box().note, pane.reply.files.length, pane.reply.askChangedLine]).toEqual(['', 0, null]);
+        await open(rows()[0]);
+        expect(pane.reply.askChangedLine).toBe(mark);
+        await open(together, false);
+        expect(pane.reply.askChangedLine).toBeNull();
+        await press();
+        expect(goes()).toEqual([[[0, 1], [0, 1], 'reply']]);
+      }
+    );
+
+    it('takes the mark away where the question comes back on the other row', async () => {
+      await open(together);
+      await write('Medium.');
+      await attach();
+      await open(rows()[0], false);
+      await open(rows()[1]);
+      await open(together, false);
+      expect([box(), pane.reply.files.length, pane.reply.askChangedLine]).toEqual([{ note: 'Medium.', choices: [] }, 1, null]);
+    });
+
+    it('goes by what is typed and attached since', async () => {
+      await open(together);
+      await write('Medium.');
+      await attach();
+      await open(rows()[0], false);
+      await write('Red.');
+      await attach('b.png');
+      expect(pane.reply.askChangedLine).toBeNull();
+      await press();
+      expect(goes()).toEqual([[[0], [0], 'reply']]);
+    });
+
+    it('also after two rows had joined there', async () => {
+      await open(rows()[1]);
+      await write('Medium.');
+      await open(together, false);
+      await write('Medium for the size.');
+      await open(rows()[0], false);
+      expect(box()).toEqual({ note: 'Medium for the size.', choices: [], askChanged: 'text' });
+      await press();
+      expect(outgoing()).toEqual([]);
+    });
+  });
+
+  it('sends a pressed word for its own question, and leaves the words and the button of the other row', async () => {
+    const says = (word: string, does: string, more: object = {}) => ({ ...item(`Say "${word}" to have ${does}.`, ''), words: [{ label: word, says: word, confirm: false }], ...more });
+    const two = poster([says('fix it', 'the repair built'), says('check it', 'the page tested', needed('2099-01-05'))] as InboxCard['items']);
+    const [today, january] = rows(two);
+    await open(today);
+    await write('Ask Dana first.');
+    await open(january);
+    expect(pane.decision.rows.map(({ index, presses }) => [index, presses.map(({ label }) => label)])).toEqual([[1, ['check it']]]);
+    const [asked] = pane.decision.rows;
+    await act(async () => void (await pane.sendAtOnce([selectionFor(asked, asked.presses[0], pane.decision.draft)])));
+    expect(goes()).toEqual([[[1], [1], 'decide']]);
+    expect(outgoing()[0].request.options).toMatchObject({ decisions: [{ index: 1, choice: 'override', overrideText: 'check it', quoted: true }] });
+    expect(outgoing()[0].text).not.toMatch(/fix it|Dana/);
+    await open(today);
+    expect(box()).toEqual({ note: 'Ask Dana first.', choices: [] });
+    expect(pane.decision.pending.map(({ index, presses }) => [index, presses.map(({ label }) => label)])).toEqual([[0, ['fix it']]]);
+  });
+
+  it('sends at once what is typed after its questions changed', async () => {
+    const [today] = rows();
+    await open(today);
+    await open(rows(poster([now, item('Which size?', 'Small'), late] as InboxCard['items']))[0], false);
+    await write('Red and medium.');
+    await press();
+    await open(today, false);
+    await write('Red.');
+    await press();
+    expect(goes()).toEqual([[[0, 1], [0, 1], 'reply'], [[0], [0], 'reply']]);
+  });
+
+  it('still sends for its own question once words have settled that', async () => {
+    const two = [now, soon] as InboxCard['items'];
+    const row = rows(poster(two))[1];
+    await open(row);
+    await write('Medium.');
+    const answered = { choice: 'override', text: 'Medium', by: 'words', answeredAt: '2026-12-24T09:00:00.000Z' };
+    const metadata = { ...poster().metadata, answeredDecisions: { askMessageId: 'ask-1', items: { 1: answered } } } as unknown as InboxCard['metadata'];
+    await open({ ...poster(two, { metadata }), part: row.part } as CardRow, false);
+    expect(box().note).toBe('Medium.');
+    await press();
+    expect(goes()).toEqual([[[1], [1], 'reply']]);
+  });
+
+  it('keeps the files of both rows when they join', async () => {
+    vi.spyOn(api, 'uploadFile').mockResolvedValue({ path: '/files/a.png' } as Awaited<ReturnType<typeof api.uploadFile>>);
+    setStagedCardAttachments('card-1', null);
+    const [today, january] = rows();
+    await open(today);
+    await on(() => pane.reply.addFiles([new File(['x'], 'today.png')]));
+    await open(january);
+    await on(() => pane.reply.addFiles([new File(['x'], 'january.png')]));
+    await open(rows(poster([now, item('Which size?', 'Small'), late] as InboxCard['items']))[0], false);
+    expect(pane.reply.files.map(({ name }) => name).sort()).toEqual(['january.png', 'today.png']);
+  });
+
+  it('loses no text when its questions are dealt with elsewhere, and says that it was for something else', async () => {
+    await open(rows()[1]);
+    await write('Medium.');
+    const metadata = { answeredDecisions: { askMessageId: 'ask-1', items: { 1: { choice: 'default', text: '', answeredAt: '2026-12-24T09:00:00.000Z' } } } } as unknown as InboxCard['metadata'];
+    await open(rows(poster(undefined, { metadata: { ...poster().metadata, ...metadata } }))[0]);
+    expect(box()).toEqual({ note: 'Medium.', choices: [], askChanged: 'text' });
+  });
+
+  it('keeps its text in the open box when the agent asks in other words, and says so', async () => {
+    const asked = (body: string) => rows(poster(undefined, { body }));
+    await open(asked('Three things')[0]);
+    await write('Red.');
+    await open(asked('Three things')[1]);
+    await write('Medium.');
+    await open(asked('Three things, once more')[1], false);
+    expect(box()).toEqual({ note: 'Red.\nMedium.', choices: [], askChanged: 'text' });
+    await open(asked('Three things, once more')[0]);
+    expect(box().note).toBe('');
+  });
+
+  it('holds nothing back on another row, and Edit takes only what was written there', async () => {
+    vi.stubGlobal('navigator', { onLine: false });
+    const [today, january] = rows();
+    await open(today);
+    await write('Red.');
+    await press();
+    await open(january);
+    await write('Medium.');
+    await press();
+    const [first, second] = outgoing();
+    change(first.id, (one) => ({ ...one, stopped: true }));
+    expect(badgesOf(messagesOfRow(outgoing(), january, rows()), true).get('card-1')?.status).toBe('sending');
+    expect(badgesOf(messagesOfRow(outgoing(), today, rows()), true).get('card-1')?.status).toBe('failed');
+    await open(today);
+    await edit(first);
+    expect([box().note, outgoing().map(({ id }) => id)]).toEqual(['Red.', [second.id]]);
   });
 });

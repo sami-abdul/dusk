@@ -50,6 +50,8 @@ export interface DecisionRequestPayload {
   toRead?: readonly number[];
   /** The words of the message may move an item although it has an answer. The card stays open until they are read. Never from a page. */
   mayMove?: boolean;
+  /** The questions of the row that it was sent from, on a card whose questions stand under several days. */
+  questions?: readonly number[];
   /** Answers to words of the agent that the card shows as other questions by now. Never from a page. */
   named?: readonly NamedAnswer[];
   /** Where the page had the question of an answer, by its place now, when that is another one. Never from a page. */

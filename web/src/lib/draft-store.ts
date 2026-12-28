@@ -5,6 +5,7 @@ import { holdsUnstored, readShared, share, sharedUnder, subscribeShared } from '
 import { groupByNow, readGroups, resolveFilter } from './groups';
 import { holdsFiles } from './outgoing';
 import type { CommsItem, DashboardSnapshot, InboxCard } from './types';
+import { lacksSome, placeKey, type CardPart } from './urgency';
 
 // The hashes have to equal the server's, so both sides use the shared ones.
 export { sha256Hex, simpleTextHash } from '@dusk/shared';
@@ -260,6 +261,8 @@ export interface AttachmentReminder {
 export interface StagedCardAttachments {
   /** The ask they were chosen for, as `askOf` names it. They stay when the agent asks again, and the box says so. */
   ask: string | null;
+  /** The questions of the row that they were chosen on, once that has lost one of them. The box says so until it has them all again. */
+  chosenFor?: number[];
   files: File[];
   uploads: Record<string, UploadState>;
   lane: 'min' | 'max' | null;
@@ -269,7 +272,10 @@ export interface StagedCardAttachments {
 }
 
 const STAGED_PREFIX = 'ci.staged.';
+/** By the ID of the card, and on a card with a row for each of several days by a question of the row, as `placeKey` names it. */
 const stagedAttachmentsByCard = new Map<string, StagedCardAttachments>();
+/** The card that such a name is for. */
+const cardOfPlace = (key: string): string => key.replace(/~\d+$/, '');
 const stagedListeners = new Set<() => void>();
 
 export function subscribeStagedCards(listener: () => void): () => void {
@@ -277,8 +283,45 @@ export function subscribeStagedCards(listener: () => void): () => void {
   return () => stagedListeners.delete(listener);
 }
 
+/** The names of what is staged for a card, or for one row of it. */
+function stagedPlaces(cardId: string, part?: CardPart): string[] {
+  if (part) return part.shows.map((question) => placeKey(cardId, question));
+  const others = [...stagedAttachmentsByCard.keys(), ...collectScopedDraftKeys(`${STAGED_PREFIX}${cardId}~`).map((key) => key.slice(STAGED_PREFIX.length))];
+  return [...new Set([cardId, ...others.filter((key) => key !== cardId && cardOfPlace(key) === cardId)])];
+}
+
+const withPlaces = (places: readonly number[]) => (places.length > 0 ? { chosenFor: [...new Set(places)] } : {});
+
+/** The last answer for each box that holds what was staged for several rows, so that it is the same one while nothing changed. */
+const joined = new Map<string, { of: StagedCardAttachments[]; all: StagedCardAttachments }>();
+
+const asOne = (of: readonly StagedCardAttachments[]): StagedCardAttachments => ({
+  // Files from another row are to be looked at before they go out here.
+  ask: null,
+  ...withPlaces(of.flatMap(({ chosenFor }) => chosenFor ?? [])),
+  files: [...new Map(of.flatMap(({ files }) => files).map((file) => [fileKey(file), file])).values()],
+  uploads: Object.assign({}, ...of.map(({ uploads }) => uploads)),
+  lane: of.find(({ lane }) => lane)?.lane ?? null,
+  missing: of.flatMap(({ missing }) => missing ?? []),
+  group: of.find(({ group }) => group)?.group ?? null,
+});
+
+/** What is staged for a card, or for the questions of one row of it. */
+export function getStagedCardAttachments(cardId: string, part?: CardPart): StagedCardAttachments | null {
+  const home = placeKey(cardId, part?.first);
+  const places = stagedPlaces(cardId, part).filter((key) => readStaged(key));
+  const of = places.map((key) => readStaged(key)!);
+  if (of.length === 0 || (of.length === 1 && places[0] === home)) return of[0] ?? null;
+  const key = `${home} ${part?.shows.join() ?? ''}`;
+  const last = joined.get(key);
+  if (last && last.of.length === of.length && last.of.every((one, at) => one === of[at])) return last.all;
+  const all = asOne(of);
+  joined.set(key, { of, all });
+  return all;
+}
+
 /** After a reload a name is a reminder, never proof of a usable upload. */
-export function getStagedCardAttachments(cardId: string): StagedCardAttachments | null {
+function readStaged(cardId: string): StagedCardAttachments | null {
   const existing = stagedAttachmentsByCard.get(cardId);
   if (existing) return existing;
   try {
@@ -288,6 +331,7 @@ export function getStagedCardAttachments(cardId: string): StagedCardAttachments 
     if (!Array.isArray(saved.attachments)) return null;
     const staged: StagedCardAttachments = {
       ask: saved.ask ?? null,
+      ...withPlaces(Array.isArray(saved.chosenFor) ? saved.chosenFor.filter(Number.isInteger) : []),
       files: [],
       uploads: {},
       lane: saved.lane === 'min' || saved.lane === 'max' ? saved.lane : null,
@@ -301,7 +345,30 @@ export function getStagedCardAttachments(cardId: string): StagedCardAttachments 
   }
 }
 
-export function setStagedCardAttachments(cardId: string, state: StagedCardAttachments | null): void {
+/** Stages this for a card, or for one row of it, in place of all that was staged there. */
+export function setStagedCardAttachments(cardId: string, state: StagedCardAttachments | null, part?: CardPart): void {
+  const home = placeKey(cardId, part?.first);
+  for (const key of stagedPlaces(cardId, part)) if (key !== home && readStaged(key)) writeStaged(key, null);
+  writeStaged(home, state);
+}
+
+/**
+ * What was staged on the row that a person looks at goes along when its questions become others, and stands with what the row it joins
+ * had. Files that were chosen for a question that this row does not have say so, to be looked at before they go out here.
+ */
+export function carryStaged(cardId: string, before: CardPart | undefined, now: CardPart | undefined): void {
+  const home = placeKey(cardId, now?.first);
+  const places = stagedPlaces(cardId, before).filter((key) => readStaged(key));
+  const isLost = lacksSome(before, now);
+  if (places.length === 0 || (!isLost && places.every((key) => key === home))) return;
+  const staged = getStagedCardAttachments(cardId, before)!;
+  for (const key of places) writeStaged(key, null);
+  const there = getStagedCardAttachments(cardId, now);
+  const mine = { ...staged, ...withPlaces([...staged.chosenFor ?? [], ...(isLost ? before!.shows : [])]) };
+  setStagedCardAttachments(cardId, there ? asOne([mine, there]) : mine, now);
+}
+
+function writeStaged(cardId: string, state: StagedCardAttachments | null): void {
   const key = STAGED_PREFIX + cardId;
   if (!state || (!state.files.length && !state.missing?.length && !state.lane)) {
     stagedAttachmentsByCard.delete(cardId);
@@ -317,7 +384,7 @@ export function setStagedCardAttachments(cardId: string, state: StagedCardAttach
     try {
       // File contents, upload paths and error details stay in memory only.
       window.sessionStorage.setItem(key, JSON.stringify({
-        ask: state.ask, lane: state.lane, attachments, ...(state.group ? { group: state.group } : {}),
+        ask: state.ask, chosenFor: state.chosenFor, lane: state.lane, attachments, ...(state.group ? { group: state.group } : {}),
       }));
     } catch {
       // The in-memory record still prevents an automatic reload.
@@ -330,7 +397,7 @@ export function setStagedCardAttachments(cardId: string, state: StagedCardAttach
 export function updateStagedUpload(file: File, upload: UploadState) {
   for (const [cardId, current] of stagedAttachmentsByCard) {
     if (!current.files.includes(file)) continue;
-    setStagedCardAttachments(cardId, { ...current, uploads: { ...current.uploads, [fileKey(file)]: upload } });
+    writeStaged(cardId, { ...current, uploads: { ...current.uploads, [fileKey(file)]: upload } });
   }
 }
 
@@ -377,14 +444,14 @@ export function writeCardDraft(key: string, value: string | null): void {
 export const cardsWithInput = (): string[] => [
   ...sharedUnder(BOX_PREFIX).keys(),
   ...collectScopedDraftKeys(BOX_PREFIX).map((key) => key.slice(BOX_PREFIX.length)),
-  ...stagedAttachmentsByCard.keys(),
+  ...[...stagedAttachmentsByCard.keys()].map(cardOfPlace),
 ];
 
 /** The cards whose ID begins like this and that hold something typed, chosen or attached, open or not. */
 export function cardsWithDrafts(prefix: string): string[] {
   const ids = [
     ...cardsWithInput(),
-    ...collectScopedDraftKeys(STAGED_PREFIX).map((key) => key.slice(STAGED_PREFIX.length)),
+    ...collectScopedDraftKeys(STAGED_PREFIX).map((key) => cardOfPlace(key.slice(STAGED_PREFIX.length))),
   ];
   return [...new Set(ids.filter((id) => id.startsWith(prefix)))];
 }
@@ -394,7 +461,7 @@ export function cardsWithDrafts(prefix: string): string[] {
  * box outlasts it. Files that were attached for something that is over hold nothing up, unless its card is still open here.
  */
 export function hasUnsentComposerInput(): boolean {
-  const holds = (cardId: string) => !endsTyped(standsHere(cardId));
+  const holds = (place: string) => !endsTyped(standsHere(cardOfPlace(place)));
   if (memoryDrafts.size || [...stagedAttachmentsByCard.keys()].some(holds) || holdsUnstored() || holdsFiles()) return true;
   if (typeof window === 'undefined') return false;
   try {
@@ -423,7 +490,9 @@ export function appendVoiceTranscriptToStoredCardDraft(
   /** What the card is called, for the day when it is gone. */
   title?: string,
   /** The group the card stood in, for the day when it is gone or hidden. */
-  group?: string | null
+  group?: string | null,
+  /** The first question of the row they were spoken on. */
+  home = 0
 ): void {
   const key = draftStorageKey(cardId);
   const clean = transcript.trim();
@@ -434,6 +503,7 @@ export function appendVoiceTranscriptToStoredCardDraft(
       askMessageId?: string | null;
       rows?: Record<string, unknown>;
       note?: string;
+      notes?: Record<string, { note?: string }>;
       reopened?: number[];
       question?: string;
       askChanged?: string;
@@ -451,7 +521,10 @@ export function appendVoiceTranscriptToStoredCardDraft(
       if (existing && typeof existing === 'object') parsed = existing;
     }
     const otherAsk = (parsed.askMessageId ?? null) !== (askMessageId ?? null) || Boolean(question && parsed.question && parsed.question !== question);
-    const currentNote = typeof parsed.note === 'string' ? parsed.note : '';
+    // For a newer ask all that is typed is one text.
+    const ofRow = home > 0 && !otherAsk;
+    const typed = ofRow ? parsed.notes?.[home]?.note : parsed.note;
+    const currentNote = typeof typed === 'string' ? typed : '';
     const nextNote = currentNote
       ? `${currentNote}${/\s$/.test(currentNote) ? '' : ' '}${clean}`
       : clean;
@@ -462,7 +535,8 @@ export function appendVoiceTranscriptToStoredCardDraft(
         ...parsed,
         askMessageId: parsed.askMessageId ?? null,
         rows: parsed.rows ?? {},
-        note: nextNote,
+        note: ofRow ? parsed.note ?? '' : nextNote,
+        ...(ofRow && { notes: { ...parsed.notes, [home]: { ...parsed.notes?.[home], note: nextNote } } }),
         reopened: Array.isArray(parsed.reopened) ? parsed.reopened : [],
         ...(otherAsk ? { askChanged: parsed.askChanged ?? 'text' } : {}),
         title: parsed.title ?? title,
@@ -496,9 +570,9 @@ export function syncCardGroupMetadata(cardId: string, group: string | null): voi
   updateRaw(earlierDraft(key), (updated) => {
     try { window.sessionStorage.setItem(key, updated); } catch { /* ignore storage errors */ }
   });
-  const staged = getStagedCardAttachments(cardId);
-  if (staged && (staged.group ?? null) !== next) {
-    setStagedCardAttachments(cardId, { ...staged, group: next });
+  for (const place of stagedPlaces(cardId)) {
+    const staged = readStaged(place);
+    if (staged && (staged.group ?? null) !== next) writeStaged(place, { ...staged, group: next });
   }
 }
 

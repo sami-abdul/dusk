@@ -15,7 +15,7 @@ import { withTypedAnswers } from './answers/numbered.js';
 import { AnswerReader, closedByWords, isClosedByWords, type WordsOnTheirWay } from './answers/reader.js';
 import { answerPrompt, answerSchema, answerValidator, type ReadAnswer } from './answers/question.js';
 import { allItems, laidOn, whatSays } from './asks/laid.js';
-import { withAnswersAsSeen } from './asks/as-seen.js';
+import { goneFrom, rowNow, withAnswersAsSeen } from './asks/as-seen.js';
 import { withReading } from './asks/on-card.js';
 import { personTimeZone } from './person-time.js';
 import { ANSWER_SCHEMA, answerValidator as askValidator, asWritten, type ThreadMessage } from './asks/question.js';
@@ -68,6 +68,7 @@ import {
   finishedReplyRequestSchema,
   LATER_ACTIVITY_CODE,
   takeDefaultRequestSchema,
+  closeQuestionsRequestSchema,
   undoMoveRequestSchema,
   type CardExpectations,
 } from '@dusk/shared/schemas';
@@ -1589,6 +1590,18 @@ export async function createApp(opts?: {
       [text, ...[...quotes].map((quote) => `[Re: ${quote}]\n\n${text}`), withReplyContext(ask, text, true, siblings, { timeZone: personTimeZone() })]);
   }
 
+  /** The questions that words typed on one row of a card are about: those of the row that are still open. */
+  function askedThere(card: InboxCard, questions: readonly number[] = []): number[] {
+    const answered = extractValidAnsweredDecisions(card);
+    const there = questions.filter((index) => index >= 0 && index < allItems(card).length);
+    const open = there.filter((index) => !answered[index]);
+    return open.length ? open : there;
+  }
+  /** Every other question of the card, as one that such words leave alone. */
+  const leftAlone = (card: InboxCard, questions: readonly number[] | undefined): Record<number, null> =>
+    Object.fromEntries(questions?.length ? allItems(card).flatMap((_, index) => (questions.includes(index) ? [] : [[index, null]])) : []);
+
+
   /**
    * An answer to the card of a paired link, as it goes out: with a quote of its ask when the agent needs one. `bare`: it does not say
    * what it is for.
@@ -1867,6 +1880,8 @@ export async function createApp(opts?: {
   pages.onCount = updateFastWatchLoop;
   /** The cards with an answer on its way. A card takes one at a time, whichever way it goes. */
   const inFlightCardMutations = new Set<string>();
+  /** The questions of these cards that a press answers. The other questions can be closed meanwhile. */
+  const answersOnTheirWay = new Map<string, number[]>();
   const inFlightCommsMutations = new Set<string>();
   const inFlightDraftConfirmKeys = new Set<string>();
   const inFlightSettleThreads = new Set<string>();
@@ -2251,10 +2266,15 @@ export async function createApp(opts?: {
   type CardReply = z.infer<typeof cardReplyRequestSchema>;
 
   /** Whether a reply leaves its card open: its sender says so, more than one question waits, or its words ask something back. */
-  function leavesOpen(card: InboxCard, { message, markDone, confirmSent }: CardReply): boolean {
+  function leavesOpen(card: InboxCard, { message, markDone, confirmSent, questions }: CardReply): boolean {
     // Native T3 runtime requests (secret_request / user_input_request / approval_request) stay
     // open across plain chat replies and resolve only when T3 records a terminal item state.
     if (card.metadata?.t3RuntimeRequest || !markDone) return true;
+    // Words on one row of a card never settle what another row asks.
+    if (!confirmSent && questions?.length) {
+      const answered = extractValidAnsweredDecisions(card);
+      if (allItems(card).some((_, index) => !answered[index] && !questions.includes(index))) return true;
+    }
     // One reply in words does not settle several questions.
     if (!confirmSent && store.asksSeveral(card)) return true;
     const all = allItems(card).length;
@@ -2273,17 +2293,17 @@ export async function createApp(opts?: {
    * Has a plan read the words of a reply that goes out now, where one can. `closes` is what the word rules say, and `note` is
    * what the card closes with then. Null for a draft that went out, since that is a button.
    */
-  const readWords = (card: InboxCard, { message, confirmSent }: CardReply, pressMs: number, closes: boolean, note: string) => (confirmSent ? null
+  const readWords = (card: InboxCard, { message, confirmSent, questions }: CardReply, pressMs: number, closes: boolean, note: string) => (confirmSent ? null
     : answers.begin(card, message, new Date(pressMs).toISOString(), {
       closes,
       close: (messageId, at) => {
         store.replyLeavesOpen(card.threadId!, messageId, null);
         finish(card, note, at);
       },
-    }));
+    }, questions?.length ? { toRead: questions, mayMove: false, wordsAlone: true, row: questions, pressed: leftAlone(card, questions) } : null));
 
   /** Whether a card still shows the items its sender saw, as the rules found them. In which words a plan has read them is all the same here. */
-  const showsSameItems = (card: InboxCard, { expectedItems, expectedItemHashes }: CardReply) =>
+  const showsSameItems = (card: InboxCard, { expectedItems, expectedItemHashes }: Pick<CardReply, 'expectedItems' | 'expectedItemHashes'>) =>
     (!expectedItems || (card.items.length === expectedItems.length && card.items.every((item, idx) => {
       const seen = expectedItems[idx];
       return hashDecisionItem(item) === hashDecisionItem(seen) || (
@@ -3194,7 +3214,7 @@ export async function createApp(opts?: {
   app.post('/api/cards/:id/reply', { preSerialization: sayOutcome }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const sentByPage = cardReplyRequestSchema.parse(req.body);
-    const body = withKnownLane(sentByPage);
+    let body: CardReply & { named?: readonly NamedAnswer[] } = withKnownLane(sentByPage);
     const pressMs = pressedAt(body);
 
     if (inFlightCardMutations.has(id)) {
@@ -3226,6 +3246,10 @@ export async function createApp(opts?: {
       const earlier = body.confirmSent && !consent ? null : await earlierTry(req, reply, attempt);
       if (earlier === 'answered') return reply;
       const card = store.getCardById(id);
+      if (card && body.questions?.length) {
+        const row = rowNow(card, body.questions, body.questionsQuoted);
+        body = { ...body, questions: row, named: goneFrom(card, row, body.questionsQuoted) };
+      }
       if (earlier && earlier.state !== 'absent') {
         const itemsChanged = card !== null && !showsSame(card);
         const { sent } = earlier;
@@ -3363,12 +3387,13 @@ export async function createApp(opts?: {
       const sentWords = (newer = false) => draft && body.confirmSent && body.message.trim() === 'Confirmed sent.'
         ? withParts(noteWords(draft, { newer })) : finalMessage;
       finalMessage = sentWords();
-      const alike = wordingsOf(card, unquotedMessage, []);
+      // Of a row with several questions an earlier try named the one that was the first open one then.
+      const alike = [...new Set([[], ...(body.questions ?? []).map((index) => [index])].flatMap((places) => wordingsOf(card, unquotedMessage, places)))];
       if (source) {
         const closes = !isMore && !leavesOpen(card, body);
         if (!environments.keepsBack(source, isMore)) words = readWords(card, body, pressMs, closes, unquotedMessage);
         const keptOpen = !isMore && (!closes || Boolean(words?.keepsOpen));
-        const answer = body.confirmSent ? { words: finalMessage, bare: finalMessage === unquotedMessage } : linkedAnswer(card, finalMessage, [], body);
+        const answer = body.confirmSent ? { words: finalMessage, bare: finalMessage === unquotedMessage } : linkedAnswer(card, finalMessage, askedThere(card, body.questions), body);
         finalMessage = answer.words;
         const sent = await sendOverLink(req, reply, {
           card, source, attempt, ids, earlier, ...answer, alike: body.confirmSent ? [] : alike, leavesOpen: keptOpen || isMore,
@@ -3428,7 +3453,7 @@ export async function createApp(opts?: {
         return reply.code(403).send({ error: 'Thread is excluded by policy' });
       }
       if (!body.confirmSent && body.message !== 'Confirmed sent.') {
-        finalMessage = await contextualReply(card, finalMessage, [], body);
+        finalMessage = await contextualReply(card, finalMessage, askedThere(card, body.questions), body);
       }
       const preDispatchCard = store.getCardById(id);
       if (rejectStaleReply(preDispatchCard)) return reply;
@@ -3850,6 +3875,7 @@ export async function createApp(opts?: {
       return reply.code(409).send({ error: 'Another decision is already in flight for this card', repeat: true });
     }
     inFlightCardMutations.add(id);
+    answersOnTheirWay.set(id, (pressed.decisions ?? []).map(({ index }) => index));
     const heldDraftConfirmKeys: string[] = [];
     let words: ReturnType<typeof answers.begin> | null = null;
     try {
@@ -3866,7 +3892,14 @@ export async function createApp(opts?: {
       const all = allItems(card);
       /** What was pressed, for the questions that the card has. */
       const bodyFor = (now: InboxCard) => {
-        const typed = withTypedAnswers(now, withAnswersAsSeen(now, pressed));
+        const placed = withAnswersAsSeen(now, pressed);
+        // A question of the row can stand at another place in a newer reading, or be several.
+        const at = [...Object.keys(placed.seenAt ?? {}).map(Number), ...placed.named?.flatMap(({ settles, touches }) => [...settles, ...touches]) ?? []];
+        const row = !pressed.questions?.length ? pressed.questions
+          : [...new Set([...rowNow(now, pressed.questions, pressed.questionsQuoted)!.filter((index) => index >= 0 || at.length === 0), ...at])];
+        const typed = withTypedAnswers(now, { ...placed, questions: row });
+        /** What the note says is for the questions of its row alone. */
+        const isOfRow = (index: number) => !row?.length || row.includes(index);
         const { items: answered } = extractDecisionProgress(now);
         // A line of the note with the number of a question counts more than what was typed on it, also where that names the agent's words.
         const isLeft = (index: number) => !typed.typed?.includes(index) && typed.decisions.some((one) => one.index === index);
@@ -3875,7 +3908,7 @@ export async function createApp(opts?: {
         // What was typed for a part of a question can answer all of it. Only a plan can tell.
         const partly = (named ?? []).flatMap(({ choice, touches }) => (choice === 'override' ? touches : []))
           .filter((index) => !answered[index] && !typed.decisions.some((one) => one.index === index));
-        return { ...typed, named, toRead: [...new Set([...typed.toRead ?? [], ...partly])], mayMove: typed.mayMove === true && answers.waitsForMove(now) };
+        return { ...typed, named, toRead: [...new Set([...typed.toRead?.filter(isOfRow) ?? [], ...partly])], mayMove: typed.mayMove === true && answers.waitsForMove(now) };
       };
       const body = bodyFor(card);
       const source = linkedSource(card);
@@ -4054,8 +4087,8 @@ export async function createApp(opts?: {
             finish(card, note, at);
           },
         }, {
-          toRead: body.toRead ?? [], mayMove: body.mayMove, movesOne: (body.moved?.length ?? 0) > 0,
-          pressed: Object.fromEntries(body.decisions.map(({ index }) => [index, answered[index]?.text ?? null])),
+          toRead: body.toRead ?? [], mayMove: body.mayMove, movesOne: (body.moved?.length ?? 0) > 0, row: body.questions,
+          pressed: { ...leftAlone(card, body.questions), ...Object.fromEntries(body.decisions.map(({ index }) => [index, answered[index]?.text ?? null])) },
         });
       }
       if (source && !arrived) {
@@ -4165,6 +4198,8 @@ export async function createApp(opts?: {
               resolutionNote: note,
               resolvedAt: sentAt,
             });
+            // The person closed the other questions while this answer went out, so it was the last one after all.
+            if (!composed.allResolved && card.threadId && messageId) store.replyLeavesOpen(card.threadId, messageId, null);
             resolvedNow = true;
           }
           approveSentBroughtDrafts();
@@ -4186,7 +4221,8 @@ export async function createApp(opts?: {
       answers.notePress(on, messageId, composed.message, new Date(pressMs).toISOString(), sent.decisions.map(({ index }) => index),
         new Map(sent.decisions.flatMap(({ index, choice, until }) => (choice === 'hold' && until ? [[index, until] as const] : []))));
       if (messageId) words?.sent(messageId, sentAt ?? new Date(pressMs).toISOString());
-      if (source && composed.allResolved) environments.answered(source);
+      if (messageId && !words) answers.noteRow(on, { messageId, text: composed.message, at: new Date(pressMs).toISOString() }, sent.questions);
+      if (source && (composed.allResolved || resolvedNow)) environments.answered(source);
 
       store.recordAudit({
         action: 'card_decide',
@@ -4218,6 +4254,7 @@ export async function createApp(opts?: {
     } finally {
       words?.over();
       for (const k of heldDraftConfirmKeys) inFlightDraftConfirmKeys.delete(k);
+      answersOnTheirWay.delete(id);
       inFlightCardMutations.delete(id);
     }
   });
@@ -4591,6 +4628,55 @@ export async function createApp(opts?: {
     asks.takeDayOff(id, index, day);
     store.reconcileWorkstreamsFromOpenCards();
     store.recordAudit({ action: 'undo_move', targetType: 'card', targetId: id, summary: `Back to its own date: ${card.title}`, detail: null });
+    return { ok: true, snapshot: sync.emitSnapshot() };
+  });
+
+  /** The person closes the questions of one day and not the card. The agent hears nothing of it, as when they close a card. */
+  app.post('/api/cards/:id/close-questions', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const { questions, undo, expectedAskMessageId, expectedItems, expectedItemHashes } = closeQuestionsRequestSchema.parse(req.body);
+    const card = store.getCardById(id);
+    if (!card) return reply.code(404).send({ error: 'Card not found' });
+    if (questions.some(({ index }) => answersOnTheirWay.get(id)?.includes(index))) {
+      return reply.code(409).send({ error: 'An answer to this question is on its way. Try again in a moment.' });
+    }
+    const all = allItems(card);
+    const progress = extractDecisionProgress(card);
+    const { items, revisions } = progress;
+    const isAsShown = card.status === 'open' && (card.askMessageId ?? null) === (expectedAskMessageId ?? null) &&
+      showsSameItems(card, { expectedItems, expectedItemHashes }) && questions.every(({ index, revision }) =>
+        all[index] && (revisions[index] ?? null) === revision && (undo ? Boolean(items[index]?.closed) : !items[index]));
+    if (!isAsShown) return reply.code(409).send({ error: 'This card changed meanwhile. Look at it again.' });
+    const chosen = new Set(questions.map(({ index }) => index));
+    if (!undo && all.every((_, index) => items[index] || chosen.has(index))) {
+      return reply.code(409).send({ error: 'Nothing else is open on this card any more. Close the card itself.' });
+    }
+    const at = new Date().toISOString();
+    const held = { ...progress.held };
+    const moved = { ...progress.moved };
+    for (const index of chosen) {
+      if (undo) {
+        const { closed } = items[index]!;
+        if (closed?.held) held[index] = at;
+        if (closed?.moved) moved[index] = closed.moved;
+        delete items[index];
+      } else {
+        items[index] = {
+          choice: 'done', text: 'Closed without an answer', answeredAt: at, itemHash: hashDecisionItem(all[index]),
+          itemNumber: shownNumber(all[index], index) ?? index + 1, closed: { held: held[index], moved: moved[index] },
+        };
+        delete held[index];
+        delete moved[index];
+      }
+      revisions[index] = at;
+    }
+    store.updateCardMetadata(id, { ...card.metadata, answeredDecisions: { ...progress, items, revisions, held, moved } });
+    store.reconcileWorkstreamsFromOpenCards();
+    store.recordAudit({
+      action: 'card_status_change', targetType: 'card', targetId: id,
+      summary: undo ? `Opened again in part: ${card.title}` : `Closed in part: ${card.title}`, detail: null,
+    });
+    environments.cardsMoved();
     return { ok: true, snapshot: sync.emitSnapshot() };
   });
 

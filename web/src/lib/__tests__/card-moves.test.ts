@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import type { CardStateSnapshot } from '@/lib/api';
-import { lastMoveAt, moveCards, noticesWithRoom, openAgain, openCardsWith, prioritizeCard, sayAnswered, sayMoved, takeBackLast, takesBackNext } from '@/lib/card-moves';
+import { closeQuestions, lastMoveAt, moveCards, noticesWithRoom, openAgain, openCardsWith, prioritizeCard, sayAnswered, sayMoved, takeBackLast, takesBackNext } from '@/lib/card-moves';
 import { extractCardToastData } from '@/lib/cardToast';
 import { change, send, take } from '@/lib/outgoing';
 import type { CardStatus, DashboardSnapshot, InboxCard, PreferenceRule } from '@/lib/types';
@@ -68,6 +68,20 @@ function serve(...cards: InboxCard[]) {
           (entry.expectedAskMessageId === undefined || now?.askMessageId === entry.expectedAskMessageId);
         if (same) change(entry.id, { status, snoozedUntil, resolvedAt, resolutionNote });
       }
+      return { body: { ok: true, snapshot: snapshot() } };
+    }
+    if (path.endsWith('/close-questions')) {
+      if (!kept.has(id)) return conflict;
+      const { questions, undo } = body as unknown as { questions: { index: number; revision: string | null }[]; undo?: boolean };
+      const state = (kept.get(id)!.metadata.answeredDecisions ?? { askMessageId: `ask-${id}`, items: {}, revisions: {} }) as Record<string, any>;
+      if (questions.some(({ index, revision }) => (state.revisions[index] ?? null) !== revision || Boolean(state.items[index]) !== Boolean(undo))) return conflict;
+      const at = `2026-12-24T05:00:0${asked.length}.000Z`;
+      const items = { ...state.items };
+      for (const { index } of questions) {
+        if (undo) delete items[index];
+        else items[index] = { choice: 'done', text: '', answeredAt: at, closed: {} };
+      }
+      change(id, { metadata: { answeredDecisions: { ...state, items, revisions: { ...state.revisions, ...Object.fromEntries(questions.map(({ index }) => [index, at])) } } } });
       return { body: { ok: true, snapshot: snapshot() } };
     }
     const moved = { status: body.status as CardStatus, snoozedUntil: (body.snoozedUntil as string) ?? null, resolutionNote: (body.note as string) ?? null };
@@ -882,5 +896,47 @@ describe('sayMoved for card-box words', () => {
     // If an agent also started on the rest during that retry, surface the agent line without a stale Undo action.
     sayMoved(reopened, { back: staleBack, priority: null }, page, show, 'An agent works on the rest, on Laptop in Shop.');
     expect(notices()[0]).toBe('This card stays as you left it | NOR-1: Fix login | An agent works on the rest, on Laptop in Shop.');
+  });
+});
+
+describe('Close on a row with the questions of one day', () => {
+  const items = ['Which colour?', 'Which size?', 'Print it?'].map((ask) => ({ ask, defaultAction: '', reversible: false, deadlinePkt: null })) as unknown as InboxCard['items'];
+  const closed = (server: ReturnType<typeof serve>) => Object.keys((server.card('c').metadata.answeredDecisions as { items: object } | undefined)?.items ?? {});
+
+  it('closes these questions and not the card, and Z opens them again, on their row', async () => {
+    const server = serve(card('c', { items }));
+    const opened = vi.fn();
+    openCardsWith(opened);
+    await closeQuestions(server.card('c'), [1, 2], { show, also: 'Your text stays.' });
+    expect([server.card('c').status, closed(server)]).toEqual(['open', ['1', '2']]);
+    expect(notices()[0]).toMatch(/^2 questions closed \| .*Your text stays\. \| Undo$/);
+    takeBackLast(true);
+    await vi.waitFor(() => expect(closed(server)).toEqual([]));
+    await vi.waitFor(() => expect(notices()[0]).toMatch(/^Open again/));
+    expect(opened).toHaveBeenCalledWith('c', 1);
+  });
+
+  it('knows that it went through although the answer got lost, and closes nothing that changed meanwhile', async () => {
+    const server = serve(card('c', { items }));
+    const seen = server.card('c');
+    server.trouble.push('lost');
+    await closeQuestions(seen, [1], { show });
+    expect(notices()[0]).toMatch(/^Question not closed .*Try again$/);
+    await press();
+    expect(notices()[0]).toMatch(/^Question closed .*Undo$/);
+    await closeQuestions(seen, [1, 2], { show });
+    expect([notices()[0], closed(server)]).toEqual([expect.stringMatching(/^This card has just changed/), ['1']]);
+  });
+
+  it('waits for what the person wrote there, and not for what they wrote on another row', async () => {
+    const server = serve(card('c', { items }));
+    const message = (questions: number[]) => send({ cardId: 'c', title: 'c', machine: null, ask: 'x', text: 'Red', draft: '{}', questions, request: { to: 'reply', message: 'Red', options: { expectedAskMessageId: null } } });
+    const [here, there] = [message([1]), message([0])];
+    await closeQuestions(server.card('c'), [1], { show });
+    expect([notices()[0], closed(server)]).toEqual([expect.stringMatching(/^Your reply is still on its way/), []]);
+    take(here);
+    await closeQuestions(server.card('c'), [1], { show });
+    expect(closed(server)).toEqual(['1']);
+    take(there);
   });
 });

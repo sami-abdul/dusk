@@ -1,10 +1,12 @@
 import { plainWords } from '@dusk/shared/markdown';
+import { readAnswered, readRevisions } from '@/components/decision/logic';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api, ApiError, type CardStateSnapshot, failureText } from './api';
 import { cardToastRef, type ToastOffer } from './cardToast';
 import { howClosed } from './closed-reason';
+import { itemsSeen } from './items-seen';
 import { capital, excerptOf, plannedWords } from './comms-words';
-import { nextOf } from './outgoing';
+import { isGoingOut, nextOf } from './outgoing';
 import { cameFrom, fromWhom, hideTarget, isOneOf, ruleThatHides, type HideTarget } from './rules';
 import type { CardMoved, CardStatus, DashboardSnapshot, InboxCard, PreferenceRule, Priority } from './types';
 
@@ -48,6 +50,8 @@ interface Step {
   total: number;
   /** How many are back. The rest of those that went out had changed since. */
   back: number;
+  /** When only some questions of a card closed: how they open again, and the first of them. */
+  part?: { question: number; reverse: () => Promise<DashboardSnapshot> };
   /** What a person asked a rule for, to hide later ones too, and the rule itself. */
   target?: HideTarget;
   ruleId?: string;
@@ -91,9 +95,9 @@ let earlier: Promise<void> = Promise.resolve();
  */
 const ranked = new Map<string, Promise<InboxCard>>();
 
-let openCard: (id: string) => void = () => undefined;
-/** The app says how a card opens. */
-export function openCardsWith(open: (id: string) => void): void {
+let openCard: (id: string, question?: number) => void = () => undefined;
+/** The app says how a card opens, and the row of it that has a question. */
+export function openCardsWith(open: (id: string, question?: number) => void): void {
   openCard = open;
 }
 
@@ -305,6 +309,53 @@ async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Mo
   onMoved?.(step.left.map((state) => state.id));
 }
 
+/**
+ * Closes these questions of a card, and nothing else of it. The agent hears nothing of that, as when a card closes. `also` is what
+ * the notice says besides.
+ */
+export function closeQuestions(card: InboxCard, questions: readonly number[], { show, also }: Pick<Move, 'show' | 'also'>, id = newId()): Promise<void> {
+  if (isGoingOut(card.id, questions)) {
+    say(id, 'Your reply is still on its way', { card, line: 'These questions stay open until it is through. Remove the reply to close them now.' });
+    return Promise.resolve();
+  }
+  const step: Step = { id, at: Date.now(), card, from: 'open', staying: 0, left: [], total: 0, back: 0, show };
+  steps = [...steps, step].slice(-KEPT);
+  const what = questions.length === 1 ? 'question' : `${questions.length} questions`;
+  const seen = (now: InboxCard) => {
+    const revisions = readRevisions(now);
+    return {
+      questions: questions.map((index) => ({ index, revision: revisions[index] ?? null })),
+      expectedAskMessageId: now.askMessageId ?? null, ...itemsSeen(now),
+    };
+  };
+  const send = async (): Promise<void> => {
+    let failed: unknown;
+    let now: DashboardSnapshot | undefined;
+    try {
+      now = (await api.closeQuestions(card.id, seen(card))).snapshot;
+      show(now);
+    } catch (err) {
+      const { snapshot, trouble } = await lookAgain(err, show);
+      // A first try can have gone through although its answer never came.
+      const answers = readAnswered(cardIn(snapshot ?? { cards: [] as InboxCard[] } as DashboardSnapshot, card.id) ?? { items: [], metadata: {} });
+      if (snapshot && questions.every((index) => answers[index]?.closed)) now = snapshot;
+      else failed = trouble;
+    }
+    const closed = now && cardIn(now, card.id);
+    if (!now || !closed) {
+      forget(step);
+      sayFailed(id, `${capital(what)} not closed`, failed, () => closeQuestions(card, questions, { show, also }, id), card);
+      return;
+    }
+    const back = seen(closed);
+    step.total = 1;
+    step.part = { question: questions[0], reverse: async () => (await api.closeQuestions(card.id, { ...back, undo: true })).snapshot };
+    say(id, `${capital(what)} closed`, { card, line: also, action: undo(step) });
+  };
+  step.sent = send();
+  return step.sent;
+}
+
 const undo = (step: Step) => ({ label: 'Undo', onAction: () => takeBack(step) });
 
 /**
@@ -482,7 +533,8 @@ function takeBack(step: Step): Promise<void> {
 async function restore(step: Step): Promise<void> {
   const { id, card, total, show } = step;
   // The move itself had failed.
-  if (total === 0) return;
+  if (step.total === 0) return;
+  if (step.part) return reopenQuestions(step, step.part);
   step.openId ??= step.left.length === 1 ? step.left[0].id : undefined;
   let alsoGone: string | undefined;
   const soFar = () => (step.back > 0 ? said(`back in ${PLACE[step.from]}`, total, step.back) : said('not taken back', total));
@@ -536,6 +588,24 @@ async function restore(step: Step): Promise<void> {
   else if (card) say(id, soFar(), { card, type: 'warning', line: ['This card has changed since, so it stays as it is.', alsoGone].filter(Boolean).join(' ') });
   else say(id, soFar(), { type: 'warning', line: `${step.back > 0 ? 'The others' : 'They'} have changed since, so they stay as they are.` });
   if (shownCard && step.back > 0) openCard(shownCard.id);
+}
+
+async function reopenQuestions(step: Step, { reverse, question }: NonNullable<Step['part']>): Promise<void> {
+  const { id, card, show } = step;
+  try {
+    show(await reverse());
+    forget(step);
+    say(id, 'Open again', { card });
+    if (card) openCard(card.id, question);
+  } catch (err) {
+    const { trouble } = await lookAgain(err, show);
+    if (isRefused(trouble)) forget(step);
+    const changed = isConflict(trouble);
+    say(id, 'Not taken back', {
+      card, type: changed ? 'warning' : 'error', line: changed ? 'This card has changed since, so it stays as it is.' : failureText(trouble),
+      action: isRefused(trouble) ? undefined : { label: 'Try again', onAction: () => takeBack(step) },
+    });
+  }
 }
 
 /** Whether Z takes back what this notice is about. */

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { askTextHash } from '@dusk/shared/decisions';
+import { rowsOfCard } from '@dusk/shared/when-needed';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LaidReading } from '../asks/laid.js';
 import { Store } from '../db.js';
@@ -7,7 +8,7 @@ import { setPersonTimeZone } from '../person-time.js';
 import type { InboxCard } from '../types.js';
 import { plan as answerPlan } from './fixtures/answers.js';
 import { ASKS, shop, type Where } from './fixtures/ask-shop.js';
-import { item, type At } from './fixtures/asks.js';
+import { item, when, type At } from './fixtures/asks.js';
 import { cleanUp, said, type Said } from './fixtures/linked-machine.js';
 
 /** What the person typed or put off, after a plan has cut the same message of the agent into other questions. */
@@ -360,4 +361,53 @@ it('leaves a question for a password to its own rules', { timeout: 60_000 }, asy
   expect(await d.decideOn(seen, { index: 0, ...TYPED })).toMatch(/^409: /);
   expect(await d.decideOn(now, { index: 0, ...TYPED })).toBe('sent');
   expect(d.sent()).toHaveLength(1);
+});
+
+describe('on one row of a card with questions for two days, which the plan has cut another way since', { timeout: 60_000 }, () => {
+  /** In three days, as the agent would write it. */
+  const weekday = new Intl.DateTimeFormat('en-GB', { weekday: 'long', timeZone: 'Asia/Karachi' }).format(Date.now() + 3 * 86_400_000);
+  const COLOUR = `a colour for the door by ${weekday}`;
+  const DATED: Said = { ...LIST, text: LIST.text.replace(DOOR, COLOUR) };
+  const door: ReturnType<typeof part> = (say) => ({ ...part(COLOUR, 'Which colour gets the door?')(say), needed: when(say(EPIC), weekday.slice(0, 3)) });
+  const THREE = cut(part(EPIC, 'Which date gets the epic?', [1]), part(FRAME, 'Which date gets the frame?'), door);
+  const TWO_NOW = cut(part(`${EPIC}, ${FRAME}`, 'Which dates get the epic and the frame?', [1, 3]), door);
+  const ONE_NOW = cut(part('', 'Which dates and which colour?', [1, 3, 4]));
+  const rows = (card: InboxCard) => rowsOfCard(card, Date.now(), 'Asia/Karachi').map(({ part: shown }) => shown?.shows);
+  const quoteAt = ({ items }: InboxCard, index: number) => items[index].reading!.quote;
+  /** The row for the door, as its page sends it along. */
+  const doorRow = (shown: InboxCard) => ({ questions: [3], questionsQuoted: [quoteAt(shown, 3)] });
+  const typedFor = (shown: InboxCard, more: object = {}) => ({ index: placeOf(shown, 'door'), ...TYPED, ...more });
+
+  it('goes to its own question at its new place, and leaves those for today with their numbers', async () => {
+    const answers = answerPlan();
+    const d = await readTwice('a paired machine', THREE, TWO_NOW, DATED, answers);
+    expect([rows(d.shown), rows(await d.card())]).toEqual([[[0, 1, 2], [3]], [[0, 1], [2]]]);
+    expect(await d.pressOn(d.shown, { ...doorRow(d.shown), note: '1. Friday\n2. Monday' }, typedFor(d.shown))).toBe('sent');
+    expect(d.sent().at(-1)).toContain('Take the first one.');
+    const card = await d.card();
+    expect([card.status, quotes(card, 'items')]).toEqual(['open', [COLOUR]]);
+    expect([rows(card), [0, 1].map((index) => card.items[index].reading!.number)]).toEqual([[undefined], [1, 2]]);
+  });
+
+  it('goes out and settles nothing when the plan joined it to one for today', async () => {
+    const answers = answerPlan();
+    const d = await readTwice('a paired machine', THREE, ONE_NOW, DATED, answers);
+    expect(await d.pressOn(d.shown, doorRow(d.shown), typedFor(d.shown))).toBe('sent');
+    expect(lastSent(d)).toBe(`1, “${COLOUR}”: Answer: Take the first one.`);
+    expect(answers.asked).toEqual([]);
+    const card = await d.card();
+    expect([card.status, quotes(card, 'items')]).toEqual(['open', []]);
+  });
+
+  it.each<[string, Cut, string[]]>([['at another place', TWO_NOW, [COLOUR]], ['joined to one for today', ONE_NOW, []]])('is read as plain words for that question alone when it is %s', async (_, then, settled) => {
+    const answers = answerPlan();
+    const d = await readTwice('a paired machine', THREE, then, DATED, answers);
+    const { id } = d.shown;
+    expect(await d.send(d.shown, 'reply', { message: 'Take the first one.', expectedTextHash: askTextHash(d.shown), ...doorRow(d.shown) })).toBe('sent');
+    expect(d.sent().at(-1)).toMatch(new RegExp(`Re: ${COLOUR}`));
+    expect(answers.asked.map(({ question }) => question.items.length)).toEqual(settled.map(() => 1));
+    if (settled.length > 0) answers.says({ [answers.asked[0].question.items[0].number]: 'Take the first one.' });
+    await vi.waitFor(async () => expect(quotes(await d.card(), 'items')).toEqual(settled));
+    expect(d.inbox.store.getCardById(id)!.status).toBe('open');
+  });
 });

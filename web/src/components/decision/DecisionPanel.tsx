@@ -149,7 +149,7 @@ export function DecisionPanel({
   sendSlot = null,
   isThere,
 }: DecisionPanelProps) {
-  const { rows, draft, staleRows, selections, problems, setChoice, setText, setChanged, reopen, closeReopened, reviewLatest, selectSafe } = state;
+  const { rows, all: ofCard, draft, staleRows, selections, problems, setChoice, setText, setChanged, reopen, closeReopened, reviewLatest, selectSafe } = state;
   const pending = useMemo(() => inOrder(state.pending), [state.pending]);
   const multi = rows.length > 1;
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
@@ -390,10 +390,10 @@ export function DecisionPanel({
   if (rows.length === 0) return null;
 
   const sendLabel = sendSummary(selections.length, hasNote, fileCount);
-  const sends = sendsWords(rows, selections, { hasNote, files: fileCount, lane });
+  const sends = sendsWords(ofCard, selections, { hasNote, files: fileCount, lane });
   /** A chosen answer that asks for a second press, while the list with its strip is folded. Then the row that sends says why. */
   const outOfSight = folded && staleRows.length === 0 ? inView.map((row) => chosenPress(row, draft.rows[String(row.index)])?.once).find(Boolean) : undefined;
-  const outcome = outOfSight ? WHY_ONCE_MORE[outOfSight] : outcomeWords(rows, draft, { selections, problems }, staleRows);
+  const outcome = outOfSight ? WHY_ONCE_MORE[outOfSight] : outcomeWords(rows, draft, { selections, problems }, staleRows, ofCard);
   const canSend = !disabled && selections.length > 0 && problems.length === 0 && staleRows.length === 0;
   const chosen = alone && chosenPress(alone, draft.rows[String(alone.index)]);
   /** The strip under the only question has the second press, so the row that sends is not there twice, unless the list is folded. */

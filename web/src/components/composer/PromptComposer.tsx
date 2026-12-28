@@ -37,7 +37,8 @@ import { pr11Api } from '@/lib/pr11-api';
 import type { ModelEffortSelection, ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import { useStaysWhile } from '@/lib/still-open';
-import type { DashboardSnapshot, InboxCard, Workstream } from '@/lib/types';
+import type { DashboardSnapshot, Workstream } from '@/lib/types';
+import type { CardRow } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
 import { formatElapsed } from '@/lib/voice-levels';
 import { fileKey, type CardReplyState } from './useCardReply';
@@ -123,7 +124,7 @@ export interface PromptComposerHandle {
 }
 
 export interface PromptComposerProps {
-  card: InboxCard;
+  card: CardRow;
   reply: CardReplyState;
   snapshot: DashboardSnapshot;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
@@ -235,22 +236,24 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     askMessageId: card.askMessageId ?? null,
     title: card.title,
     summary: card.summary,
+    home: card.part?.first,
   });
   voiceCardSnapshotRef.current = {
     cardId: card.id,
     askMessageId: card.askMessageId ?? null,
     title: card.title,
     summary: card.summary,
+    home: card.part?.first,
   };
   const voiceTargetKey = `${card.id}::${card.askMessageId ?? ''}::${wordsAsked(card) ?? ''}`;
   const voice = useVoiceRecorder(insertTranscript, {
-    place: card.id,
+    place: reply.place,
     targetKey: voiceTargetKey,
     onBackgroundTranscript: (text, capturedTargetKey) => {
       const snap = voiceCardSnapshotRef.current;
       const [capturedCardId, capturedAskRaw, capturedQuestion] = capturedTargetKey ? capturedTargetKey.split('::') : [snap.cardId, snap.askMessageId ?? ''];
       const capturedAsk = capturedAskRaw ? capturedAskRaw : null;
-      appendVoiceTranscriptToStoredCardDraft(capturedCardId, capturedAsk, text, capturedQuestion, cardSource(card), groupOf(card));
+      appendVoiceTranscriptToStoredCardDraft(capturedCardId, capturedAsk, text, capturedQuestion, cardSource(card), groupOf(card), snap.home);
       cardToast.success('Voice note saved to draft', {
         cardId: capturedCardId,
         cardTitle: snap.title || snap.summary,

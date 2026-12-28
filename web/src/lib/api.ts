@@ -504,6 +504,10 @@ export const api = {
       expectedTextHash?: string;
       expectedItems?: ExpectedReplyItem[];
       expectedItemHashes?: string[];
+      /** The questions of the row that the words were typed on, when the card has others as well. */
+      questions?: number[];
+      /** The agent's words behind each of them. */
+      questionsQuoted?: string[];
       expectedDraftId?: string | null;
       expectedDraftContact?: string | null;
       expectedDraftChannel?: string | null;
@@ -535,6 +539,8 @@ export const api = {
         ...(opts.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
         ...(opts.sendAnyway ? { sendAnyway: opts.sendAnyway } : {}),
         lane: opts.lane ?? null,
+        questions: opts.questions,
+        questionsQuoted: opts.questionsQuoted,
         expectedAskMessageId: opts.expectedAskMessageId,
         expectedTextHash: opts.expectedTextHash,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -574,6 +580,10 @@ export const api = {
     id: string,
     payload: {
       decisions: DecisionSelection[];
+      /** The questions of the row that the note was typed on, when the card has others as well. */
+      questions?: number[];
+      /** The agent's words behind each of them. */
+      questionsQuoted?: string[];
       expectedAskMessageId: string | null;
       /** The hash of the text a linked machine's card showed. */
       expectedTextHash?: string;
@@ -593,6 +603,8 @@ export const api = {
       signal: payload.signal,
       body: JSON.stringify({
         decisions: payload.decisions,
+        questions: payload.questions,
+        questionsQuoted: payload.questionsQuoted,
         expectedAskMessageId: payload.expectedAskMessageId,
         expectedTextHash: payload.expectedTextHash,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -674,6 +686,20 @@ export const api = {
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/undo-move`, {
       method: 'POST',
       body: JSON.stringify(seen),
+    }).then(assertMutationResult),
+
+  /** Closes some questions of a card, or takes that back. The card and its other questions stay. */
+  closeQuestions: (id: string, body: {
+    /** Each with the time when it was last answered, put off or closed, as the page shows it. */
+    questions: { index: number; revision: string | null }[];
+    undo?: boolean;
+    expectedAskMessageId: string | null;
+    expectedItems?: ExpectedReplyItem[];
+    expectedItemHashes?: string[];
+  }) =>
+    apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/close-questions`, {
+      method: 'POST',
+      body: JSON.stringify(body),
     }).then(assertMutationResult),
 
   batchSetCardStatus: (

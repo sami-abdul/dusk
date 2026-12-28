@@ -4,7 +4,7 @@ import { awayLabel, useMachineAway } from '@/components/environments/MachineAway
 import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from 'motion/react';
 import { Check, CheckCheck, Clock, RotateCcw, Search, X } from 'lucide-react';
-import { useOutboxBadges, type CardOutboxBadge } from '@/components/composer/useOutbox';
+import { useRowBadges, type CardOutboxBadge } from '@/components/composer/useOutbox';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { SectionLabel, type SectionTone } from '@/components/SectionLabel';
@@ -31,6 +31,8 @@ import {
   getRemainingDecisionItems,
   getUrgencyLevel,
   getUrgencyStyle,
+  rowKey,
+  type CardRow,
   type OpenCardSection,
   type WhenBucketKind,
 } from '@/lib/urgency';
@@ -62,7 +64,7 @@ function QueueRow({
 }: {
   /** From `AnimatePresence`, which lifts the row out of the list with it when the card leaves. */
   ref?: Ref<HTMLButtonElement>;
-  card: InboxCard;
+  card: CardRow;
   index: number;
   nowMs: number;
   selected: boolean;
@@ -137,6 +139,7 @@ function QueueRow({
       aria-current={!selectMode && selected ? 'true' : undefined}
       data-queue-row
       data-card-id={card.id}
+      data-row-key={rowKey(card)}
       data-urgency={open ? level : undefined}
       className={cn(
         'relative flex w-full scroll-my-2 gap-2.5 rounded-xl py-2.5 pr-3 pl-2.5 text-left focus-ring-on-top',
@@ -271,7 +274,7 @@ function QueueList({
   /** Where the scroll position is kept. Null while a filter narrows the list: it starts at its top. */
   placeKey: string | null;
   statusTab: QueueStatusTab;
-  cards: InboxCard[];
+  cards: CardRow[];
   sections: OpenCardSection[] | null;
   /** Shown at the top of the open list when no card is Overdue or Today. */
   nothingToday: string | null;
@@ -283,7 +286,7 @@ function QueueList({
   above: ReactNode;
   empty: ReactNode;
   emptyLine: string | undefined;
-  row: (card: InboxCard, index: number, registerItem: RegisterItem) => ReactNode;
+  row: (card: CardRow, index: number, registerItem: RegisterItem) => ReactNode;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -295,7 +298,7 @@ function QueueList({
 
   const openRow = () =>
     Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-queue-row]') ?? []).find(
-      (el) => el.getAttribute('data-card-id') === activeCardId
+      (el) => el.getAttribute('data-row-key') === activeCardId
     );
   /**
    * How far the open row stands above (below zero) or below the part of the list on the screen, and
@@ -320,7 +323,7 @@ function QueueList({
   // The list stands where the person left it, and moves only to show the row of another open card,
   // or of the open card when a new priority gives it another place. While cards are being ticked it
   // stays still: a jump, or the focus on another row, would tick the wrong one. The row shows after that.
-  const openPriority = cards.find((card) => card.id === activeCardId)?.priority;
+  const openPriority = cards.find((card) => rowKey(card) === activeCardId)?.priority;
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
     // Behind an open card on a tablet nothing can scroll. This runs again once the list shows.
@@ -357,7 +360,7 @@ function QueueList({
 
   // Cards and headings that come in above, such as after Undo, push the open row down.
   const groups: Pick<OpenCardSection, 'cards'>[] = sections ?? [{ cards }];
-  const order = groups.map((group) => group.cards.map((card) => card.id).join('|')).join('||');
+  const order = groups.map((group) => group.cards.map(rowKey).join('|')).join('||');
   useLayoutEffect(holdOpenRow, [order]);
 
   // So does a list that loses room, such as to the bar that says that T3 is not connected, or to a smaller window.
@@ -453,9 +456,11 @@ export interface InboxQueueProps {
   onQuery: (value: string) => void;
   threadFilter: { threadId: string; title: string } | null;
   onClearThreadFilter: () => void;
-  cards: InboxCard[];
+  /** The rows of the list. A card with questions for several days has one for each. */
+  cards: CardRow[];
   /** The open queue grouped by day (Overdue, Today, Tomorrow, day, month, No date). Null on the other tabs. */
   sections: OpenCardSection[] | null;
+  /** The key of the open row, as `rowKey` makes it. */
   activeCardId: string | null;
   /** False where a finger works the list and it has the screen to itself: no card is open there. */
   marksOpenCard?: boolean;
@@ -475,7 +480,8 @@ export interface InboxQueueProps {
   onToggleSelected: (id: string) => void;
   onSelectAll: (all: boolean) => void;
   onBatch: (to: CardStatus, snoozedUntil?: string) => void;
-  onOpenCard: (id: string) => void;
+  /** Gets the key of a row. */
+  onOpenCard: (key: string) => void;
   /** Stands before the cards and scrolls with them. */
   above?: ReactNode;
 }
@@ -511,7 +517,8 @@ export function InboxQueue({
   onOpenCard,
   above,
 }: InboxQueueProps) {
-  const outboxBadges = useOutboxBadges();
+  const badgeOf = useRowBadges(cards);
+  const cardCount = new Set(cards.map(({ id }) => id)).size;
   const touch = useFinger();
   const noneSelected = batchBusy || selectedCount === 0;
   const filter = `${threadFilter?.threadId ?? ''}|${query.trim().toLowerCase()}`;
@@ -525,19 +532,19 @@ export function InboxQueue({
       ? formatNextNeededLine(cards[0], plainWords(cardHeadline(cards[0])), nowMs)
       : null;
 
-  const row = (card: InboxCard, index: number, registerItem: RegisterItem) => (
+  const row = (card: CardRow, index: number, registerItem: RegisterItem) => (
     <QueueRow
-      key={card.id}
+      key={rowKey(card)}
       card={card}
       index={index}
       nowMs={nowMs}
-      selected={marksOpenCard && card.id === activeCardId}
+      selected={marksOpenCard && rowKey(card) === activeCardId}
       selectMode={selectMode}
       checked={selectedIds.has(card.id)}
       workspaceLabel={workspaceLabelFor ? workspaceLabelFor(card) : null}
-      outboxBadge={outboxBadges.get(card.id) ?? null}
+      outboxBadge={badgeOf(card)}
       registerItem={registerItem}
-      onSelect={() => (selectMode ? onToggleSelected(card.id) : onOpenCard(card.id))}
+      onSelect={() => (selectMode ? onToggleSelected(card.id) : onOpenCard(rowKey(card)))}
     />
   );
 
@@ -600,7 +607,7 @@ export function InboxQueue({
                 // would cover the list, it puts the keyboard away instead.
                 if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
                 if (touch) event.currentTarget.blur();
-                else if (query.trim() && !selectMode && cards.length > 0) onOpenCard(cards[0].id);
+                else if (query.trim() && !selectMode && cards.length > 0) onOpenCard(rowKey(cards[0]));
               }}
               placeholder="Filter queue"
               aria-label="Filter queue"
@@ -642,10 +649,10 @@ export function InboxQueue({
                 </span>
                 <button
                   type="button"
-                  onClick={() => onSelectAll(selectedCount !== cards.length)}
+                  onClick={() => onSelectAll(selectedCount !== cardCount)}
                   className="rounded px-1 text-[var(--brand-ink)] underline-offset-2 hover:underline"
                 >
-                  {selectedCount === cards.length ? 'Clear all' : `Select all (${cards.length})`}
+                  {selectedCount === cardCount ? 'Clear all' : `Select all (${cardCount})`}
                 </button>
               </div>
               {/* Four actions do not fit one line in this column, except on a turned phone: two even rows read better than an orphan. */}

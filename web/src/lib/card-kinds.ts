@@ -4,7 +4,7 @@ import { plainWords } from '@dusk/shared/markdown';
 import { approvalOf } from '@dusk/shared/t3-approvals';
 import type { InboxCard } from '@/lib/types';
 import type { Tone } from '@/components/ToneBadge';
-import { getRemainingDecisionItems, type UrgencyLevel } from '@/lib/urgency';
+import { getRemainingDecisionItems, type CardRow, type UrgencyLevel } from '@/lib/urgency';
 
 export const KIND_WORDS: Record<InboxCard['kind'], string> = {
   decision: 'Question',
@@ -56,7 +56,7 @@ export function cardFace(
 /** The line a card is known by: the ask's summary (preferring remaining open items after partial answers), or the title for system cards. */
 export function cardHeadline(
   card: Pick<InboxCard, 'kind' | 'source' | 'title' | 'summary' | 'metadata'> &
-    Partial<Pick<InboxCard, 'askMessageId' | 'items' | 'askReading'>>
+    Partial<Pick<InboxCard, 'askMessageId' | 'items' | 'askReading'>> & Pick<CardRow, 'part'>
 ): string {
   if (isHostAlert(card) || card.kind === 'tracker_triage' || card.kind === 'linked_item') return card.title;
   const total = card.items?.length ?? 0;
@@ -65,8 +65,14 @@ export function cardHeadline(
       askMessageId: card.askMessageId ?? null,
       items: card.items ?? [],
       metadata: card.metadata,
+      part: card.part,
     });
-    if (remaining.length > 0 && remaining.length < total) {
+    // A row with several questions of a card that has more is known by the card, and one with a single question by that.
+    if (remaining.length > 0 && remaining.length < total && (!card.part || remaining.length === 1)) {
+      return remaining[0].ask;
+    }
+    // Without a title of its own a card is known by one of its questions, and that one can stand in another row.
+    if (card.part && !card.askReading && remaining.length > 0 && card.items?.some(({ ask }) => ask === card.summary)) {
       return remaining[0].ask;
     }
   }

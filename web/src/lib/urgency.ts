@@ -1,4 +1,4 @@
-import type { Priority, UrgencyLevel } from '@dusk/shared';
+import type { CardPart, Priority, UrgencyLevel } from '@dusk/shared';
 
 // The ordering rules live in the shared package. Only the colours are defined here.
 export {
@@ -16,11 +16,17 @@ export {
   sortOpenCards,
   groupOpenCards,
   getWorkstreamBlockingMap,
+  openPlacesOf,
+  placeKey,
+  rowKey,
+  rowsOfCard,
   sortBlockedWorkstreams,
   whenCardNeeded,
   whenItemNeeded,
 } from '@dusk/shared';
 export type {
+  CardPart,
+  CardRow,
   CardWhen,
   ItemWhen,
   UrgencyLevel,
@@ -101,3 +107,10 @@ const URGENCY_STYLES: Record<UrgencyLevel, UrgencyStyle> = {
 export function getUrgencyStyle(level: UrgencyLevel | Priority): UrgencyStyle {
   return URGENCY_STYLES[level] ?? URGENCY_STYLES.low;
 }
+
+/** All of a card with so many questions, as one row of it. */
+export const allOf = (count: number): CardPart => ({ first: 0, shows: Array.from({ length: Math.max(1, count) }, (_, index) => index) });
+
+/** Whether a row lacks a question that another one has. */
+export const lacksSome = (before: CardPart | undefined, now: CardPart | undefined): boolean =>
+  before !== undefined && now !== undefined && before.shows.some((index) => !now.shows.includes(index));

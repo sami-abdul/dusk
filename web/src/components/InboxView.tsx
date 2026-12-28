@@ -5,6 +5,7 @@ import { groupOf } from '@dusk/shared/groups';
 import { plainWords } from '@dusk/shared/markdown';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
+import { readAnswered } from '@/components/decision/logic';
 import { AlertCard } from '@/components/inbox/AlertCard';
 import { hasEditedDraft, nextAskOf, type CameAs } from '@/components/inbox/card-actions';
 import { CardDetail } from '@/components/inbox/CardDetail';
@@ -15,10 +16,14 @@ import { NotSent } from '@/components/inbox/NotSent';
 import {
   lastShown,
   listPlaces,
+  type ListPlace,
   openCardFor,
   recallList,
   rememberList,
   revealQueueRow,
+  rowAgain,
+  seenRow,
+  type SeenRow,
 } from '@/components/inbox/queue-place';
 import { hasHiddenGroups, leftBehind, resolveUnsentGroup, unsentOn, useFollowAsks, type NotSentCard } from '@/components/inbox/unsent';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -52,15 +57,23 @@ import {
   isShortcutSuppressedAfterInvoluntaryBlur,
 } from '@/lib/shortcut-guard';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
+import { useIsAtIt } from '@/lib/still-open';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
-import { groupOpenCards, sortOpenCards } from '@/lib/urgency';
+import { groupOpenCards, openPlacesOf, rowKey, rowsOfCard, sortOpenCards, type CardPart, type CardRow } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
+
+/** A link to a card, or to the row of it that has this question. */
+export interface InboxJump {
+  cardId: string;
+  question?: number;
+  nonce: number;
+}
 
 interface InboxViewProps {
   snapshot: DashboardSnapshot;
   workspaceFilter: string;
   selectedCardId: string | null;
-  jumpRequest: { cardId: string; nonce: number } | null;
+  jumpRequest: InboxJump | null;
   onJumpHandled?: () => void;
   paletteOpen: boolean;
   onSelectCard: (id: string | null) => void;
@@ -389,7 +402,7 @@ export function InboxView({
   }, [covering]);
   const [detailBusy, setDetailBusy] = useState(false);
   const nowMs = useDayClock();
-  const { nowMs: queueNowMs, asPlaced, asItIs, onHand: onQueueHand } = useSteadyPlaces(snapshot.cards, nowMs);
+  const { nowMs: queueNowMs, rowsOf, asPlaced, asItIs, onHand: onQueueHand } = useSteadyPlaces(snapshot.cards, nowMs);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -407,22 +420,25 @@ export function InboxView({
   const groupLabel = (card: InboxCard) =>
     ((workspaceFilter === 'all' || !inGroup(card, workspaceFilter)) && !isHostAlert(card) ? groupNames(card) : null);
 
-  const statusScopedCards = useMemo(() => {
+  /** The rows of the tab. */
+  const statusScopedCards = useMemo((): CardRow[] => {
     const matches = snapshot.cards.filter((c) => {
       if (!inGroup(c, workspaceFilter)) return false;
       if (statusTab === 'open') return c.status === 'open';
       if (statusTab === 'later') return c.status === 'snoozed';
       return c.status === 'done' || c.status === 'hidden';
     });
-    if (statusTab === 'open') return sortOpenCards(matches.map(asPlaced), queueNowMs).map(asItIs);
+    if (statusTab === 'open') return sortOpenCards(matches.flatMap(rowsOf).map(asPlaced), queueNowMs).map(asItIs);
     // By the time that a row shows: the one that comes back first, and the one that was closed last.
     return matches.sort(statusTab === 'later' ? byReturn : byClosing);
-  }, [snapshot.cards, statusTab, workspaceFilter, queueNowMs, asPlaced, asItIs]);
+  }, [snapshot.cards, statusTab, workspaceFilter, queueNowMs, rowsOf, asPlaced, asItIs]);
 
   const threadCardCounts = useMemo(() => {
     const counts = new Map<string, number>();
+    const seen = new Set<string>();
     for (const c of statusScopedCards) {
-      if (!c.threadId) continue;
+      if (!c.threadId || seen.has(c.id)) continue;
+      seen.add(c.id);
       counts.set(c.threadId, (counts.get(c.threadId) ?? 0) + 1);
     }
     return counts;
@@ -470,7 +486,8 @@ export function InboxView({
   }, [statusTab, workspaceFilter]);
 
   const selectedVisibleIds = useMemo(
-    () => filteredCards.filter((c) => selectedIds.has(c.id)).map((c) => c.id),
+    // A tick is for the card, with all of its rows.
+    () => [...new Set(filteredCards.map((c) => c.id))].filter((id) => selectedIds.has(id)),
     [filteredCards, selectedIds]
   );
 
@@ -490,11 +507,13 @@ export function InboxView({
   const handleBatch = async (to: CardStatus, snoozedUntil?: string) => {
     if (batchBusy) return;
     setBatchBusy(true);
-    const ticked = filteredCards.filter((card) => selectedIds.has(card.id));
+    const ticked = selectedVisibleIds.flatMap((id) => snapshot.cards.find((card) => card.id === id) ?? []);
+    const goesAlong = !ticked.some((card) => rowsOfCard(card).length > 1) ? undefined
+      : ticked.length === 1 ? 'Its questions for other days went with it.' : 'Their questions for other days went with them.';
     await moveCards(ticked, to, {
       show: onSnapshot,
       snoozedUntil,
-      also: to === 'done' || to === 'hidden' ? leftBehind(ticked) : undefined,
+      also: [to === 'done' || to === 'hidden' ? leftBehind(ticked) : undefined, goesAlong].filter(Boolean).join(' ') || undefined,
       // What could not be moved stays ticked for another try.
       onMoved: (ids) => {
         setSelectedIds((now) => new Set([...now].filter((id) => !ids.includes(id))));
@@ -532,13 +551,25 @@ export function InboxView({
   }, [workspaceFilter]);
   /** False until the person picks a card, searches, types in one, or returns with a saved choice: the first card stays open while the list fills up. */
   const chosenRef = useRef(Boolean(selectedCardId || reloadedCardId || jumpRequest || listPlaces.has(placeKey)));
-  const lastPlaceRef = useRef<{ key: string; place: { ids: readonly string[]; open: InboxCard } } | null>(null);
+  const lastPlaceRef = useRef<{ key: string; place: ListPlace } | null>(null);
+  /** Which row of the chosen card is open. A link to a card is for the row that is needed first. */
+  const [picked, setPicked] = useState<SeenRow | null>(() => lastShown.row ?? recallList().row ?? null);
+  /** Opens a row of the list by its key. */
+  const pickRow = useCallback((key: string) => {
+    const rows = placeSnapRef.current.statusScopedCards;
+    const row = rows.find((one) => rowKey(one) === key);
+    if (row) setPicked(seenRow(row, rows));
+    chosenRef.current = true;
+    setMissingJumpCardId(null);
+    onSelectCard(row?.id ?? key);
+  }, [onSelectCard]);
   if (jumpRequest || detailBusy) chosenRef.current = true;
   /** The card on the screen, how it came there, and whether it stays there although it is closed. */
-  const openRef = useRef<{ id: string; list: string; came: CameAs | null; stays: boolean } | null>(null);
+  const openRef = useRef<{ id: string; row: SeenRow | null; part?: CardPart; mount: number; list: string; came: CameAs | null; stays: boolean } | null>(null);
   const before = openRef.current?.list === placeKey ? openRef.current : null;
   const here = cardShown && chosenCard && before?.id === chosenCard.id ? chosenCard : null;
   const speaks = useAwaitsWords(here?.id ?? '');
+  const atCard = useIsAtIt(here?.id ?? '');
   if (here && (speaks || hasEditedDraft(here) || unsentOn(here.id) !== null)) chosenRef.current = true;
   // One whose thread went to another group has left the list. It stays open until the person goes on.
   const movedCard = here && tabOf(here) === statusTab && !inGroup(here, workspaceFilter) ? here : null;
@@ -549,15 +580,31 @@ export function InboxView({
     return !nextAskOf(card, snapshot.cards) && (stayed || (!theirs && unsentOn(card.id) !== null));
   };
   const closedCard = here && before && statusTab === 'open' && here.status !== 'open' && staysClosed(here, before.stays) ? here : null;
-  const activeCard = missingJumpCardId
+  const place = listPlaces.get(placeKey) ?? (lastPlaceRef.current?.key === placeKey ? lastPlaceRef.current.place : undefined);
+  const chosenRow = (() => {
+    const id = backInGroup ? null : chosenCard?.id ?? reloadedCardId;
+    const rows = statusScopedCards.filter((row) => row.id === id);
+    if (jumpRequest || picked?.cardId !== id) return rows.find((row) => openPlacesOf(row).includes(jumpRequest?.question ?? -1)) ?? rows[0] ?? null;
+    // Once its questions are dealt with the next row opens, and after a reload the first one of the card.
+    return rowAgain(rows, picked) ?? (place?.open.id === id ? null : rows[0] ?? null);
+  })();
+  // The person's words settled all that the open row asks. While they are still at it, it stays, as a whole card does.
+  const settledRow = ((): CardRow | null => {
+    const part = before?.part;
+    if (!here || !atCard || !part || !before.row || here.status !== 'open' || jumpRequest || picked?.cardId !== here.id) return null;
+    if (picked.questions.some((place) => !before.row!.questions.includes(place)) || rowAgain(statusScopedCards, before.row)) return null;
+    const answers = readAnswered(here);
+    return before.row.questions.some((place) => answers[place]?.by === 'words') ? { ...here, part } : null;
+  })();
+  const activeCard: CardRow | null = missingJumpCardId
     ? null
     : !chosenRef.current
       ? (filteredCards[0] ?? null)
-      : movedCard ?? closedCard ?? openCardFor({
+      : movedCard ?? closedCard ?? settledRow ?? openCardFor({
           listed: filteredCards,
           tab: statusScopedCards,
-          chosenId: backInGroup ? null : (chosenCard?.id ?? reloadedCardId),
-          place: listPlaces.get(placeKey) ?? (lastPlaceRef.current?.key === placeKey ? lastPlaceRef.current.place : undefined),
+          chosenId: chosenRow && rowKey(chosenRow),
+          place,
           // The agent's report on a failed run takes the place of the card the run had before it.
           replacementFor: (gone, place) => {
             const now = snapshot.cards.find(({ id }) => id === gone.id);
@@ -566,34 +613,45 @@ export function InboxView({
               linkedCard(statusScopedCards, gone.id) ?? findReplacementCard(gone, filteredCards, new Set(place.ids));
           },
         });
-  const placeSnapRef = useRef({ placeKey, statusScopedCards, activeCard, movedCard, closedCard });
-  placeSnapRef.current = { placeKey, statusScopedCards, activeCard, movedCard, closedCard };
+  /** The card stays as it is on the page while its row gets or loses questions, and starts anew for another row. */
+  const last = openRef.current;
+  const sameRow = Boolean(activeCard && last?.id === activeCard.id &&
+    (!last.row || activeCard.status !== 'open' || activeCard === settledRow || activeCard === movedCard || rowAgain(statusScopedCards, last.row) === activeCard));
+  const mount = (last?.mount ?? 0) + (sameRow ? 0 : 1);
+  const placeSnapRef = useRef({ placeKey, statusScopedCards, activeCard, stays: movedCard ?? closedCard ?? settledRow });
+  placeSnapRef.current = { placeKey, statusScopedCards, activeCard, stays: movedCard ?? closedCard ?? settledRow };
   const markChosen = useCallback(() => {
     if (chosenRef.current) return;
     chosenRef.current = true;
     const snap = placeSnapRef.current;
-    if (snap.activeCard && !snap.movedCard && !snap.closedCard) {
-      listPlaces.set(snap.placeKey, { ids: snap.statusScopedCards.map((c) => c.id), open: snap.activeCard });
+    if (snap.activeCard && !snap.stays) {
+      listPlaces.set(snap.placeKey, { ids: snap.statusScopedCards.map(rowKey), open: snap.activeCard });
     }
   }, []);
   /** Set when nobody opened this card: the one before it closed, and not by the person's own doing. */
   const came = ((): CameAs | null => {
     if (!before || !activeCard) return null;
-    if (before.id === activeCard.id) return before.came;
+    if (before.id === activeCard.id) return sameRow ? before.came : null;
     if (jumpRequest || selectedCardId !== before.id) return null;
-    if (chosenCard && nextAskOf(chosenCard, snapshot.cards) === activeCard) return 'along';
+    if (chosenCard && nextAskOf(chosenCard, snapshot.cards)?.id === activeCard.id) return 'along';
     return chosenCard && (isPutAway(chosenCard) || endedHere(chosenCard)) ? null : 'instead';
   })();
 
   useEffect(() => {
-    openRef.current = activeCard && { id: activeCard.id, list: placeKey, came, stays: activeCard === closedCard };
+    const row = activeCard === settledRow ? openRef.current?.row ?? null : activeCard?.status === 'open' ? seenRow(activeCard, statusScopedCards) : null;
+    openRef.current = activeCard && { id: activeCard.id, row, part: activeCard.part, mount, list: placeKey, came, stays: activeCard === closedCard };
+    if (row) {
+      lastShown.row = row;
+      rememberList({ row });
+      setPicked((now) => (JSON.stringify(now) === JSON.stringify(row) ? now : row));
+    }
     // Where the one that has left the list stood says which card comes after it.
-    if (activeCard && !movedCard && !closedCard) {
-      const place = { ids: statusScopedCards.map((c) => c.id), open: activeCard };
+    if (activeCard && !movedCard && !closedCard && !settledRow) {
+      const place = { ids: statusScopedCards.map(rowKey), open: activeCard };
       lastPlaceRef.current = { key: placeKey, place };
       if (chosenRef.current) listPlaces.set(placeKey, place);
     }
-  }, [placeKey, statusScopedCards, activeCard, movedCard, closedCard, came]);
+  }, [placeKey, statusScopedCards, activeCard, movedCard, closedCard, settledRow, came, mount]);
 
   const went = useFollowAsks(snapshot.cards, Date.parse(snapshot.syncedAt) || nowMs, groupScope);
   useLayoutEffect(() => {
@@ -690,20 +748,16 @@ export function InboxView({
       if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       handleInboxQueueNavigationKey({
         event,
-        cards: filteredCards,
-        activeCardId: activeCard?.id ?? null,
+        cards: filteredCards.map((row) => ({ id: rowKey(row) })),
+        activeCardId: activeCard && rowKey(activeCard),
         selectMode,
         container: rootRef.current,
-        onSelectCard: (nextId) => {
-          chosenRef.current = true;
-          setMissingJumpCardId(null);
-          onSelectCard(nextId);
-        },
+        onSelectCard: pickRow,
       });
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [paletteOpen, selectMode, filteredCards, activeCard, onSelectCard]);
+  }, [paletteOpen, selectMode, filteredCards, activeCard, pickRow]);
 
   // The open card has its keys unless Select mode or the palette has them.
   const keysEnabled = !paletteOpen && !selectMode && cardShown;
@@ -714,7 +768,7 @@ export function InboxView({
         snapshot.t3Coverage.messageWindowsTruncated > 0)
   );
   // A group or a thread that is picked hides cards that wait all the same, and so does ticking cards.
-  const inTab = snapshot.cards.filter((card) => tabOf(card) === statusTab).length;
+  const inTab = snapshot.cards.filter((card) => tabOf(card) === statusTab).flatMap(rowsOf).length;
   const empty = emptyWords({
     tab: statusTab, searched: Boolean(queueQuery.trim()), outside: inTab - filteredCards.length, leftOut: coverageIncomplete,
     t3: snapshot.t3, unconnected: snapshot.unconnected, there: onDuskComputer() ? null : snapshot.hostName,
@@ -742,7 +796,7 @@ export function InboxView({
         onQuery={(nextQuery) => {
           if (nextQuery && activeCard) {
             chosenRef.current = true;
-            if (!movedCard && !closedCard) listPlaces.set(placeKey, { ids: statusScopedCards.map((c) => c.id), open: activeCard });
+            if (!movedCard && !closedCard) listPlaces.set(placeKey, { ids: statusScopedCards.map(rowKey), open: activeCard });
           }
           setQueueQuery(nextQuery);
         }}
@@ -750,7 +804,7 @@ export function InboxView({
         onClearThreadFilter={() => setThreadFilter(null)}
         cards={filteredCards}
         sections={openSections}
-        activeCardId={activeCard?.id ?? null}
+        activeCardId={activeCard && rowKey(activeCard)}
         marksOpenCard={isLargeViewport || !touch}
         nowMs={queueNowMs}
         onHand={onQueueHand}
@@ -769,10 +823,8 @@ export function InboxView({
         onToggleSelected={toggleSelectId}
         onSelectAll={(all) => setSelectedIds(all ? new Set(filteredCards.map((c) => c.id)) : new Set())}
         onBatch={(to, snoozedUntil) => void handleBatch(to, snoozedUntil)}
-        onOpenCard={(id) => {
-          chosenRef.current = true;
-          setMissingJumpCardId(null);
-          onSelectCard(id);
+        onOpenCard={(key) => {
+          pickRow(key);
           setMobileDetailOpen(true);
         }}
         above={statusTab === 'open' && !selectMode && (
@@ -786,7 +838,7 @@ export function InboxView({
               chosenRef.current = true;
               setMissingJumpCardId(null);
               // It opens in this list, where it stands.
-              openRef.current = { id, list: placeKey, came: null, stays: true };
+              openRef.current = { id, row: null, mount: (openRef.current?.mount ?? 0) + 1, list: placeKey, came: null, stays: true };
               onSelectCard(id);
               setMobileDetailOpen(true);
             }}
@@ -843,7 +895,7 @@ export function InboxView({
         ) : activeCard ? (
           // A card that cannot be drawn leaves the list alone, and every other card in it.
           <ChunkErrorBoundary
-            key={activeCard.id}
+            key={`${activeCard.id} ${mount}`}
             label="this card"
             resetKey={activeCard.updatedAt}
             back={<BackToList onBack={() => setMobileDetailOpen(false)} />}
@@ -887,6 +939,8 @@ export function InboxView({
                 onOpenComms={onOpenComms}
                 onOpenConnectors={onOpenConnectors}
                 onOpenCard={onJumpToCard}
+                rows={activeCard.status !== 'open' ? undefined : statusScopedCards.filter(({ id }) => id === activeCard.id)}
+                onOpenRow={pickRow}
               />
             )}
           </ChunkErrorBoundary>
