@@ -630,6 +630,17 @@ describe('limits of a task lookup', () => {
     await expect(place.search('Price', signal)).rejects.toThrow('could not be read');
   });
 
+  it('asks Plane only about ticket names in a note with numbers, ranges and a month', async () => {
+    const { place, http } = setup('plane');
+    http.mockResolvedValue({ status: 404, body: null });
+    const keys = place.named!('Check 3D-12 and İŞ-4. Call 555-0142 about 10-15 units due in 2-3 days, billed in 2026-11.');
+    for (const key of keys) await place.open(key, signal);
+    expect(http.mock.calls.map(([req]) => decodeURIComponent(new URL(req.url).pathname))).toEqual([
+      '/api/v1/workspaces/shop/work-items/3D-12/', '/api/v1/workspaces/shop/work-items/İŞ-4/',
+    ]);
+    expect(keys).toEqual(['plane:3D-12', 'plane:İŞ-4']);
+  });
+
   it('opens Plane identifiers with digits and Turkish letters, encoding only the path segment', async () => {
     const { place, http } = setup('plane');
     const tasks = ['3D', 'İŞ'].map((identifier, index) => ({ ...work, id: 'task' + index, project: { ...work.project, identifier } }));

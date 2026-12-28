@@ -3,7 +3,7 @@ import { rec, str } from '../../linked-accounts/ask.js';
 import { connection, id, message, origin, pages, rows, strongest, tickets, type Entry, type Reader, type Row, type Source } from './source.js';
 
 const ticket = /^[\p{L}\p{N}_]{1,61}-[1-9]\d{0,12}$/u;
-const namedTicket = /(?<![\p{L}\p{N}_-])[\p{Lu}\p{N}_]{1,61}-[1-9]\d{0,12}(?![\p{L}\p{N}_-])/gu;
+const namedTicket = /(?<![\p{L}\p{N}_-])(?=[\p{N}_]*\p{Lu})[\p{Lu}\p{N}_]{1,61}-[1-9]\d{0,12}(?![\p{L}\p{N}_-])/gu;
 function identifier(row: Row) {
   const prefix = str(rec(row.project).identifier ?? row.project__identifier);
   const sequence = id(row.sequence_id);
