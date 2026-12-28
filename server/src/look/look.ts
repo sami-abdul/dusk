@@ -6,7 +6,7 @@ import { withoutLinksAndKeys } from '../services/automation-llm.js';
 import type { AtOnceAnswer } from '../services/ask-at-once.js';
 import { MOST_HITS, NoLongerAgreed, PlaceUnread, type LookMessage, type LookPlace, type Writer } from './places.js';
 import { stepQuestion, type Done, type Entry, type Need, type OpenedMessage, type StepAnswer } from './question.js';
-import { cleanOf, holdsWord, partWith, searchWords } from './words.js';
+import { cleanOf, HIDDEN, holdsWord, partWith, searchWords } from './words.js';
 
 /** The ID of the thread among the places. */
 export const THREAD = 'thread';
@@ -27,6 +27,8 @@ export type LookEnd =
   /** `finished`: it can be sent as it stands. Else it only says what is to be asked or told. What goes to nobody else always is. */
   | { is: 'found'; finished: boolean; pieces: FoundPiece[] }
   /** `searched` and `unread` are names of places other than the thread. `incomplete` are opened entries of which a part could not be read. */
+  /** The plan named lines that nobody could use, and came to no other end. Nobody can say that it is not there. */
+  | { is: 'unclear' }
   | { is: 'not there'; searched: string[]; unread: string[]; incomplete: { entry: string; what: string }[] };
 
 /** The look cannot go on now. The same one goes on later from where it stood. */
@@ -74,6 +76,12 @@ export class Look {
   private readonly unread = new Map<string, Unread>();
   /** Messages of which later versions were looked for. */
   private readonly compared = new Set<string>();
+  /** The newest passages that could be used. The card gets them when the plan comes to no better end. */
+  private passed: { end: LookEnd; isSure: boolean } | null = null;
+  /** The passages that the plan named, each once. */
+  private readonly named = new Set<string>();
+  /** The plan named lines that may hold it, and nobody can use them. */
+  private isUnclear = false;
   private note: string | null = null;
   private dry = 0;
   private hasBegun = false;
@@ -139,21 +147,29 @@ export class Look {
   private async take({ look, found, finished, state }: StepAnswer, sentences: Sentence[], signal: AbortSignal): Promise<LookEnd | null> {
     const notes: string[] = [];
     const steps = look.filter(({ find, open }) => find.trim() || open.length).slice(0, MOST.steps);
-    if (found.length && (state === 'found' || !steps.length)) {
-      const read = this.read(found, finished, sentences);
-      if ('end' in read && !(await this.bringNewer(read.end, signal))) return read.end;
-      notes.push('refused' in read ? read.refused : 'A later entry says much the same. See whether it is a newer version, and take the newest one that still counts.');
-      if ('end' in read) {
-        this.note = notes[0];
-        this.dry = 0;
-        return null;
+    const hasNamed = found.length > 0 && this.isNamedFirst(found, sentences);
+    if (found.length) {
+      const { end, isOpen, refused } = this.read(found, finished, sentences);
+      if (end && (state === 'found' || !this.passed?.isSure)) this.passed = { end, isSure: state === 'found' };
+      if (state === 'found' || !steps.length) {
+        if (end && !isOpen) {
+          if (!(await this.bringNewer(end, signal))) return end;
+          this.note = 'A later entry says much the same. See whether it is a newer version, and take the newest one that still counts.';
+          this.dry = 0;
+          return null;
+        }
+        notes.push(...refused);
       }
     }
     let isNew = await this.openNamed(found, sentences.length, notes, signal);
     for (const step of steps) isNew = await this.follow(step, notes, signal) || isNew;
     if (!steps.length) {
       const isDone = this.mayBeAbsent();
-      if (isDone && state === 'not there' && !found.length) return this.absent();
+      if (isDone && state === 'not there' && !found.length) {
+        // It took back what it had named on the way.
+        if (!this.passed?.isSure) this.passed = null;
+        return this.over(this.isUnclear);
+      }
       if (!isDone) {
         // Nobody can know yet that it is not there. What the plan left out is done for it, so it can judge by that.
         if (!notes.length) notes.push(this.opened.size ? 'Nobody can know that yet: you have searched for one set of words only.' : 'Nobody can know that yet: you have opened no entry.');
@@ -163,8 +179,23 @@ export class Look {
     if (!isNew && steps.length) notes.push('That brought nothing new.');
     for (const { place, isBroken } of this.unread.values()) if (isBroken) notes.push(`${place.name} cannot be read now.`);
     this.note = notes.join(' ') || null;
-    this.dry = isNew ? 0 : this.dry + 1;
-    return this.dry >= MOST.dry && (this.mayBeAbsent() || !(await this.goOn(signal))) ? this.absent() : null;
+    this.dry = isNew || hasNamed ? 0 : this.dry + 1;
+    return this.dry >= MOST.dry && (this.mayBeAbsent() || !(await this.goOn(signal))) ? this.over(this.isUnclear || found.length > 0) : null;
+  }
+
+  /** The end of a look whose plan has no more to say. */
+  private over(isUnclear: boolean): LookEnd {
+    return this.passed?.end ?? (isUnclear ? { is: 'unclear' } : this.absent());
+  }
+
+  /** Whether one of these passages was not named before. Their numbers change, and their places in a message stay. */
+  private isNamedFirst(found: StepAnswer['found'], sentences: readonly Sentence[]): boolean {
+    const before = this.named.size;
+    for (const { first, last } of found) {
+      const [from, until] = [sentences[first - 1], sentences[last - 1]];
+      if (from && until) this.named.add([from.message.id, from.span.start, until.message.id, until.span.end].join('\n'));
+    }
+    return this.named.size > before;
   }
 
   /** Opens entries whose own numbers the plan gave in place of the numbers of their lines. */
@@ -372,43 +403,97 @@ export class Look {
 
   // ---- What the plan says it found ----
 
-  private read(found: StepAnswer['found'], finished: boolean, sentences: readonly Sentence[]): { end: LookEnd } | { refused: string } {
+  /** Each passage by itself. `isOpen`: the plan can still repair one of them, so what passed is no end yet. */
+  private read(found: StepAnswer['found'], finished: boolean, sentences: readonly Sentence[]): { end: LookEnd | null; isOpen: boolean; refused: string[] } {
     const pieces: FoundPiece[] = [];
+    const refused = new Set<string>();
     const { isOutbound, to } = this.need;
     let isFinished = finished || !isOutbound;
-    for (const { first, last } of joined(found, sentences)) {
-      const [from, until] = [sentences[first - 1], sentences[last - 1]];
-      if (!from || !until) return { refused: 'Those line numbers are not there.' };
-      if (from.message.id === this.request.id) return { refused: 'Those lines are the request itself. They only speak of it. Look for the text itself.' };
-      if (from.message !== until.message) return { refused: 'A passage has to stand in one message. Give one for each message.' };
-      const message = from.message as OpenedMessage;
-      const spans = sentences.slice(first - 1, last).map(({ span }) => span);
-      const words = message.text.slice(spans[0].start, spans.at(-1)!.end);
-      if (this.hasUnread(message, spans[0].start, spans.at(-1)!.end)) return { refused: 'Between those lines stands [...], and nobody has read that part. Open the entry again until you have read all of it, then name the first and the last line.' };
-      const isOthers = message.by === 'other' || isReportedIn(message.text, spans);
-      if (isOthers && isOutbound) return { refused: 'Somebody else wrote those lines. A text that goes out for the person is by them or their agent.' };
-      if (this.onlySpeaks(words)) return { refused: 'Those lines only speak of it. Look for the text itself.' };
-      const link = this.need.what === 'link' ? this.linkIn(words) : null;
-      if (this.need.what === 'link' && !link) return { refused: 'Those lines hold no link, or more than one. Name the line with the one that is meant.' };
-      isFinished &&= !(isOutbound && (isOthers || tellsTheAgent(words, to)));
-      const text = link ?? ((isFinished && !isOthers && passage(message.text, spans, false, to ?? '')) || wholeText(words));
-      if (!text || text.length > LONGEST_BROUGHT) return { refused: 'That is too long for a card. Name only the lines of the text itself.' };
-      if (isMasked(text) || text.includes('[redacted]') || (link && hidesSomething(link))) return { refused: 'A part of those lines was left out before they came here, so nobody can use them.' };
-      const { entry: { place }, title, url, who, by, at, id } = message;
-      const from_ = place.id === THREAD ? null : { id: place.id, place: place.name, title, url: safeUrl(url) };
-      const same = pieces.find(({ messageId }) => messageId === id);
-      if (same && !link) same.text += `\n${text}`;
-      else pieces.push({ what: this.need.what, text, messageId: id, by: isOthers ? 'other' : by, who, at, from: from_ });
-    }
-    if (!pieces.length) return { refused: 'Those line numbers are not there.' };
-    if (pieces.length > MOST.pieces) return { refused: 'Those are too many places. Take the newest version that still counts.' };
-    return {
-      end: {
-        is: 'found', finished: isFinished,
-        // A link that somebody else wrote is shown as their words, and nothing opens it.
-        pieces: pieces.map((one) => ({ ...one, what: isOutbound ? (isFinished ? 'message' : 'text') : one.what === 'message' || (one.by === 'other' && one.what === 'link') ? 'text' : one.what })),
-      },
+    let isOpen = false;
+    /** Something is missing of what the plan found, so what is left is no finished text. */
+    const lacks = (why: string, canRepair: boolean) => {
+      refused.add(why);
+      isFinished &&= !isOutbound;
+      isOpen ||= canRepair;
+      this.isUnclear = true;
     };
+    const unusable: number[] = [];
+    for (const one of joined(found, sentences)) {
+      const [from, until] = [sentences[one.first - 1], sentences[one.last - 1]];
+      if (!from || !until) {
+        refused.add('Those line numbers are not there.');
+        continue;
+      }
+      if (from.message.id === this.request.id) {
+        refused.add('Those lines are the request itself. They only speak of it. Look for the text itself.');
+        continue;
+      }
+      if (from.message !== until.message) {
+        refused.add('A passage has to stand in one message. Give one for each message.');
+        isOpen = true;
+        continue;
+      }
+      const message = from.message as OpenedMessage;
+      const wordsOf = (first: number, last: number) => message.text.slice(sentences[first - 1].span.start, sentences[last - 1].span.end);
+      if (this.hasUnread(message, from.span.start, until.span.end)) {
+        lacks('Between those lines stands [...], and nobody has read that part. Open the entry again until you have read all of it, then name the first and the last line.', true);
+        continue;
+      }
+      const isHidden = (n: number) => this.need.what !== 'link' && (isMasked(wordsOf(n, n)) || wordsOf(n, n).includes(HIDDEN));
+      const numbers = Array.from({ length: one.last - one.first + 1 }, (_, at) => one.first + at);
+      const hidden = numbers.filter(isHidden);
+      if (hidden.length) isFinished &&= !isOutbound;
+      unusable.push(...hidden);
+      const parts = numbers.reduce<{ first: number; last: number }[]>((all, n) => {
+        if (isHidden(n)) return all;
+        const before = all.at(-1);
+        if (before?.last === n - 1) before.last = n;
+        else all.push({ first: n, last: n });
+        return all;
+      }, []).filter(({ first, last }) => !hidden.length || !isHeading(wordsOf(first, last)));
+      for (const { first, last } of parts) {
+        const spans = sentences.slice(first - 1, last).map(({ span }) => span);
+        const words = wordsOf(first, last);
+        const isOthers = message.by === 'other' || isReportedIn(message.text, spans);
+        if (isOthers && isOutbound) {
+          refused.add('Somebody else wrote those lines. A text that goes out for the person is by them or their agent.');
+          continue;
+        }
+        if (this.onlySpeaks(words)) {
+          refused.add('Those lines only speak of it. Look for the text itself.');
+          continue;
+        }
+        const link = this.need.what === 'link' ? this.linkIn(words) : null;
+        if (this.need.what === 'link' && !link) {
+          refused.add('Those lines hold no link, or more than one. Name the line with the one that is meant.');
+          isOpen = true;
+          continue;
+        }
+        isFinished &&= !(isOutbound && (isOthers || tellsTheAgent(words, to)));
+        const text = link ?? ((isFinished && !isOthers && passage(message.text, spans, false, to ?? '')) || wholeText(words));
+        if (!text || text.length > LONGEST_BROUGHT) {
+          lacks('That is too long for a card. Name only the lines of the text itself.', true);
+          continue;
+        }
+        if (link && hidesSomething(link)) {
+          lacks('A part of that link was left out before it came here, so nobody can use it.', false);
+          continue;
+        }
+        const { entry: { place }, title, url, who, by, at, id } = message;
+        const from_ = place.id === THREAD ? null : { id: place.id, place: place.name, title, url: safeUrl(url) };
+        const same = pieces.find(({ messageId }) => messageId === id);
+        if (same && !link) same.text += `\n${text}`;
+        else pieces.push({ what: this.need.what, text, messageId: id, by: isOthers ? 'other' : by, who, at, from: from_ });
+      }
+    }
+    if (unusable.length) lacks(`A part of ${unusable.length > 1 ? 'lines' : 'line'} ${unusable.join(', ')} was left out before it came here, so nobody can use ${unusable.length > 1 ? 'them' : 'it'}.`, false);
+    if (pieces.length > MOST.pieces) lacks('Those are too many places. Take the newest version that still counts.', true);
+    const end: LookEnd | null = !pieces.length || pieces.length > MOST.pieces ? null : {
+      is: 'found', finished: isFinished,
+      // A link that somebody else wrote is shown as their words, and nothing opens it.
+      pieces: pieces.map((one) => ({ ...one, what: isOutbound ? (isFinished ? 'message' : 'text') : one.what === 'message' || (one.by === 'other' && one.what === 'link') ? 'text' : one.what })),
+    };
+    return { end, isOpen, refused: [...refused] };
   }
 
   /** Whether a passage goes over a part of its message that no opening has shown. */
@@ -434,6 +519,9 @@ export class Look {
     return own.length === 1 ? own[0] : null;
   }
 }
+
+/** Words that only name what follows, such as "## Kim", "**For Kim**" or "For Kim:". */
+const isHeading = (words: string) => words.split('\n').every((line) => !/\p{L}/u.test(line) || /^\s*(?:#{1,6}\s|(\*\*|__).+\1:?\s*$)|:[*_\s]*$/.test(line));
 
 /** The name of a search. The same words in another order are the same search. */
 const sameWords = (find: string) => searchWords(find).sort().join(' ');

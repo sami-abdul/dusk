@@ -306,6 +306,22 @@ it('gives two items of one card a result each, also when one has all the words o
   expect(looks.of('shop', 'ask', need(`Tomorrow, ${long}`, [short]))?.need.quote).toBe(long);
 });
 
+it('shows no line twice, and leaves an item alone when its look came to no end', () => {
+  const account = 'WEB-63 also asks Kim which account the key belongs to.';
+  const brought = (text: string, to: string | null) => ({ what: 'text' as const, to, text, messageId: 'order', by: 'person' as const });
+  const box = (...brings: object[]) => ({ ask: KIM, reading: { quote: KIM, kind: 'do', brings, missing: { what: 'message', to: 'Kim', says: 'x' }, answers: [] } }) as never;
+  const end = (text: string, messageId = 'order') => ({ is: 'found' as const, finished: false, pieces: [{ what: 'text' as const, text, messageId, by: 'person' as const, who: null, at: null, from: null }] });
+  const shown = (item: never, one: Parameters<typeof withLooked>[1]) => withLooked(item, one).reading!.brings.map(({ text, to }) => [text, to]);
+  expect(shown(box(brought(account, null)), end(account))).toEqual([[account, 'Kim']]);
+  expect(shown(box(brought(account, 'Kim')), end(account))).toEqual([[account, 'Kim']]);
+  expect(shown(box(brought(account, null)), end(`${ORDER}\n${account}`))).toEqual([[`${ORDER}\n${account}`, 'Kim']]);
+  expect(shown(box(brought(`Pack the shop.\n${account}`, null)), end(account))).toEqual([['Pack the shop.', null], [account, 'Kim']]);
+  // The same words in another message are another matter.
+  expect(shown(box(brought(account, null)), end(account, 'later'))).toEqual([[account, null], [account, 'Kim']]);
+  const item = box(brought(account, null));
+  expect(withLooked(item, { is: 'unclear' })).toEqual(item);
+});
+
 it('keeps what was found when the card has three texts already', () => {
   const brought = (text: string) => ({ what: 'text' as const, to: null, text, messageId: 'a', by: 'agent' as const, isNotes: false });
   const box = { ask: KIM, reading: { quote: KIM, brings: ['1', '2', '3'].map(brought), missing: { what: 'message', to: 'Kim', says: 'x' }, answers: [] } } as never;

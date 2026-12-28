@@ -35,14 +35,15 @@ const CODE = String.raw`(?!20\d\d-\d\d-\d\d(?!\d))(?:[A-Z]{1,3}-)?\d(?:[\s-]?\d)
 const CODE_AFTER = new RegExp(String.raw`(\b(?:codes?|passcode|pin|otp|2fa|tan)\b[^\n\d]{0,40}?)(?<![\d.,])${CODE}(?![\d.,]?\d)`, 'gi');
 const CODE_BEFORE = new RegExp(String.raw`(?<![\d.,-])${CODE}(?![\d.,]?\d)(?=[^\n\d]{0,30}\b(?:code|passcode|pin|otp|tan)\b)`, 'gi');
 const NAMES_A_SECRET = /passwor[dt]|passphrase|passcode|kennwort|\b(?:pin|otp|token|secret)\b/i;
-const HIDDEN = '[redacted]';
+export const HIDDEN = '[redacted]';
 
 /**
- * An entry as a plan may get it. Of the person's own words each password, key and code stays here, as in every reading. A
+ * An entry as a plan may get it. The person's own words go as an earlier reply does in a reading: without each password, key and code
+ * that is known as one, and a single word not at all. The thread is stricter where nobody can say what the agent had asked. A
  * one-time code stays here whoever wrote it, and so does a password in what somebody else wrote.
  */
 export function cleanOf(text: string, by: Writer): string {
-  if (by === 'person') return withoutSecrets(text, true);
+  if (by === 'person') return /\s/.test(text.trim()) ? withoutSecrets(text, false, true) : HIDDEN;
   const safe = text.replace(CODE_AFTER, `$1${HIDDEN}`).replace(CODE_BEFORE, HIDDEN);
   return by === 'agent' ? safe : safe.split('\n').map((line) => (NAMES_A_SECRET.test(line) ? withoutSecrets(line, false) : line)).join('\n');
 }

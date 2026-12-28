@@ -53,8 +53,7 @@ export function threadPlace(source: ThreadSource): LookPlace {
     if (!replies.length) return lines;
     const before = await source.before(replies, signal);
     return lines.filter(({ id }) => !before.get(id)?.canBeAccess && !asksForAccessBefore(before.get(id)?.agents ?? []))
-      // Of the person's own words the look leaves such things out itself.
-      .map((line) => (writerOf(line) === 'other' && !before.get(line.id)?.agents ? { ...line, text: withoutSecrets(line.text, true) } : line));
+      .map((line) => (line.role === 'user' && !before.get(line.id)?.agents ? { ...line, text: withoutSecrets(line.text, true) } : line));
   };
   const asMessage = (line: ThreadMessageItem): LookMessage => ({ id: line.id, by: writerOf(line), who: null, at: line.writtenAt ?? line.createdAt, text: line.text, title: null, url: null, ...(isCut(line.text) && { incomplete: 'the middle of a very long message' }) });
   return {

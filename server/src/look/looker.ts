@@ -146,7 +146,7 @@ export class Looker {
       if (stop.signal.aborted || !entry.wanted.stillWanted()) return;
       const before = this.results.of(card.threadId, card.askMessageId, need);
       // What was found before is still there, also when this look did not come to it again.
-      const kept = end.is === 'not there' && before?.end.is === 'found' ? before.end : end;
+      const kept = end.is !== 'found' && before?.end.is === 'found' ? before.end : end;
       this.results.put({ threadId: card.threadId, askMessageId: card.askMessageId, need: { what: need.what, to: need.to, quote: need.quote },
         places: entry.places!.map(({ id }) => id), at: entry.at!, isOld: entry.isOld ?? false, end: kept }, need.besides);
       this.entries.delete(name);

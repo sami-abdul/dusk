@@ -17,7 +17,7 @@ import { deadlineOf, firstMoment, neededBy, type GivenNeed } from './needed.js';
 import type { LookEnd } from '../look/look.js';
 import type { Need } from '../look/question.js';
 import type { AskQuestion, PlanAnswer, Sentence, SentMessage } from './question.js';
-import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, plainWords, sentencesOf, short, touches, type Span } from './words.js';
+import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, placeOf, plainWords, sentencesOf, short, touches, type Span } from './words.js';
 
 /**
  * Turns what a plan pointed at into the items of a card. Every word that a button says or sends is cut out of the thread
@@ -700,10 +700,37 @@ export function needsOf(items: readonly NeedsOperatorItem[]): (Need | null)[] {
   return all.map((need) => need && { ...need, besides: all.flatMap((one) => (one && one !== need ? [one.quote] : [])) });
 }
 
+/**
+ * What a card shows already and what a look brought, without the lines that would stand there twice. Lines of the same message are the
+ * same ones. They stay where the card says for whom they are, else where more of them stand.
+ */
+function once(before: readonly Brought[], after: readonly Brought[]): { before: Brought[]; after: Brought[] } {
+  const [old, now]: (Brought | null)[][] = [[...before], [...after]];
+  for (const [i, one] of before.entries()) for (const [j, other] of after.entries()) {
+    const [a, b] = [old[i], now[j]];
+    if (!a || !b || one.messageId !== other.messageId || (one.from?.place ?? null) !== (other.from?.place ?? null)) continue;
+    if (a.to && b.to && loose(a.to).text !== loose(b.to).text) continue;
+    const isOld = b.what !== 'message' && (a.to && !b.to ? true : b.to && !a.to ? false : !without(b, a));
+    if (isOld) now[j] = without(b, a);
+    else old[i] = without(a, b);
+  }
+  const kept = (all: (Brought | null)[]) => all.flatMap((one) => one ?? []);
+  return { before: kept(old), after: kept(now) };
+}
+/** The one without the lines of the other, or null when none is left. What has to stay whole goes only as a whole. */
+function without(one: Brought, other: Brought): Brought | null {
+  const shown = loose(other.text).text;
+  const lines = one.text.split('\n');
+  const left = lines.filter((line) => { const words = loose(line).text; return words && !placeOf(shown, words); });
+  if (!left.length) return null;
+  return one.what !== 'text' || left.length === lines.filter((line) => line.trim()).length ? one : { ...one, text: left.join('\n') };
+}
+
 /** An item with what a look for its missing thing brought, in place of that or, where nobody wrote a finished text, beside it. */
 export function withLooked(item: NeedsOperatorItem, end: LookEnd): NeedsOperatorItem {
   const reading = item.reading!;
   const missing = reading.missing!;
+  if (end.is === 'unclear') return item;
   if (end.is === 'not there') {
     const { searched, unread, incomplete } = end;
     return { ...item, reading: { ...reading, missing: { ...missing, looked: { searched, unread, incomplete } } } };
@@ -718,7 +745,8 @@ export function withLooked(item: NeedsOperatorItem, end: LookEnd): NeedsOperator
   const whole = found.map(({ text }) => text).join('\n\n');
   const isOne = found.length > 1 && found[0].what === 'message' && whole.length <= LONGEST_BROUGHT;
   const now = isOne ? [{ ...found[0], text: whole }] : found.map((one) => (found.length > 1 && one.what === 'message' ? { ...one, what: 'text' as const } : one));
-  const brings = [...reading.brings.slice(0, Math.max(0, MOST.brings - now.length)), ...now];
+  const { before, after } = once(reading.brings, now);
+  const brings = [...before.slice(0, Math.max(0, MOST.brings - after.length)), ...after];
   const message = now.find(({ what }) => what === 'message');
   const sent = message && sentWords(message.to, message.text);
   const looked = { ...item, reading: { ...reading, brings, missing: isNotes ? { ...missing, looked: { searched: [], unread: [], incomplete: [] } } : null } };
