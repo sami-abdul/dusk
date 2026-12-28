@@ -3,6 +3,7 @@ import { askTextHash, type DraftLaterActivity } from '@dusk/shared';
 import { newTryId } from './access-api';
 import type { api } from './api';
 import { asksNothing } from './card-request';
+import { endsSent, standsHere } from './closed-cards';
 import { asOne, isUnstored as isUnstoredKey, share, sharedUnder, subscribeShared, tellReaders } from './every-window';
 import type { InboxCard } from './types';
 
@@ -111,8 +112,8 @@ const drop = (id: string): void => share(PREFIX + id, null);
 export const isUnstored = (id: string): boolean => isUnstoredKey(PREFIX + id);
 
 export const filesOf = (id: string): File[] => files.get(id) ?? [];
-/** Whether Edit of a message brings its files back, which a reload of the page would lose. */
-export const holdsFiles = (): boolean => outgoing().some(({ id }) => files.has(id));
+/** Whether Edit of a message brings its files back, which a reload of the page would lose. Nobody edits one for what is over at its source. */
+export const holdsFiles = (): boolean => outgoing().some(({ id, cardId }) => files.has(id) && !endsSent(standsHere(cardId)));
 
 const find = (id: string) => outgoing().find((message) => message.id === id) ?? null;
 
