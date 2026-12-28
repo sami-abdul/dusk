@@ -10,5 +10,5 @@
 - [x] 2.3 Tests for both, for a message that may have arrived, two presses, a reload and two windows.
 
 ## 3. Proof
-- [ ] 3.1 The tests of each fault fail on main and pass here.
-- [ ] 3.2 Pictures of the notice before and after with made-up data.
+- [x] 3.1 The tests of each fault fail on main and pass here.
+- [x] 3.2 Pictures of the notice before and after with made-up data.
