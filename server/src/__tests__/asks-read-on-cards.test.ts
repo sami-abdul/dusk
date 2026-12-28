@@ -291,17 +291,15 @@ describe('a list of which the plan reads each question', { timeout: 60_000 }, ()
     return { d, before };
   };
 
-  it('sends nothing that was typed to all of one when the card shows its parts by then', async () => {
+  it('sends what was typed to all of one with its words when the card shows its parts by then', async () => {
     const SIGN = 'Pick the photo for the door sign, and tell me the opening hours for it.';
     const { d, before } = await readsIt(LIST(SIGN), (say) => [
       item(say(SIGN), { guesses: [1], part: 'Pick the photo for the door sign', ask: 'Which photo gets the sign?' }),
       item(say(SIGN), { part: 'tell me the opening hours for it', ask: 'Which opening hours stand on it?' }), colour(say),
     ]);
-    for (const given of [{ choice: 'override', overrideText: 'The one with the door, and 9 to 18.' }, { choice: 'hold' }]) {
-      expect(await d.decideOn(before, { index: 0, ...given })).toMatch(/^409: .*Question 1/);
-    }
+    expect(await d.decideOn(before, { index: 0, choice: 'override', overrideText: 'The one with the door, and 9 to 18.' })).toBe('sent');
     expect(await d.decideOn(before, { index: 1, choice: 'override', overrideText: 'Red.' })).toBe('sent');
-    expect(d.sent()).toEqual(['[Re: Which colour, red or blue?]\n\n2. Answer: Red.']);
+    expect(d.sent().map((text) => text.split('\n').at(-1))).toEqual([`1, “${SIGN}”: Answer: The one with the door, and 9 to 18.`, '2. Answer: Red.']);
   });
 
   it('asks once more before a yes sets off what the agent wrote below its question and the plan left out', async () => {

@@ -43,7 +43,7 @@ function Pane({ shown: card, on, questions, came }: { shown: InboxCard; on?: OnC
   const decision = useDecisionDraft(useAnswersOnTheirWay(questions ?? shown));
   const { send, edit } = useOutbox(shown, decision, on);
   const reply = useCardReply({ card: shown, shown: questions, decision, send, lanes: true, came, problem: on && null });
-  pane = { decision, reply, edit: (id) => edit(id, reply), ...useSendAtOnce(shown, reply, decision.selections) };
+  pane = { decision, reply, edit: (id) => edit(id, reply), ...useSendAtOnce(shown, reply, decision.selections, (id) => edit(id, reply, true)) };
   return null;
 }
 /** `questions`: the card as its questions still show it. */
@@ -76,7 +76,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await write('');
-  await on(() => pane.reply.setLane(null));
+  await on(() => setStagedCardAttachments('card-1', null));
   await act(async () => root.unmount());
   for (const { id } of outgoing()) take(id);
   kept.clear();
@@ -456,20 +456,17 @@ describe('The default, taken at one press', () => {
     await stop();
     const before = outgoing();
     expect([await take(since), outgoing()]).toEqual(['Not sent', before]);
-    expect(cardToast.warning).toHaveBeenCalledWith('Nothing was sent', expect.objectContaining({ description: expect.stringContaining('Press Edit') }));
+    expect(cardToast.warning).toHaveBeenCalledWith('Nothing was sent', expect.objectContaining({ description: expect.stringContaining('holds more') }));
   });
 
-  it('keeps a typed answer for Edit when Not now follows a refusal', async () => {
+  it('takes the place of a typed answer that was refused, whose words stay with it', async () => {
     await show(one());
     await on(() => { pane.decision.setChoice(0, 'override'); pane.decision.setText(0, 'Sky blue'); });
     await press();
     await stop();
-    const before = outgoing();
-    expect(await on(() => pane.sendAtOnce([{ index: 0, choice: 'hold', until: '2027-01-02' }]))).toBe('Not sent');
-    expect(outgoing()).toEqual(before);
-    expect(cardToast.warning).toHaveBeenCalledWith('Nothing was sent', expect.objectContaining({ description: expect.stringContaining('Press Edit') }));
-    await edit(before[0]);
-    expect(box().choices).toEqual([[0, 'override', 'Sky blue']]);
+    expect(await on(() => pane.sendAtOnce([{ index: 0, choice: 'hold', until: '2027-01-02' }]))).toBeUndefined();
+    expect(outgoing()).toMatchObject([{ replaced: 'Sky blue', request: { options: { decisions: [{ choice: 'hold' }] } } }]);
+    expect(cardToast.warning).not.toHaveBeenCalled();
   });
 
   it('stays back when something was written since, until both are brought together', async () => {
@@ -478,7 +475,7 @@ describe('The default, taken at one press', () => {
     await stop();
     await write('And tell Dana.');
     expect([await take(), outgoing(), box()]).toEqual(['Not sent', [expect.objectContaining({ stopped: true })], { note: 'And tell Dana.', choices: [] }]);
-    expect(cardToast.warning).toHaveBeenCalledWith('Nothing was sent', expect.objectContaining({ description: expect.stringContaining('Press Edit') }));
+    expect(cardToast.warning).toHaveBeenCalledWith('Nothing was sent', expect.objectContaining({ description: expect.stringContaining('go out together') }));
     await edit(outgoing()[0]);
     await press();
     expect(outgoing()).toMatchObject([{ request: { to: 'decide', options: { note: 'And tell Dana.', decisions: [{ index: 0, choice: 'default' }] } } }]);
@@ -576,8 +573,198 @@ describe('Send, after an earlier message with the same question stopped', () => 
     await choose(0, 1);
     expect([await sendAll(), outgoing().length]).toEqual([false, 1]);
     expect(vi.mocked(cardToast.warning).mock.calls.map(([, more]) => more?.description)).toEqual([
-      expect.stringContaining('Press Edit'), expect.stringContaining('may have arrived'),
+      expect.stringContaining('holds more'), expect.stringContaining('may have arrived'),
     ]);
+  });
+});
+
+describe('Send, after words of the person were refused', () => {
+  const WHY = 'Question 1 changed meanwhile. Look at it again before you send.';
+  const refuse = (more: Partial<Outgoing> = {}) => on(() => change(outgoing()[0].id, (message) => ({ ...message, tries: 1, stopped: true, reason: WHY, ...more })));
+  const type = (index: number, text: string) => on(() => { pane.decision.setChoice(index, 'override'); pane.decision.setText(index, text); });
+  const sendAll = () => on(() => pane.sendBox());
+  const saidIn = ({ request, replaced }: Outgoing) =>
+    [...(request.to === 'decide' ? request.options.decisions.map(({ index, overrideText }) => `${index}: ${overrideText}`) : []), request.options.lane, replaced].filter(Boolean);
+  const warned = () => vi.mocked(cardToast.warning).mock.calls.at(-1) as unknown as [string, { description: string; action?: { label: string; onAction: () => void } }];
+  const bringBack = () => on(() => warned()[1].action!.onAction());
+  /** Types an answer, sends it, and has it refused. */
+  async function refused(text = 'Friday', index = 0) {
+    await type(index, text);
+    expect(await sendAll()).toBe(true);
+    await refuse();
+  }
+
+  it('sends the same answers at the second press, once', async () => {
+    await show(linked());
+    await refused();
+    const [{ id }] = outgoing();
+    await type(0, 'Friday');
+    // Two presses at once.
+    expect((await on(() => [pane.sendBox(), pane.sendBox()]))[0]).toBe(true);
+    expect(outgoing().map(saidIn)).toEqual([['0: Friday']]);
+    expect([outgoing()[0].id === id, outgoing()[0].stopped]).toEqual([false, undefined]);
+  });
+
+  it('keeps the newer one on two presses also where it waits for another message', async () => {
+    await show(linked());
+    await write('Which header?');
+    await press();
+    await refuse();
+    await type(0, 'Friday');
+    await on(() => [pane.sendBox(), pane.sendBox()]);
+    expect(outgoing().map(({ request }) => request.to)).toEqual(['reply', 'decide']);
+    await type(0, 'Monday');
+    await on(() => [pane.sendBox(), pane.sendBox()]);
+    expect(outgoing().map(saidIn)).toEqual([[], ['0: Monday', 'Friday']]);
+  });
+
+  it('lets the newer words count, and offers the older ones with the notice that says "sent"', async () => {
+    await show(linked());
+    await refused('Friday, at the counter');
+    await type(0, 'Monday');
+    expect(await sendAll()).toBe(true);
+    expect(outgoing().map(saidIn)).toEqual([['0: Monday', 'Friday, at the counter']]);
+    // That one is refused as well, and none of the older words goes with it.
+    await refuse();
+    await type(0, 'Tuesday');
+    await sendAll();
+    expect(outgoing().map(saidIn)).toEqual([['0: Tuesday', 'Friday, at the counter\n\nMonday']]);
+    const writeText = vi.fn(async () => undefined);
+    vi.stubGlobal('navigator', { onLine: true, clipboard: { writeText } });
+    vi.spyOn(api, 'decideCard').mockResolvedValue({ snapshot: { cards: [] }, messageId: 'in-t3' } as never);
+    const stop = startSending(() => undefined);
+    await act(async () => { await new Promise((done) => { setTimeout(done, 20); }); });
+    stop();
+    const [title, more] = vi.mocked(cardToast.success).mock.calls[0] as unknown as [string, { description: string; action: { label: string; onAction: () => void } }];
+    expect([title, more.description, more.action.label]).toEqual(['Answer sent to Studio', 'Your earlier words were not sent: “Friday, at the counter Monday”', 'Copy']);
+    await act(async () => more.action.onAction());
+    expect(writeText).toHaveBeenCalledWith('Friday, at the counter\n\nMonday');
+  });
+
+  it('says why the first one failed, and brings it back where it has a note that the new one has not', async () => {
+    await show(linked());
+    await type(0, 'Friday');
+    await write('Ask Dana first.');
+    await sendAll();
+    await refuse();
+    await type(0, 'Monday');
+    expect([await sendAll(), outgoing().length]).toEqual([false, 1]);
+    expect(warned()).toEqual(['Nothing was sent', expect.objectContaining({
+      description: `${WHY} Your earlier message holds more than this one.`, action: expect.objectContaining({ label: 'Bring it back' }),
+    })]);
+    await bringBack();
+    // The answer in the box counts, and the other one can be copied.
+    expect([outgoing(), box()]).toEqual([[], { note: 'Ask Dana first.', choices: [[0, 'override', 'Monday']] }]);
+    expect(vi.mocked(cardToast.info).mock.calls.at(-1)).toEqual(['Your newer answer stays in the box', expect.objectContaining({ description: expect.stringContaining('“Friday”') })]);
+    expect(await sendAll()).toBe(true);
+    expect(outgoing()).toMatchObject([{ request: { options: { note: 'Ask Dana first.', decisions: [{ overrideText: 'Monday' }] } } }]);
+    // The notice can still be there. Its message is not, and the box stays as it is.
+    await bringBack();
+    expect([outgoing().length, box().note]).toEqual([1, '']);
+  });
+
+  it('takes its place where the new one has its note, its file and its lane', async () => {
+    const plan = new File(['plan'], 'plan.pdf');
+    const attach = () => on(() => setStagedCardAttachments('card-1', { ask: askOf(linked()), files: [plan], uploads: { [fileKey(plan)]: { status: 'ready', path: '/made-up/plan.pdf' } }, lane: 'max' }));
+    await show(linked());
+    await type(0, 'Friday');
+    await write('Ask Dana first.');
+    await attach();
+    await sendAll();
+    await refuse();
+    await type(0, 'Monday');
+    await write('Ask Dana first. She has the keys.');
+    expect(await sendAll()).toBe(false);
+    await attach();
+    expect(await sendAll()).toBe(true);
+    expect(outgoing().map(saidIn)).toEqual([['0: Monday', 'max', 'Friday']]);
+    // The same without the lane, and without the file.
+    await refuse();
+    await type(0, 'Monday');
+    await write('Ask Dana first. She has the keys.');
+    await attach();
+    await on(() => pane.reply.setLane(null));
+    expect(await sendAll()).toBe(false);
+    await bringBack();
+    expect([pane.reply.lane, pane.reply.files.map(({ name }) => name), box().note]).toEqual(['max', ['plan.pdf'], 'Ask Dana first. She has the keys.']);
+  });
+
+  it('brings back an answer to another question that still waits, beside the one in the box', async () => {
+    await show(linked());
+    await type(0, 'Friday');
+    await type(2, 'I tell them');
+    await sendAll();
+    await refuse();
+    await type(0, 'Monday');
+    expect(await sendAll()).toBe(false);
+    await bringBack();
+    expect([outgoing(), box().choices]).toEqual([[], [[0, 'override', 'Monday'], [2, 'override', 'I tell them']]]);
+  });
+
+  it('leaves out an answer to a question that somebody else answered meanwhile', async () => {
+    await show(linked());
+    await type(0, 'Friday');
+    await type(2, 'I tell them');
+    await sendAll();
+    await refuse();
+    await show(linked({ metadata: { answeredDecisions: { askMessageId: 'ask-1', items: { 2: { choice: 'override', text: 'Dana', answeredAt: '2026-12-20T02:00:00.000Z' } } } } as never }));
+    await type(0, 'Friday');
+    expect(await sendAll()).toBe(true);
+    expect(outgoing().map(saidIn)).toEqual([['0: Friday', 'I tell them']]);
+  });
+
+  it('lets nothing take the place of one that may have arrived', async () => {
+    await show(linked());
+    await refused();
+    await refuse({ mayHaveArrived: true });
+    await type(0, 'Monday');
+    expect([await sendAll(), outgoing().map(saidIn), box().choices]).toEqual([false, [['0: Friday']], [[0, 'override', 'Monday']]]);
+    expect(warned()[1].description).toContain('may have arrived');
+    expect(warned()[1].action).toBeUndefined();
+  });
+
+  it('knows a question again that a plan cut another way meanwhile', async () => {
+    const [EPIC, FRAME] = ['A date for the epic', 'a date for the frame'];
+    const part = (ask: string, quote: string) => ({ ...item(ask, ''), reading: { kind: 'ask', quote, open: true, answers: [], number: 1, default: null, brings: [], missing: null, about: '' } }) as never;
+    const whole = linked({ items: [item(`${EPIC}, and ${FRAME}.`, '')] });
+    const cut = linked({ items: [part('Which date gets the epic?', EPIC), part('Which date gets the frame?', FRAME)] });
+    let now = 10_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => (now += LOOK_MS));
+    await show(whole);
+    await refused('Both on Friday');
+    await show(cut);
+    expect([...pane.standing.keys()]).toEqual([0, 1]);
+    await type(0, 'Friday');
+    // The other part still waits for what the first message says.
+    expect(await sendAll()).toBe(false);
+    await type(1, 'Monday');
+    expect(await sendAll()).toBe(true);
+    expect(outgoing().map(saidIn)).toEqual([['0: Friday', '1: Monday', 'Both on Friday']]);
+    // The other way round.
+    await refuse();
+    await show(whole);
+    await type(0, 'Both on Tuesday');
+    expect(await sendAll()).toBe(true);
+    expect(outgoing()).toHaveLength(1);
+  });
+
+  it('works the same after a reload, and in a second window', async () => {
+    await show(linked());
+    await type(0, 'Friday');
+    await write('Ask Dana first.');
+    await sendAll();
+    await refuse();
+    await type(0, 'Monday');
+    // Another drawing of the page has just what the browser kept.
+    await act(async () => root.render(null));
+    await show(linked());
+    expect([await sendAll(), warned()[1].description]).toEqual([false, `${WHY} Your earlier message holds more than this one.`]);
+    // Another window took the old one out before the button was pressed.
+    await on(() => take(outgoing()[0].id));
+    await bringBack();
+    expect([box(), vi.mocked(cardToast.info).mock.calls.length]).toEqual([{ note: '', choices: [[0, 'override', 'Monday']] }, 0]);
+    expect(await sendAll()).toBe(true);
+    expect(outgoing().map(saidIn)).toEqual([['0: Monday']]);
   });
 });
 

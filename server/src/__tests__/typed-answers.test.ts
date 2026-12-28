@@ -132,16 +132,10 @@ it('sends all of a press at once, and has the plan tell whether the parts answer
 });
 
 it('leaves a question for a password to its own rules', { timeout: 60_000 }, async () => {
-  const SECRET = 'Send me the password of the shop';
-  const list = { ...LIST, text: LIST.text.replace(LINE, `${SECRET}, and ${FRAME}.`) };
-  const secret = (guesses: number[]) => (say: At) => item(say(SECRET), { part: SECRET, guesses, ask: 'Which password has the shop?', words: true });
-  const frame = (guesses: number[] = []) => (say: At) => item(say(SECRET), { part: FRAME, guesses, ask: 'Which date gets the frame?', words: true });
-  const d = await shop('a paired machine', true, list);
-  const before = await d.card();
-  d.says((say) => [secret([1])(say), frame()(say), nora(say)]);
-  await vi.waitFor(async () => expect((await d.card()).askReading).toBeDefined());
+  // A plan never cuts one of these, so only what the agent wrote can differ.
+  const d = await shop('a paired machine', false, { ...LIST, text: LIST.text.replace(LINE, `Send me the password of the shop, and ${FRAME}.`) });
   const now = await d.card();
-  const seen = { ...before, items: [{ ...before.items[0], context: 'Other words.' }, ...before.items.slice(1)] };
+  const seen = { ...now, items: [{ ...now.items[0], context: 'Other words.' }, ...now.items.slice(1)] };
   expect(await d.decideOn(seen, { index: 0, ...TYPED })).toMatch(/^409: /);
   expect(await d.decideOn(now, { index: 0, ...TYPED })).toBe('sent');
   expect(d.sent()).toHaveLength(1);
