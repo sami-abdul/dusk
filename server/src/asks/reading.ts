@@ -429,7 +429,9 @@ class Reader {
   /** Whether the message has this default more than once, so that the agent wrote it for each of its asks. */
   private isForEach({ defaultAction }: NeedsOperatorItem): boolean {
     const { text, sent } = this.asked;
-    return sent.find(defaultAction).filter(({ start }) => BEGINS_DEFAULT.test(text.slice(text.lastIndexOf('\n', start - 1) + 1, start))).length > 1;
+    // What stands above all asks is what the agent told before them, not the default of one.
+    const asks = Math.min(...this.rules.flatMap(({ ask }) => sent.find(ask).at(-1)?.start ?? []));
+    return sent.find(defaultAction).filter(({ start }) => (asks === Infinity || start > asks) && BEGINS_DEFAULT.test(text.slice(text.lastIndexOf('\n', start - 1) + 1, start))).length > 1;
   }
 
   /** An ask that the plan says nothing about, in the words of the rules. */

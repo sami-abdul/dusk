@@ -64,6 +64,11 @@ describe('a default below several questions', () => {
     ]).items)).toEqual(['I merge it.', 'I merge it.']);
   });
 
+  it('is no default of each question because the agent wrote the same words above them', () => {
+    const card = cardOf(BODY.replace('Four pages are in.', DATES));
+    expect(does(read(card, three(0, 1)).items)).toEqual([DATES, DATES, null]);
+  });
+
   it('makes no question out of an offer that it is not for, and gives that no time', () => {
     const card = cardOf('NEEDS YOU\nNeeds operator:\n1. Which colour, red or blue?\n2. I could also draw a second page.\nDefault: Monday at 18:00.');
     const says = (named: boolean) => (at: At): Item[] => [

@@ -67,12 +67,14 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
   const marks = useRef(0);
   const hand = useRef<Hand | null>(null);
   const heights = useRef(new Map<number, number>());
+  /** The box of a default that this row shares with others. It goes when they fold. */
+  const sharedBy = (index: number) => panel.current?.querySelector(`[data-shared-default][data-for~="${index}"]`) ?? null;
   const rowOf = (index: number) => panel.current?.querySelector<HTMLElement>(`[data-decision-row][data-index="${index}"]`) ?? null;
 
   const isHeld = () => hand.current !== null && (hand.current.here() || isTyping(panel.current) || hasOpenMenu(panel.current));
   const fold = () => {
     const held = isHeld();
-    const isFree = ({ index }: RowModel) => !held && !isPicked(rowOf(index));
+    const isFree = ({ index }: RowModel) => !held && !isPicked(rowOf(index)) && !isPicked(sharedBy(index));
     const due = rows.filter((row) => {
       const before = days.get(row.index);
       const rowUndo = undone.current.get(row.index);
@@ -125,7 +127,7 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
     };
     const watched = watchHand(node, look);
     hand.current = watched;
-    const stop = watchCard(cardId, () => watched.here() || hasOpenMenu(node) || isPicked(node.querySelector('[data-decision-row][data-state="pending"]:focus-within')));
+    const stop = watchCard(cardId, () => watched.here() || hasOpenMenu(node) || isPicked(node.querySelector(':is([data-decision-row][data-state="pending"], [data-shared-default]):focus-within')));
     // What gets the focus next has it only after this.
     const onLeave = () => void setTimeout(look);
     node.addEventListener('focusout', onLeave);

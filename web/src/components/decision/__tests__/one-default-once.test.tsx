@@ -2,7 +2,7 @@ import { act, type ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AskItem } from '@dusk/shared';
 import { card as cardOf, installSessionStorage } from '@/components/composer/__tests__/card-harness';
-import { findAll, hasAttr, mount, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { findAll, hasAttr, mount, press, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
 import type { DecisionSelection } from '@/lib/api';
 import { clearAllScopedDrafts } from '@/lib/draft-store';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
@@ -98,6 +98,25 @@ describe('a default that several questions share', () => {
     expect(leads()).toEqual(['Default for question 2:']);
     await take();
     expect([sent.mock.calls, state().draft.rows[0], state().draft.rows[1].choice]).toMatchObject([[], { choice: 'override', text: 'Move it to 14 May' }, 'default']);
+  });
+
+  it('is taken by the D key for a question with another answer alone, and leaves what is chosen for the others', async () => {
+    const win = stubWindow({ sessionStorage: window.sessionStorage, localStorage: window.localStorage });
+    const { take, state, chosen, rows } = await questions([ruled('The poster?', 1), ruled('The flyer?', 2)], { keysEnabled: true });
+    await change(() => state().setChoice(0, 'override'));
+    await take();
+    expect(chosen()).toEqual([[0, 'override'], [1, 'default']]);
+    await change(() => rows()[0].onActivate());
+    await press(win, 'keydown', { key: 'd' });
+    expect(chosen()).toEqual([[0, 'default'], [1, 'default']]);
+  });
+
+  it('says "both" only where no question of an earlier message is in view beside them', async () => {
+    const before = ruled('The card?', 3, { defaultAction: 'Keep the card blue.', askedBefore: { at: '2026-12-20T10:00:00.000Z' } as never });
+    const { leads, state } = await questions([ruled('The poster?', 1), ruled('The flyer?', 2), before]);
+    expect(leads()).toEqual(['Default for both:']);
+    await change(() => state().setChoice(2, 'override'));
+    expect(leads()).toEqual(['Default for questions 1 and 2:']);
   });
 
   it('leaves out one with words in a closed field, and one that the reply box answers', async () => {

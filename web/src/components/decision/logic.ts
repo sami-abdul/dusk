@@ -895,7 +895,8 @@ export function sharedDefaults(
       return !isRowDraftStale(row, entry, draft.reopened.includes(row.index)) && (!holdsWork(entry) || isChosen(row));
     });
     const named = takes.length > 0 ? takes : shows;
-    const isAll = named.length > 1 && named.length === placed.length;
+    // "Both" of one list says nothing clear while questions of the other one are in view too.
+    const isAll = named.length > 1 && named.length === placed.length && inView.every(({ index }) => placed.some((row) => row.index === index));
     shared.push({
       key, rows: shows, takes,
       lead: `Default for ${!isAll ? questionNames(named, inView) : named.length === 2 ? 'both' : `all ${named.length}`}:`,

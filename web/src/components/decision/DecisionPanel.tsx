@@ -306,11 +306,11 @@ export function DecisionPanel({
       if (one.picked || !chosenPress(row, draft.rows[String(row.index)])) setChoice(row.index, press.choice, press);
     }
   };
-  /** Chooses the default that a row shares, if it does, for all that it is for. */
+  /** Chooses the default that a row shares, if it does, for all that it is for. One that has another answer is not among them, and takes it alone. */
   const choosesShared = useRef<(index: number) => boolean>(() => false);
   useEffect(() => {
     choosesShared.current = (index) => {
-      const one = allShared.find((shared) => shared.rows.some((row) => row.index === index));
+      const one = allShared.find((shared) => shared.takes.some((row) => row.index === index));
       if (one) chooseShared(one);
       return one !== undefined;
     };
