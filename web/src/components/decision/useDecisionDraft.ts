@@ -88,6 +88,8 @@ function writeDraft(card: InboxCard, next: DecisionDraft, question: string | nul
   );
 }
 
+const FIRST_QUESTION: CardPart = { first: 0, shows: [0] };
+
 /** Takes the text of an open row along when its questions become others, as when a plan finds that one of them is for another day. */
 function carryNote(card: InboxCard, before: CardPart | undefined, now: CardPart | undefined, question: string | null): void {
   const raw = readCardDraft(draftStorageKey(card.id));
@@ -129,6 +131,15 @@ export function useDecisionDraft(card: CardRow | null) {
     const { card, question } = shown.current;
     if (card) changeDraft(card, to, question);
   }, []);
+  const before = useRef({ id: card?.id, askMessageId, question, isTyped: false });
+  useLayoutEffect(() => {
+    const last = before.current;
+    before.current = { id: card?.id, askMessageId, question, isTyped: !isDraftEmpty(draft) };
+    // What was typed for the ask before stands with the first question now, and the person looks at this row.
+    if (card && part && last.isTyped && last.id === card.id && (last.askMessageId !== askMessageId || last.question !== question)) {
+      carryNote(card, FIRST_QUESTION, part, question);
+    }
+  }, [card, askMessageId, question, draft, part]);
   const partBefore = useRef(part);
   useLayoutEffect(() => {
     const before = partBefore.current;

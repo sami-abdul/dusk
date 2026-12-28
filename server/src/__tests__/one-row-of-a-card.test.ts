@@ -101,6 +101,21 @@ describe('Close on one row of a card', () => {
     expect(answered()).toEqual([0, 3]);
   });
 
+  it('lets the answer that is on its way close the card, once all else on it was closed meanwhile', async () => {
+    const { inbox, now, sends, close } = await poster();
+    const press = { index: 0, choice: 'override', overrideText: 'Red', expectedAsk: COLOUR };
+    const { localReply } = inbox.environments;
+    let others = 0;
+    vi.spyOn(inbox.environments, 'localReply').mockImplementation(async (...reply) => {
+      others = (await close([1, 2, 3])).status;
+      return localReply(...reply);
+    });
+    const sent = await sends('decide', { decisions: [press], questions: [0, 1], waitedMs: 0 });
+    expect([sent.status, others, now().status]).toEqual([200, 200, 'done']);
+    // The next reading of the thread does not take the ask for one that is still open.
+    expect(inbox.store.everyReplyLeftOpen(now().threadId!, now().askMessageId!)).toBe(false);
+  });
+
   it('refuses what is no longer as the page showed it, and what would leave nothing open', async () => {
     const { answered, close } = await poster();
     expect((await close([2], { expectedAskMessageId: 'another' })).status).toBe(409);

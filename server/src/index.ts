@@ -4092,6 +4092,8 @@ export async function createApp(opts?: {
               resolutionNote: note,
               resolvedAt: sentAt,
             });
+            // The person closed the other questions while this answer went out, so it was the last one after all.
+            if (!composed.allResolved && card.threadId && messageId) store.replyLeavesOpen(card.threadId, messageId, null);
             resolvedNow = true;
           }
           approveSentBroughtDrafts();
@@ -4112,7 +4114,7 @@ export async function createApp(opts?: {
       answers.notePress(card, messageId, composed.message, new Date(pressMs).toISOString(), body.decisions.map(({ index }) => index),
         new Map(body.decisions.flatMap(({ index, choice, until }) => (choice === 'hold' && until ? [[index, until] as const] : []))));
       if (messageId) words?.sent(messageId, sentAt ?? new Date(pressMs).toISOString());
-      if (source && composed.allResolved) environments.answered(source);
+      if (source && (composed.allResolved || resolvedNow)) environments.answered(source);
 
       store.recordAudit({
         action: 'card_decide',

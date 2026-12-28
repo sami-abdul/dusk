@@ -290,6 +290,16 @@ function stagedPlaces(cardId: string, part?: CardPart): string[] {
 /** The last answer for each box that holds what was staged for several rows, so that it is the same one while nothing changed. */
 const joined = new Map<string, { of: StagedCardAttachments[]; all: StagedCardAttachments }>();
 
+const asOne = (of: readonly StagedCardAttachments[]): StagedCardAttachments => ({
+  // Files from another row are to be looked at before they go out here.
+  ask: null,
+  files: [...new Map(of.flatMap(({ files }) => files).map((file) => [fileKey(file), file])).values()],
+  uploads: Object.assign({}, ...of.map(({ uploads }) => uploads)),
+  lane: of.find(({ lane }) => lane)?.lane ?? null,
+  missing: of.flatMap(({ missing }) => missing ?? []),
+  group: of.find(({ group }) => group)?.group ?? null,
+});
+
 /** What is staged for a card, or for the questions of one row of it. */
 export function getStagedCardAttachments(cardId: string, part?: CardPart): StagedCardAttachments | null {
   const home = placeKey(cardId, part?.first);
@@ -299,15 +309,7 @@ export function getStagedCardAttachments(cardId: string, part?: CardPart): Stage
   const key = `${home} ${part?.shows.join() ?? ''}`;
   const last = joined.get(key);
   if (last && last.of.length === of.length && last.of.every((one, at) => one === of[at])) return last.all;
-  const all: StagedCardAttachments = {
-    // Files from another row are to be looked at before they go out here.
-    ask: null,
-    files: [...new Map(of.flatMap(({ files }) => files).map((file) => [fileKey(file), file])).values()],
-    uploads: Object.assign({}, ...of.map(({ uploads }) => uploads)),
-    lane: of.find(({ lane }) => lane)?.lane ?? null,
-    missing: of.flatMap(({ missing }) => missing ?? []),
-    group: of.find(({ group }) => group)?.group ?? null,
-  };
+  const all = asOne(of);
   joined.set(key, { of, all });
   return all;
 }
@@ -343,13 +345,14 @@ export function setStagedCardAttachments(cardId: string, state: StagedCardAttach
   writeStaged(home, state);
 }
 
-/** What was staged on the row that a person looks at goes along when its questions become others. */
+/** What was staged on the row that a person looks at goes along when its questions become others, and stands with what the row it joins had. */
 export function carryStaged(cardId: string, before: CardPart | undefined, now: CardPart | undefined): void {
   const home = placeKey(cardId, now?.first);
   if (!stagedPlaces(cardId, before).some((key) => key !== home && readStaged(key))) return;
   const staged = getStagedCardAttachments(cardId, before);
   for (const key of stagedPlaces(cardId, before)) writeStaged(key, null);
-  setStagedCardAttachments(cardId, staged, now);
+  const there = getStagedCardAttachments(cardId, now);
+  setStagedCardAttachments(cardId, staged && there ? asOne([staged, there]) : staged ?? there, now);
 }
 
 function writeStaged(cardId: string, state: StagedCardAttachments | null): void {

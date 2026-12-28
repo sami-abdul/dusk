@@ -497,6 +497,25 @@ describe('an ask for a later day', () => {
     expect(await look('2026-12-30T12:00:00Z')).toEqual([]);
   });
 
+  it('names the early deadline on the evening before it, and not the question beside it that waits now', async () => {
+    const at = `${TUESDAY}T07:00:00.000Z`;
+    ask('a', [], { threadTitle: 'New site', dueAt: at, items: [itemOf(null, { ask: 'Pick a colour' }), itemOf(on(TUESDAY, '07:00'), { ask: 'Pay the printer', deadlineAt: at })] });
+    expect(await look()).toHaveLength(1);
+    expect(await look('2026-12-28T18:00:00Z')).toEqual(['New site: Pay the printer: Needed tomorrow by 07:00. Pay the printer']);
+    expect(await look(`${TUESDAY}T07:00:00Z`)).toEqual([]);
+  });
+
+  it('alerts on the evening before an early deadline also while another question of the card waits for later that evening', async () => {
+    ask('a', [], { threadTitle: 'New site', items: [itemOf(on('2026-12-28', '22:00', 'from'), { ask: 'Watch the launch' }), itemOf(on(TUESDAY, '07:00'), { ask: 'Pay the printer' })] });
+    expect(await look()).toEqual([]);
+    expect(await look('2026-12-28T18:00:00Z')).toEqual(['New site: Pay the printer: Needed tomorrow by 07:00. Pay the printer']);
+    expect(push.mayRing('a')).toBe(true);
+    ask('offer', [], { items: [itemOf(on('2026-12-30')), itemOf(null, { reading: { kind: 'offer' } as NeedsOperatorItem['reading'] })] });
+    expect(push.mayRing('offer')).toBe(false);
+    expect(await look('2026-12-28T22:00:00Z')).toEqual(['Ask a: Needed today, 22:00. Pick a date']);
+    expect(await look(`${TUESDAY}T07:00:00Z`)).toEqual([]);
+  });
+
   it('waits for the morning of its day also when the server was off since before it came', async () => {
     ask('a', [on(TUESDAY)], { askCreatedAt: '2026-12-27T10:00:00.000Z' });
     ask('b', [on('2026-12-28')], { askCreatedAt: '2026-12-27T10:00:00.000Z' });

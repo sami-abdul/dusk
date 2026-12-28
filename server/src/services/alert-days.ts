@@ -61,7 +61,8 @@ export function askedByDay(filed: InboxCard, now: number): InboxCard[] {
   if (rows.length < 2) return [];
   // The questions of a row stand at other places than on the card, and what only a plan found is among them already.
   const { answeredDecisions: _answered, askReading: _reading, ...metadata } = card.metadata;
-  return rows.map((row) => ({ ...card, metadata, items: remainingItemsOf(row) }));
+  // The date of the card as a whole is that of its first question, so a row without a day must not take it for its own.
+  return rows.map((row) => ({ ...card, metadata, dueAt: null, defaultDeadlinePkt: null, items: remainingItemsOf(row) }));
 }
 
 /** Null for a card that names no day, or that asks for now. */

@@ -831,12 +831,36 @@ describe('a row with the questions of one day', () => {
     expect([box().note, pane.reply.files]).toEqual(['', []]);
   });
 
+  it('keeps the files of both rows when they join', async () => {
+    vi.spyOn(api, 'uploadFile').mockResolvedValue({ path: '/files/a.png' } as Awaited<ReturnType<typeof api.uploadFile>>);
+    setStagedCardAttachments('card-1', null);
+    const [today, january] = rows();
+    await open(today);
+    await on(() => pane.reply.addFiles([new File(['x'], 'today.png')]));
+    await open(january);
+    await on(() => pane.reply.addFiles([new File(['x'], 'january.png')]));
+    await open(rows(poster([now, item('Which size?', 'Small'), late] as InboxCard['items']))[0], false);
+    expect(pane.reply.files.map(({ name }) => name).sort()).toEqual(['january.png', 'today.png']);
+  });
+
   it('loses no text when its questions are dealt with elsewhere, and says that it was for something else', async () => {
     await open(rows()[1]);
     await write('Medium.');
     const metadata = { answeredDecisions: { askMessageId: 'ask-1', items: { 1: { choice: 'default', text: '', answeredAt: '2026-12-24T09:00:00.000Z' } } } } as unknown as InboxCard['metadata'];
     await open(rows(poster(undefined, { metadata: { ...poster().metadata, ...metadata } }))[0]);
     expect(box()).toEqual({ note: 'Medium.', choices: [], askChanged: 'text' });
+  });
+
+  it('keeps its text in the open box when the agent asks in other words, and says so', async () => {
+    const asked = (body: string) => rows(poster(undefined, { body }));
+    await open(asked('Three things')[0]);
+    await write('Red.');
+    await open(asked('Three things')[1]);
+    await write('Medium.');
+    await open(asked('Three things, once more')[1], false);
+    expect(box()).toEqual({ note: 'Red.\nMedium.', choices: [], askChanged: 'text' });
+    await open(asked('Three things, once more')[0]);
+    expect(box().note).toBe('');
   });
 
   it('holds nothing back on another row, and Edit takes only what was written there', async () => {

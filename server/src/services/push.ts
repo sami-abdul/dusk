@@ -525,7 +525,10 @@ export class PushService {
   mayRing(cardId: string, nowDate = new Date()): boolean {
     const card = this.store.getCardById(cardId);
     const quietHours = this.quietHours();
-    return (!card || (card.status === 'open' && !askDay(card, nowDate.getTime(), quietHours)?.waits)) && !isQuietAt(quietHours, nowDate);
+    const dayOf = (asked: InboxCard) => askDay(asked, nowDate.getTime(), quietHours);
+    // One question can be due on the evening before while the card still waits for another. An offer without a day is no reason to ring.
+    return (!card || (card.status === 'open' && (!dayOf(card)?.waits || askedByDay(card, nowDate.getTime()).some((part) => dayOf(part)?.waits === false)))) &&
+      !isQuietAt(quietHours, nowDate);
   }
 
   /** Whether an alert would go out for this card now, by itself or with the others of its day, without claiming or sending anything. */
@@ -589,11 +592,12 @@ export class PushService {
         const keys = alertKeys(card, this.config.t3EnvironmentId).map((key) => waitsKey(names, key));
         if (!keys.some((key) => this.store.hasPushBeenSent(key))) for (const key of keys) this.store.markPushSent(key, card.id);
       }
-      if (day?.waits) continue;
+      // The evening before an early deadline can come while another question still waits for later that evening.
       if ((day || days.length > 0) && this.newsOf(card, nowDate)?.day) {
         ofTheDay.push(card);
         continue;
       }
+      if (day?.waits) continue;
       const machine = machineOf(card);
       if (!machine) alone.push(card);
       else machines.set(machine, [...(machines.get(machine) ?? []), card]);
