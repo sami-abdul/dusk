@@ -1,0 +1,404 @@
+import { LONGEST_BROUGHT, type BroughtKind } from '@dusk/shared/types';
+import { passage, theirParts } from '../asks/cited.js';
+import { numberedMessages, type Sentence, type SentMessage } from '../asks/question.js';
+import { hidesSomething, holdsMost, isMasked, loose, SentText, touches, wholeText } from '../asks/words.js';
+import { withoutLinksAndKeys } from '../services/automation-llm.js';
+import type { AtOnceAnswer } from '../services/ask-at-once.js';
+import { MOST_HITS, PlaceUnread, type LookMessage, type LookPlace, type Writer } from './places.js';
+import { stepQuestion, type Done, type Entry, type Need, type OpenedMessage, type StepAnswer } from './question.js';
+import { cleanOf, searchWords } from './words.js';
+
+/** The ID of the thread among the places. */
+export const THREAD = 'thread';
+
+/** Words that a look found, as they stand in one message. */
+export interface FoundPiece {
+  what: BroughtKind;
+  text: string;
+  messageId: string;
+  by: Writer;
+  who: string | null;
+  at: string | null;
+  /** The place, the entry and its address. Null for the thread itself. */
+  from: { id: string; place: string; title: string | null; url: string | null } | null;
+}
+
+export type LookEnd =
+  /** `finished`: it can be sent or used as it stands. Else it only says what is to be asked or told. */
+  | { is: 'found'; finished: boolean; pieces: FoundPiece[] }
+  /** `searched` and `unread` are names of places other than the thread. */
+  | { is: 'not there'; searched: string[]; unread: string[] };
+
+/** The look cannot go on now. The same one goes on later from where it stood. */
+export class LookWaits extends Error {
+  constructor(readonly why: string, readonly againMs: number | null = null) { super(why); }
+}
+
+export type AskStep = (prompt: string, signal: AbortSignal) => Promise<AtOnceAnswer<StepAnswer>>;
+
+const MOST = {
+  /** Letters of one opened entry, and of those that one step brings. */
+  opened: 6_000, step: 24_000,
+  /** Letters of all opened entries together. Beyond that the oldest keep their beginning. */
+  whole: 60_000, begun: 400,
+  request: 9_000, steps: 4, open: 10, pieces: 3,
+  /** A look ends after so many steps in a row that bring nothing new. */
+  dry: 2,
+  /** So often a place other than the thread is tried again before the card says that it could not be read. */
+  tries: 3,
+};
+/** How long one read of a place may take. */
+const PLACE_MS = 30_000;
+/** A pause between two tries of a place that said nothing about when to come back. */
+const AGAIN_MS = 2 * 60_000;
+
+/** A place that could not be read, and what it was asked for. While `isBroken`, nothing more is asked of it. */
+interface Unread { place: LookPlace; tries: number; againMs: number | undefined; isBroken: boolean; missed: ((signal: AbortSignal) => Promise<unknown>)[] }
+
+/**
+ * Looks for one thing that a request leaves out. The plan says what it wants to see, and this brings it, checks what the plan
+ * says it found, and copies the words out of the messages itself. It holds all that it saw only as long as it lasts.
+ */
+export class Look {
+  private readonly request: SentMessage;
+  private readonly links: string[] = [];
+  private readonly done: Done[] = [];
+  /** By place and key. The number is the one that the plan knows the entry by. */
+  private readonly entries = new Map<string, Entry>();
+  private readonly opened = new Map<string, OpenedMessage>();
+  /** Opened messages that were cut to make room. The plan may open them again. */
+  private readonly shortened = new Set<OpenedMessage>();
+  private readonly unread = new Map<string, Unread>();
+  private note: string | null = null;
+  private dry = 0;
+  private hasBegun = false;
+  /** How often the plan was asked. */
+  steps = 0;
+
+  constructor(
+    private readonly need: Need,
+    request: { id: string; text: string; at: string | null },
+    private readonly places: readonly LookPlace[],
+    private readonly ask: AskStep,
+    private readonly placeMs = PLACE_MS,
+  ) {
+    const text = cleanOf(request.text, 'agent');
+    this.request = { ...request, by: 'agent', text, sent: new SentText(text, this.links, MOST.request) };
+  }
+
+  /** Goes on until it has an end. Throws `LookWaits` when the plan or the thread cannot be read now. */
+  async run(signal: AbortSignal): Promise<LookEnd> {
+    if (!this.hasBegun) {
+      await this.begin(signal);
+      this.hasBegun = true;
+    }
+    await this.readAgain(signal);
+    for (;;) {
+      signal.throwIfAborted();
+      const { prompt, sentences } = stepQuestion({ need: this.need, request: this.request, places: this.places, done: this.done, note: this.note, now: Date.now() });
+      const said = await this.ask(prompt, signal);
+      signal.throwIfAborted();
+      if ('none' in said) {
+        // Such an answer would most likely come again, so it counts as a step that brought nothing.
+        if (said.none !== 'unusable') throw new LookWaits(said.why);
+      }
+      this.steps += 1;
+      const answer: StepAnswer = 'data' in said ? said.data : { look: [], found: [], finished: false, state: 'looking' };
+      const end = await this.take(answer, sentences, signal);
+      if (end) return end;
+    }
+  }
+
+  /** The first step is no matter of the plan: what the request names, and the words of the item in the thread. */
+  private async begin(signal: AbortSignal): Promise<void> {
+    const { ask, quote, to } = this.need;
+    const words = [ask, quote, to].filter(Boolean).join(' ');
+    for (const place of this.places) {
+      const keys = [...new Set(place.named?.(words) ?? [])].slice(0, MOST.open);
+      const entries = keys.map((key) => this.entry(place, key));
+      if (entries.length) await this.open(entries, signal);
+    }
+    const thread = this.places.find(({ id }) => id === THREAD);
+    if (thread) await this.search(thread, [to, ask].filter(Boolean).join(' '), signal);
+  }
+
+  /** Does what a place could not do before. */
+  private async readAgain(signal: AbortSignal): Promise<void> {
+    for (const known of [...this.unread.values()]) {
+      known.isBroken = false;
+      for (const read of known.missed.splice(0)) await read(signal);
+      if (!known.isBroken) this.unread.delete(known.place.id);
+    }
+  }
+
+  private async take({ look, found, finished, state }: StepAnswer, sentences: Sentence[], signal: AbortSignal): Promise<LookEnd | null> {
+    const notes: string[] = [];
+    const steps = look.filter(({ find, open }) => find.trim() || open.length).slice(0, MOST.steps);
+    if (found.length && (state === 'found' || !steps.length)) {
+      const read = this.read(found, finished, sentences);
+      if ('end' in read) return read.end;
+      notes.push(read.refused);
+    }
+    let isNew = false;
+    for (const step of steps) isNew = await this.follow(step, notes, signal) || isNew;
+    if (!steps.length) {
+      const isDone = this.mayBeAbsent();
+      if (isDone && state === 'not there' && !found.length) return this.absent();
+      if (!isDone) {
+        // Nobody can know yet that it is not there. What the plan left out is done for it, so it can judge by that.
+        if (!notes.length) notes.push(this.opened.size ? 'Nobody can know that yet: you have searched for one set of words only.' : 'Nobody can know that yet: you have opened no entry.');
+        isNew = await this.goOn(signal);
+      } else if (!notes.length) notes.push('Name what you want next in look, or say "not there".');
+    }
+    if (!isNew && steps.length) notes.push('That brought nothing new.');
+    for (const { place, isBroken } of this.unread.values()) if (isBroken) notes.push(`${place.name} cannot be read now.`);
+    this.note = notes.join(' ') || null;
+    this.dry = isNew ? 0 : this.dry + 1;
+    return this.dry >= MOST.dry && (this.mayBeAbsent() || !(await this.goOn(signal))) ? this.absent() : null;
+  }
+
+  private get searches() {
+    return this.done.filter((one) => 'find' in one);
+  }
+
+  /** Whether "not there" can be true: after two different searches and an opened entry, or when nothing holds any of the words. */
+  private mayBeAbsent(): boolean {
+    const { searches } = this;
+    if (!searches.length) return false;
+    return searches.every(({ hits, more }) => !hits.length && !more) ? new Set(searches.map(({ find }) => sameWords(find))).size > 1
+      : this.opened.size > 0 && new Set(searches.map(({ find }) => sameWords(find))).size > 1;
+  }
+
+  /** The end without anything. While another place could not be read, it is tried again first. */
+  private absent(): LookEnd {
+    const waiting = [...this.unread.values()].filter(({ tries }) => tries < MOST.tries);
+    if (waiting.length) {
+      this.dry = 0;
+      throw new LookWaits(`${waiting[0].place.name} could not be read.`, Math.max(...waiting.map(({ againMs, tries }) => againMs ?? AGAIN_MS * 5 ** (tries - 1))));
+    }
+    const others = this.places.filter(({ id }) => id !== THREAD);
+    return {
+      is: 'not there', unread: others.filter(({ id }) => this.unread.has(id)).map(({ name }) => name),
+      searched: others.filter(({ id }) => !this.unread.has(id) && this.done.some((one) => ('find' in one ? one.place.id === id : one.messages.some(({ entry }) => entry.place.id === id)))).map(({ name }) => name),
+    };
+  }
+
+  /** The steps that "not there" needs and that the plan did not take. */
+  private async goOn(signal: AbortSignal): Promise<boolean> {
+    let isNew = false;
+    if (!this.opened.size) {
+      const best = this.searches.flatMap(({ place, hits }) => hits.slice(0, 3).map(({ key }) => this.entry(place, key)));
+      isNew = await this.open(best.slice(0, 5), signal);
+    }
+    const tried = new Set(this.searches.map(({ find }) => sameWords(find)));
+    const { to, ask, quote } = this.need;
+    const rarest = searchWords(`${quote} ${ask}`);
+    const other = [rarest.filter((word) => /\d/.test(word)).join(' '), to ?? '', rarest.filter((word) => !/\d/.test(word)).join(' '), ...rarest]
+      .find((words) => words.trim() && !tried.has(sameWords(words)));
+    const thread = this.places.find(({ id }) => id === THREAD) ?? this.places[0];
+    if (tried.size < 2 && other && thread) isNew = await this.search(thread, other, signal) || isNew;
+    return isNew;
+  }
+
+  private async follow({ find, in: where, open }: StepAnswer['look'][number], notes: string[], signal: AbortSignal): Promise<boolean> {
+    let isNew = false;
+    const words = find.trim().slice(0, 300);
+    if (words) {
+      const wanted = where.trim().toLowerCase();
+      const named = this.places.filter(({ id, name }) => id.toLowerCase() === wanted || name.toLowerCase() === wanted);
+      for (const place of named.length ? named : this.places) isNew = await this.search(place, words, signal) || isNew;
+    }
+    const all = [...this.entries.values()];
+    const wanted = [...new Set(open)].slice(0, MOST.open);
+    const known = wanted.flatMap((n) => all.find((entry) => entry.n === n) ?? []);
+    const unknown = wanted.filter((n) => !known.some((entry) => entry.n === n));
+    if (unknown.length) notes.push(`There is no entry ${unknown.join(', ')}. Open only numbers that stand in "n".`);
+    return (known.length > 0 && await this.open(known, signal)) || isNew;
+  }
+
+  private entry(place: LookPlace, key: string): Entry {
+    const name = `${place.id}\n${key}`;
+    const known = this.entries.get(name) ?? { n: this.entries.size + 1, place, key };
+    this.entries.set(name, known);
+    return known;
+  }
+
+  /** What a place answers, or null when it cannot be read. Then it is asked the same again later, by `again`. Without the thread the look waits. */
+  private async from<T>(place: LookPlace, read: (signal: AbortSignal) => Promise<T>, again: (signal: AbortSignal) => Promise<unknown>, signal: AbortSignal): Promise<T | null> {
+    const known = this.unread.get(place.id);
+    if (known?.isBroken) {
+      known.missed.push(again);
+      return null;
+    }
+    try {
+      return await inTime(read, signal, this.placeMs);
+    } catch (error) {
+      signal.throwIfAborted();
+      const { why, againMs } = error instanceof PlaceUnread ? error : { why: `${place.name} could not be read.`, againMs: undefined };
+      if (place.id === THREAD) throw new LookWaits(why, againMs ?? null);
+      const now = known ?? { place, tries: 0, againMs, isBroken: true, missed: [] };
+      this.unread.set(place.id, Object.assign(now, { tries: now.tries + 1, againMs, isBroken: true }));
+      now.missed.push(again);
+      return null;
+    }
+  }
+
+  /** Returns whether it brought an entry that the look has not seen. */
+  private async search(place: LookPlace, find: string, signal: AbortSignal): Promise<boolean> {
+    const isKnown = (key: string) => this.entries.has(`${place.id}\n${key}`);
+    const answer = await this.from(place, (stop) => place.search(find, stop), (stop) => this.search(place, find, stop), signal);
+    if (!answer) return false;
+    const hits = answer.hits.filter(({ key }) => key !== this.request.id).slice(0, MOST_HITS);
+    const isNew = hits.some(({ key }) => !isKnown(key));
+    const isRepeated = this.searches.some((one) => one.place === place && sameWords(one.find) === sameWords(find));
+    this.done.push({
+      find, place, heldBy: answer.heldBy, more: answer.more,
+      hits: hits.map((hit) => ({
+        ...hit, n: this.entry(place, hit.key).n, title: hit.title && withoutLinksAndKeys(cleanOf(hit.title, hit.by)).slice(0, 160),
+        around: withoutLinksAndKeys(cleanOf(hit.around, hit.by)).slice(0, 300),
+      })),
+    });
+    return isNew && !isRepeated;
+  }
+
+  private async open(entries: readonly Entry[], signal: AbortSignal): Promise<boolean> {
+    let left = MOST.step;
+    let isNew = false;
+    const messages: OpenedMessage[] = [];
+    for (const entry of entries) {
+      if (left <= 0) break;
+      const read = await this.from(entry.place, (stop) => entry.place.open(entry.key, stop), (stop) => this.open([entry], stop), signal);
+      for (const one of read ?? []) {
+        const name = `${entry.place.id}\n${one.id}`;
+        const known = this.opened.get(name);
+        if (one.id === this.request.id || !one.text.trim() || (known && !this.shortened.has(known)) || messages.some(({ id }) => id === one.id) || left <= 0) continue;
+        const message = this.asSent(one, entry);
+        left -= message.sent.text.length;
+        // One that comes back in full is worth reading, but two of them that push each other out would go on forever.
+        if (known) this.shortened.delete(known);
+        else isNew = true;
+        this.opened.set(name, message);
+        messages.push(message);
+      }
+    }
+    if (!messages.length) return false;
+    this.done.push({ opened: entries.map(({ n }) => n), messages });
+    this.makeRoom();
+    return isNew;
+  }
+
+  private asSent({ id, by, who, at, text: whole, title, url }: LookMessage, entry: Entry): OpenedMessage {
+    // In the thread each message is an entry, also one that came along with another.
+    const own = entry.place.id === THREAD ? this.entry(entry.place, id) : entry;
+    const text = cleanOf(whole, by);
+    return { id, by, who, at, text, title: title && withoutLinksAndKeys(title).slice(0, 160), url, entry: own, sent: new SentText(text, this.links, MOST.opened) };
+  }
+
+  private makeRoom(): void {
+    const all = this.done.flatMap((one) => ('messages' in one ? one.messages : []));
+    let size = all.reduce((sum, { sent }) => sum + sent.text.length, 0);
+    for (const message of all) {
+      if (size <= MOST.whole) return;
+      const before = message.sent.text.length;
+      if (before <= MOST.begun) continue;
+      this.shortened.add(message);
+      message.sent = new SentText(message.text, this.links, MOST.begun - 20);
+      size -= before - message.sent.text.length;
+    }
+  }
+
+  // ---- What the plan says it found ----
+
+  private read(found: StepAnswer['found'], finished: boolean, sentences: readonly Sentence[]): { end: LookEnd } | { refused: string } {
+    const pieces: FoundPiece[] = [];
+    const { isOutbound, to } = this.need;
+    let isFinished = finished;
+    for (const { first, last } of joined(found, sentences)) {
+      const [from, until] = [sentences[first - 1], sentences[last - 1]];
+      if (!from || !until) return { refused: 'Those line numbers are not there.' };
+      if (from.message.id === this.request.id) return { refused: 'Those lines are the request itself. They only speak of it. Look for the text itself.' };
+      if (from.message !== until.message) return { refused: 'A passage has to stand in one message. Give one for each message.' };
+      const message = from.message as OpenedMessage;
+      const spans = sentences.slice(first - 1, last).map(({ span }) => span);
+      const words = message.text.slice(spans[0].start, spans.at(-1)!.end);
+      const isOthers = message.by === 'other' || isReportedIn(message.text, spans);
+      if (isOthers && isOutbound) return { refused: 'Somebody else wrote those lines. A text that goes out for the person is by them or their agent.' };
+      if (this.onlySpeaks(words)) return { refused: 'Those lines only speak of it. Look for the text itself.' };
+      const link = this.need.what === 'link' ? this.linkIn(words) : null;
+      if (this.need.what === 'link' && !link) return { refused: 'Those lines hold no link, or more than one. Name the line with the one that is meant.' };
+      isFinished &&= !isOthers && !(isOutbound && tellsTheAgent(words, to));
+      const text = link ?? ((isFinished && passage(message.text, spans, false, to ?? '')) || wholeText(words));
+      if (!text || text.length > LONGEST_BROUGHT) return { refused: 'That is too long for a card. Name only the lines of the text itself.' };
+      if (isMasked(text) || text.includes('[redacted]') || (link && hidesSomething(link))) return { refused: 'A part of those lines was left out before they came here, so nobody can use them.' };
+      const { entry: { place }, title, url, who, by, at, id } = message;
+      const from_ = place.id === THREAD ? null : { id: place.id, place: place.name, title, url: safeUrl(url) };
+      const same = pieces.find(({ messageId }) => messageId === id);
+      if (same && !link) same.text += `\n${text}`;
+      else pieces.push({ what: this.need.what, text, messageId: id, by: isOthers ? 'other' : by, who, at, from: from_ });
+    }
+    if (!pieces.length) return { refused: 'Those line numbers are not there.' };
+    if (pieces.length > MOST.pieces) return { refused: 'Those are too many places. Take the newest version that still counts.' };
+    const isWords = this.need.what === 'message' || this.need.what === 'text';
+    return {
+      end: {
+        is: 'found', finished: isFinished,
+        pieces: pieces.map((one) => ({ ...one, what: one.by === 'other' && one.what === 'link' ? 'text' : isWords ? (isFinished && isOutbound ? 'message' : 'text') : one.what })),
+      },
+    };
+  }
+
+  /** Whether these lines say no more than the request does, such as "Send Kim the questions from both tickets". */
+  private onlySpeaks(words: string): boolean {
+    const { quote, ask } = this.need;
+    return words.length < 240 && [quote, ask, `${quote} ${ask}`].some((asked) => holdsMost(asked, words) || loose(asked).text.includes(loose(words).text));
+  }
+
+  private linkIn(words: string): string | null {
+    const held = this.links.filter((link) => words.includes(link));
+    // A longer address holds a shorter one.
+    const own = held.filter((link) => !held.some((other) => other !== link && other.includes(link)));
+    return own.length === 1 ? own[0] : null;
+  }
+}
+
+/** The name of a search. The same words in another order are the same search. */
+const sameWords = (find: string) => searchWords(find).sort().join(' ');
+
+const isReportedIn = (text: string, spans: readonly { start: number; end: number }[]): boolean => {
+  const { reported, doubtful } = theirParts(text);
+  return spans.some((one) => [...reported, ...doubtful].some((part) => touches(part, one)));
+};
+
+/** "WEB-63: ask Kim what runs in production" is an order to the agent, and no text that could go to Kim. */
+function tellsTheAgent(words: string, to: string | null): boolean {
+  const name = to && loose(to).text.split(' ')[0].replace(/[^\p{L}\p{N}]/gu, '');
+  return Boolean(name) && new RegExp(String.raw`(?<!\p{L})(?:ask|tell|send|write|remind|let|inform|frage?|sage?|schreibe?)(?: to)? ${name}(?!\p{L})`, 'iu').test(loose(words).text);
+}
+
+/** Passages in their order, with the ones that follow each other in one message as one. */
+function joined(found: StepAnswer['found'], sentences: readonly Sentence[]): StepAnswer['found'] {
+  const all = found.map(({ first, last }) => ({ first: Math.min(first, last), last: Math.max(first, last) })).sort((a, b) => a.first - b.first);
+  return all.reduce<StepAnswer['found']>((parts, one) => {
+    const before = parts.at(-1);
+    if (before && one.first <= before.last + 1 && sentences[one.first - 1]?.message === sentences[before.first - 1]?.message) before.last = Math.max(before.last, one.last);
+    else parts.push({ ...one });
+    return parts;
+  }, []);
+}
+
+const safeUrl = (url: string | null): string | null => (url && URL.canParse(url) && new URL(url).protocol === 'https:' ? url : null);
+
+/** A read that ends with its time, also when the place takes no notice of the signal. */
+async function inTime<T>(read: (signal: AbortSignal) => Promise<T>, signal: AbortSignal, ms: number): Promise<T> {
+  const own = new AbortController();
+  const stop = AbortSignal.any([signal, own.signal]);
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([read(stop), new Promise<never>((_, reject) => {
+      stop.addEventListener('abort', () => reject(new Error('The place took too long.')), { once: true });
+      timer = setTimeout(() => own.abort(), ms);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
