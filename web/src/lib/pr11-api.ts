@@ -382,6 +382,7 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
     profile: typeof src.profile === 'string' ? src.profile : '',
     sorting: src.sorting === true,
     discovery: src.discovery === true,
+    ...(typeof src.looking === 'boolean' && { looking: src.looking }),
     tasks,
     recentRuns,
     updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : null,

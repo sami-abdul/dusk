@@ -1,12 +1,17 @@
-import { asksForAccess } from '../asks/reading.js';
+import { asksForAccessBefore } from '../asks/reading.js';
 import { inOrder } from '../t3-host/conversation.js';
 import type { ThreadMessageItem } from '../types.js';
 import { THREAD } from './look.js';
 import { MOST_HITS, type LookHits, type LookMessage, type LookPlace, type Writer } from './places.js';
 import { holdsWord, searchWords, wordsAround } from './words.js';
 
-/** What stood before a message when it was written. `agent` is undefined when nobody can say, and null when the agent had said nothing yet. */
-export interface Before { agent: string | null | undefined; person: string | null }
+/**
+ * What stood before a message when it was written. `agents` is all that the agent had written since the person's message before, the
+ * newest first, since a check that ran by itself can stand between a question and its answer. Undefined when nobody can say.
+ */
+export interface Before { agents: readonly string[] | undefined; person: string | null }
+/** So many messages of the agent before one of the person are looked at. */
+export const MOST_BEFORE = 60;
 
 /** One thread from its first message to its last, wherever T3 keeps it. Each part of it throws when T3 does not answer. */
 export interface ThreadSource {
@@ -14,7 +19,7 @@ export interface ThreadSource {
   find(words: readonly string[], signal: AbortSignal): Promise<{ ids: string[]; heldBy: Record<string, number> }>;
   /** Those of these messages that are part of the conversation. */
   read(ids: readonly string[], signal: AbortSignal): Promise<ThreadMessageItem[]>;
-  /** The IDs of the last message of the agent and of the person's last real one before each of these. */
+  /** What the agent wrote before each of these, and the ID of the person's last real message before it. */
   before(ids: readonly string[], signal: AbortSignal): Promise<Map<string, Before>>;
 }
 
@@ -28,7 +33,8 @@ export const writerOf = ({ role, createdBy, byProgram, sentByOperator }: ThreadM
 
 /**
  * The conversation as a place to look. What the person wrote after a question for a password, a key or a sign-in goes to no plan,
- * however old it is. When nobody can say what the agent had asked before it, it stays out too.
+ * however old it is. When nobody can say what the agent had asked before it, it goes without all that looks like one, as each
+ * message of the person does.
  */
 export function threadPlace(source: ThreadSource): LookPlace {
   /** The messages that may go out, each with its writer. */
@@ -37,14 +43,7 @@ export function threadPlace(source: ThreadSource): LookPlace {
     const persons = lines.filter((line) => writerOf(line) === 'person').map(({ id }) => id);
     if (!persons.length) return lines;
     const before = await source.before(persons, signal);
-    const asked = new Map((await source.read([...new Set(persons.flatMap((id) => before.get(id)?.agent ?? []))], signal)).map((line) => [line.id, line.text]));
-    return lines.filter((line) => {
-      if (!persons.includes(line.id)) return true;
-      const agent = before.get(line.id)?.agent;
-      if (agent === null) return true;
-      const text = agent && asked.get(agent);
-      return Boolean(text) && !asksForAccess(text!);
-    });
+    return lines.filter(({ id }) => !asksForAccessBefore(before.get(id)?.agents ?? []));
   };
   const asMessage = (line: ThreadMessageItem): LookMessage => ({ id: line.id, by: writerOf(line), who: null, at: line.writtenAt ?? line.createdAt, text: line.text, title: null, url: null });
   return {
@@ -97,11 +96,19 @@ export function readThread(lines: readonly ThreadMessageItem[]): ThreadSource {
         const place = places.get(id);
         if (place === undefined) return [];
         const earlier = lines.slice(0, place);
+        const agents = agentsBefore(earlier);
         return [[id, {
-          agent: earlier.findLast(({ role }) => role === 'assistant')?.id ?? null,
+          agents: agents.length > MOST_BEFORE ? undefined : agents,
           person: earlier.findLast((line) => writerOf(line) === 'person' && line.text.trim().length > REAL_ORDER)?.id ?? null,
         }]];
       }));
     },
   };
+}
+
+/** What the agent wrote before a message of the person and after the one before that, the newest first. Two of theirs in a row answer the same. */
+export function agentsBefore(earlier: readonly ThreadMessageItem[]): string[] {
+  const last = earlier.findLastIndex(({ role }) => role === 'assistant');
+  const since = earlier.findLastIndex((line, at) => at < last && writerOf(line) === 'person');
+  return earlier.slice(since + 1, last + 1).filter(({ role }) => role === 'assistant').map(({ text }) => text).reverse();
 }

@@ -115,6 +115,18 @@ describe('the tidying plan in Settings', () => {
     expect(screen.markup()).toContain(TIDYING_DISCLOSURE.replaceAll("'", '&#x27;'));
   });
 
+  it('asks to search the connected tools only where one can be searched', async () => {
+    const { screen, set } = await open(listOf(), { ...onCodex, discovery: true });
+    expect([hasAttr(screen.view(), 'data-look'), screen.markup().includes('search the tools you connected')]).toEqual([false, false]);
+    await set({ looking: false });
+    expect(screen.markup()).toContain('your plan can also search the tools you connected');
+    await click(byAttr(screen.view(), 'data-look'));
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ ...onCodex, profile: 'env-A', looking: true });
+    await set({ looking: true });
+    expect(hasAttr(screen.view(), 'data-look')).toBe(false);
+    expect(screen.markup()).toContain('it can also search the tools you connected');
+  });
+
   it('shows the full terms for a new pick even with an older agreement', async () => {
     const { screen } = await open(listOf(), { ...onCodex, sorting: false, discovery: false });
     expect(screen.markup()).not.toContain('It also reads');

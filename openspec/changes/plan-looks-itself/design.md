@@ -8,6 +8,11 @@ One more field in the big reading does not work: small models say "not there" wi
 - **Places.** `LookPlace` has `search`, `open` and `named`. The thread is the first one. A place never writes and marks nothing as seen.
 - **The thread of a linked computer** is searched with T3's own `orchestration.searchThread`, which lists the messages that hold a word in their order. The same list names the neighbours of a message, which is how Dusk learns what the agent had asked before a reply. A T3 that refuses the method is read back part by part, and is not asked again on that connection.
 - **Ending.** No number of steps ends a look. It ends when the plan has the thing, when "not there" holds, or after two steps in a row without anything new. A place that breaks makes the look wait.
-- **Size.** Searches before the last two keep their words and counts. What was opened stays, until all of it together is longer than 60,000 letters. Then the oldest keep their beginning and can be opened again.
+- **A newer version.** A small plan sometimes takes the first draft it opens. Before Dusk believes a found text, it opens what was written after it with most of the same words, once for each text, and lets the plan choose again.
+- **Numbers.** Lines count from 1 and entries from 5,001, because small plans gave the number of an entry for one of a line. When one still does, Dusk opens that entry and says so.
+- **Size.** Searches before the last three keep their words and counts. What was opened stays, until all of it together is longer than 60,000 letters. Then the oldest keep their beginning and can be opened again.
+- **A part that could not be read.** A place can say that an entry is `incomplete`. The plan learns it, cannot quote it, and "not there" does not rest on such an entry alone.
+- **Connected tools** join in one list in `server/src/index.ts`. The look itself checks the agreement `looking` before it asks one of them for anything, and a tool that breaks takes only itself out.
+- **Passwords.** For each message of the person that a look brings, Dusk looks at all that the agent wrote since their message before. The check for one that asks for an access is the one that the readings use.
 - **Kept.** The result lies in a table of its own by thread, ask and item. A later reading that misses the same thing takes it from there.
 - **Counting.** Looks have their own stop, 60 an hour and 400 a day, two at a time. It is there against a fault in Dusk, and what does not fit waits.

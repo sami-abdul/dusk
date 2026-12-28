@@ -75,6 +75,21 @@ describe.each(placesOf)('a thread %s', (_, place) => {
     expect(JSON.stringify(hits)).not.toMatch(/stripes|482/);
     expect(await thread.open('gives', never)).toEqual([]);
   });
+
+  it('sees that question also behind the checks that ran by themselves since', async () => {
+    const checks = (name: string) => Array.from({ length: 20 }, (_, at): Said[] => [
+      { ...said(`${name}-asks-${at}`, 'user', 'Run the check of the shop.', 0), scheduledTaskId: 'daily' }, said(`${name}-says-${at}`, 'assistant', `Check ${at} is fine.`, 0),
+    ]).flat();
+    const thread = await place([
+      said('begin', 'user', 'Please open the shop on Monday.', 0), said('asks', 'assistant', 'What is the password of the shop?', 0), ...checks('first'),
+      said('gives', 'user', 'zebra stripes at noon', 0), said('colour', 'assistant', 'It is open. Which colour shall the door have?', 0), ...checks('second'),
+      said('blue', 'user', 'Blue, and tell Kim the zebra moved.', 0), said('done', 'assistant', 'The zebra is blue.', 0),
+    ].map((one, at) => ({ ...one, createdAt: said('', 'user', '', at).createdAt, updatedAt: said('', 'user', '', at).createdAt })));
+    expect((await thread.search('zebra', never)).hits.map(({ key }) => key).sort()).toEqual(['blue', 'done']);
+    // An answer to that check brings the order, however many of them stand between.
+    expect((await thread.open('second-says-3', never)).map(({ id }) => id)).toContain('second-says-3');
+    expect(await thread.open('gives', never)).toEqual([]);
+  });
 });
 
 it('finds a name with an umlaut in each form on this computer', async () => {

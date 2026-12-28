@@ -8,7 +8,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import * as address from '../t3-host/address.js';
 import type { ShellThread } from '../t3-host/types.js';
 import {
-  CLIENTS, COMMAND, ENTRY, FOLDER, LAUNCH, LIVE_STATES, REFRESH, SCOPE_FOR, SECRET, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow,
+  CLIENTS, COMMAND, ENTRY, FOLDER, LAUNCH, LIVE_STATES, REFRESH, SCOPE_FOR, SEARCH, SECRET, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow,
   messageStep, settingsItem, threadItem, threadRead, type AgentStep,
 } from './t3-contract.js';
 
@@ -769,6 +769,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     const held = threads.get(threadId);
     const form = held?.entries.find(({ id }) => id === itemId);
     if (form) return { item: form };
+    const spoken = held && thingsOf(held).find((one) => one.item.type === 'assistant_message' && itemId === `turn-item:message:${encodeURIComponent(one.item.messageId)}`);
+    if (spoken) return { item: spoken.item };
     const message = held?.messages.find((one) => one.role === 'user' && itemId === `turn-item:message:${encodeURIComponent(one.id)}`);
     const itsRun = held?.runs.find((one) => one.userMessageId === message?.id);
     if (!held || !message || ['queued', 'preparing'].includes(itsRun?.status)) return { item: null };
@@ -776,6 +778,21 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     const item = { ...rest, id: itemId, type: 'user_message', status: 'completed', messageId };
     fits(messageStep, { item }, 'a step');
     return { item };
+  }
+
+  /** Every place of some words in what was said, the oldest first, with the entries around the one that is asked for. T3 goes round at both ends. */
+  function search({ threadId, query, index = 0, start }: Fields): Fields {
+    let totalMatches = 0;
+    const all = thingsOf(threads.get(threadId)!).flatMap(({ item }) => {
+      const count = item.messageId ? item.text.toLowerCase().split(query.toLowerCase()).length - 1 : 0;
+      totalMatches += count;
+      return count ? [{ entryId: item.messageId, runId: item.runId, startIndex: totalMatches - count, count }] : [];
+    });
+    const activeIndex = all.find((one) => one.entryId === start?.entryId)?.startIndex ?? Math.min(index, Math.max(totalMatches - 1, 0));
+    const active = all.findLastIndex((one) => one.startIndex <= activeIndex);
+    const navigation = all.length <= 17 ? all : Array.from({ length: 17 }, (_, at) => all[(active - 8 + at + all.length) % all.length]);
+    return { complete: true, snapshotSequence: sequence, totalMatches, activeIndex, navigation,
+      match: all[active] ? { entryId: all[active].entryId, runId: all[active].runId, occurrence: activeIndex - all[active].startIndex } : null };
   }
 
   /** What each command was answered. T3 takes a command's ID once. */
@@ -905,7 +922,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       const { tag, payload } = frame;
       state.calls.push(tag);
       if (!knows(tag)) return exit(die('Unknown request tag: ' + tag));
-      for (const field of { [THREAD]: ['threadId'], [WATCH]: ['threadId'], [ENTRY]: ['threadId', 'itemId'], [FOLDER]: ['cwd'],
+      for (const field of { [THREAD]: ['threadId'], [WATCH]: ['threadId'], [ENTRY]: ['threadId', 'itemId'], [SEARCH]: ['threadId', 'query'], [FOLDER]: ['cwd'],
         [COMMAND]: ['commandId', 'threadId', ...(payload.type === RESPOND ? ['requestId'] : ['messageId', 'text'])], [SECRET]: ['threadId', 'turnItemId'],
         [LAUNCH]: ['commandId', 'projectId', 'title', 'runtimeMode', 'interactionMode'], 'peerLinks.pairClient': ['environmentId'] }[tag as string] ?? []) {
         if (typeof payload[field] === 'string') continue;
@@ -968,6 +985,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         state.beforeRead?.();
         return exit(success(read(threadId, payload.fields, false, payload.acceptPrunedOffWindowMessages !== true)));
       }
+      if (tag === SEARCH) return exit(success(search(payload)));
       const stream: Stream = { tag, threadId, ahead: 0, held: [], options: payload, told: new Set() };
       streams.set(frame.id, stream);
       const first = (value: Fields) => chunk(client, frame.id, stream, [value]);

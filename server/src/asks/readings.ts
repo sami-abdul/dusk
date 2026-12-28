@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { LookResults } from '../look/results.js';
 import type { ReadAsk } from './reading.js';
 
 /** That a plan read one ask, as the conversation stood then. */
@@ -32,8 +33,11 @@ export class AskReadings {
 
   /** An empty quote means the plan found nothing. Keep only the quote, never the conversation. */
   private readonly endings = new Map<string, string>();
+  /** What was looked for after a reading, and how that ended. */
+  readonly looks: LookResults;
 
   constructor(private readonly db: DatabaseSync) {
+    this.looks = new LookResults(db);
     db.exec(`CREATE TABLE IF NOT EXISTS ask_endings (
       thread_id TEXT NOT NULL, message_id TEXT NOT NULL, digest TEXT NOT NULL, quote TEXT NOT NULL, read_at INTEGER NOT NULL,
       PRIMARY KEY (thread_id, message_id, digest)
@@ -108,12 +112,14 @@ export class AskReadings {
 
   clear(): void {
     this.db.exec('DELETE FROM ask_readings; DELETE FROM ask_endings');
+    this.looks.clear();
     this.endings.clear();
     this.notes.clear();
   }
 
   /** Forgets every thread whose name begins with this, as all threads of a machine do. */
   forgetThreads(prefix: string): void {
+    this.looks.forgetThreads(prefix);
     this.forgetEndings('substr(thread_id, 1, length(?)) = ?', prefix, prefix);
     this.db.prepare('DELETE FROM ask_readings WHERE substr(thread_id, 1, length(?)) = ?').run(prefix, prefix);
     for (const [name, { threadId }] of this.notes) if (threadId.startsWith(prefix)) this.notes.delete(name);
@@ -121,6 +127,7 @@ export class AskReadings {
 
   /** Forgets what is long past, together with its card. While that still waits, the reading stays. */
   prune(days = 30): void {
+    this.looks.prune(days);
     this.forgetEndings(`read_at < ? AND NOT EXISTS (SELECT 1 FROM cards WHERE cards.thread_id = ask_endings.thread_id
       AND cards.ask_message_id = ask_endings.message_id AND cards.status IN ('open', 'snoozed'))`, Date.now() - days * 86_400_000);
     const gone = this.db.prepare(`DELETE FROM ask_readings WHERE read_at < ? AND NOT EXISTS (SELECT 1 FROM cards

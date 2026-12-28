@@ -14,6 +14,8 @@ import { asksOnceMore, isDecisionItemSensitive } from '../services/decisions.js'
 import { FIGURE, figureNames, sharesWord } from './agents-words.js';
 import { passage, theirParts, wordToHear } from './cited.js';
 import { deadlineOf, firstMoment, neededBy, type GivenNeed } from './needed.js';
+import type { LookEnd } from '../look/look.js';
+import type { Need } from '../look/question.js';
 import type { AskQuestion, PlanAnswer, Sentence, SentMessage } from './question.js';
 import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, plainWords, sentencesOf, short, touches, type Span } from './words.js';
 
@@ -701,6 +703,45 @@ const accessItem = (ask: string) => asksForAccess(ask) || SIGN_IN.test(ask);
 const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault || rule.deadlineAt) || isDecisionItemSensitive(rule) ||
   /\b(?:pay|refund|purchase|buy)\b/i.test(rule.ask) || (/\b(?:wire|transfer|charge)\b/i.test(rule.ask) &&
     /[$€£¥]|\b(?:money|funds|cash|payment|invoice|bank|dollars?|euros?|usd|eur|gbp|pkr|rs)\b/i.test(rule.ask)) || accessItem(rule.ask);
+
+/** What an item points at and no reading found, for a look of its own. Null when nothing is missing. */
+export function needOf({ ask, reading }: NeedsOperatorItem): Need | null {
+  if (!reading?.missing) return null;
+  const { kind, quote, missing: { what, to } } = reading;
+  return { what, to, isOutbound: what === 'message' || (kind === 'do' && to !== null && (what === 'text' || what === 'question')), ask, quote };
+}
+
+/** An item with what a look for its missing thing brought, in place of that or, where nobody wrote a finished text, beside it. */
+export function withLooked(item: NeedsOperatorItem, end: LookEnd): NeedsOperatorItem {
+  const reading = item.reading!;
+  const missing = reading.missing!;
+  if (end.is === 'not there') {
+    const { searched, unread, incomplete } = end;
+    return { ...item, reading: { ...reading, missing: { ...missing, looked: { searched, unread, incomplete } } } };
+  }
+  const isOutbound = needOf(item)!.isOutbound;
+  const isNotes = isOutbound && !end.finished;
+  const found = end.pieces.map(({ what, text, messageId, at, by, who, from }): Brought => ({
+    what, to: missing.to, via: null, text, messageId, writtenAt: at, ...(by === 'other' && { who: who ?? 'somebody else' }),
+    ...(from && { from: { place: from.place, title: from.title, url: from.url } }), ...(isNotes && { isNotes }),
+  }));
+  // One press tells the agent about one text, so the parts of it stand together.
+  const whole = found.map(({ text }) => text).join('\n\n');
+  const isOne = found.length > 1 && found[0].what === 'message' && whole.length <= LONGEST_BROUGHT;
+  const now = isOne ? [{ ...found[0], text: whole }] : found.map((one) => (found.length > 1 && one.what === 'message' ? { ...one, what: 'text' as const } : one));
+  const brings = [...reading.brings, ...now].slice(0, MOST.brings);
+  const message = now.find(({ what }) => what === 'message');
+  const sent = message && sentWords(message.to, message.text);
+  const looked = { ...item, reading: { ...reading, brings, missing: isNotes ? { ...missing, looked: { searched: [], unread: [], incomplete: [] } } : null } };
+  if (!sent || reading.kind !== 'do' || reading.answers.length !== 1) return looked;
+  // As `whenDone` has it for a text that the reading itself found.
+  const [{ says, effect }] = reading.answers;
+  const done = answer('Done', says === PLAIN_ANSWERS.done ? sent : `${ended(says)} ${sent}`, effect, { sent: true });
+  looked.reading.answers = [done];
+  looked.reading.answers = [{ ...done, confirm: asksOnceMore(looked, 0, isDecisionItemSensitive(looked)) }];
+  return looked;
+}
+
 const askFor = ({ what, to }: { what: keyof typeof BROUGHT_NAMES; to: string | null }): string => {
   if (what === 'link') return 'Give me the whole link.';
   if (what === 'file') return 'Tell me where the file is, with its full path or a link.';

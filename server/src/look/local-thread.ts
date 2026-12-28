@@ -1,7 +1,7 @@
 import { checkThreadExclusionStatus, markOperatorMessages, messagesOfThread, runT3Sql, sqlId, type DispatchedReplyRecord } from '../collectors/t3.js';
 import type { RuntimeConfig, ThreadMessageItem } from '../types.js';
 import { PlaceUnread } from './places.js';
-import { MOST_READ, REAL_ORDER, type Before, type ThreadSource } from './thread.js';
+import { MOST_BEFORE, MOST_READ, REAL_ORDER, type Before, type ThreadSource } from './thread.js';
 import { formsOf } from './words.js';
 
 const UNREAD = () => new PlaceUnread('T3 on this computer could not be read.');
@@ -45,17 +45,26 @@ export function localThread(config: RuntimeConfig, threadId: string, receipts: r
     },
     async before(ids) {
       const field = (name: string) => `json_extract(payload_json, '$.${name}')`;
-      const last = (role: string, more = '') => `(SELECT message_id FROM orchestration_v2_projection_messages WHERE thread_id = ${thread} AND role = '${role}' ${more}
-          AND COALESCE(TRIM(${field('text')}), '') != '' AND (created_at < q.created_at OR (created_at = q.created_at AND message_id < q.message_id))
-          ORDER BY created_at DESC, message_id DESC LIMIT 1)`;
       const named = sent.slice(-200).flatMap((one) => sqlId(one.messageId ?? one.replyId ?? '') ?? []);
-      const byPerson = `AND length(TRIM(${field('text')})) > ${REAL_ORDER} AND ((${field('createdBy')} = 'user' AND message_id NOT LIKE 'scheduled-task-message:%'
+      const byPerson = `((${field('createdBy')} = 'user' AND message_id NOT LIKE 'scheduled-task-message:%'
           AND COALESCE(${['scheduledTaskId', 'senderThreadId', 'linkedSender', 'idleCompaction'].map(field).join(', ')}) IS NULL)${named.length ? ` OR message_id IN (${named.join(', ')})` : ''})`;
       const of = ids.flatMap((id) => sqlId(id) ?? []);
       if (!of.length) return new Map();
-      const rows = await ask<{ message_id: string; agent: string | null; person: string | null }>(`SELECT message_id, ${last('assistant')} AS agent, ${last('user', byPerson)} AS person
-        FROM orchestration_v2_projection_messages q WHERE q.thread_id = ${thread} AND q.message_id IN (${of.join(', ')})`, ['message_id', 'agent', 'person']);
-      return new Map(rows.map(({ message_id: id, agent, person }): [string, Before] => [id, { agent, person }]));
+      const rows = await ask<{ message_id: string; agents: string; person: string | null }>(`WITH m AS MATERIALIZED (
+          SELECT message_id, created_at || ' ' || message_id AS place, TRIM(${field('text')}) AS text,
+            CASE WHEN role = 'assistant' THEN 'agent' WHEN role = 'user' AND ${byPerson} THEN 'person' END AS by
+          FROM orchestration_v2_projection_messages WHERE thread_id = ${thread} AND COALESCE(TRIM(${field('text')}), '') != ''
+        ), q AS MATERIALIZED (
+          SELECT message_id, place, (SELECT MAX(place) FROM m WHERE by = 'agent' AND place < o.place) AS last FROM m o WHERE message_id IN (${of.join(', ')})
+        ), r AS MATERIALIZED (SELECT q.*, COALESCE((SELECT MAX(place) FROM m WHERE by = 'person' AND place < q.last), '') AS since FROM q)
+        SELECT message_id,
+          (SELECT json_group_array(text) FROM (SELECT text FROM m WHERE by = 'agent' AND place > r.since AND place <= r.last ORDER BY place DESC LIMIT ${MOST_BEFORE + 1})) AS agents,
+          (SELECT message_id FROM m WHERE by = 'person' AND length(text) > ${REAL_ORDER} AND place < r.place ORDER BY place DESC LIMIT 1) AS person
+        FROM r`, ['message_id', 'agents', 'person']);
+      return new Map(rows.map(({ message_id: id, agents: texts, person }): [string, Before] => {
+        const agents = JSON.parse(texts) as string[];
+        return [id, { agents: agents.length > MOST_BEFORE ? undefined : agents, person }];
+      }));
     },
   };
 }

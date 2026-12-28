@@ -3,7 +3,7 @@
 import { z } from 'zod';
 import {
   ANSWER_EFFECTS, ASK_ITEM_KINDS, BROUGHT_NAMES,
-  type AskItem, type AskReading, type Brought, type BroughtKind, type MissingThing, type OfferedAnswer, type OfferedDefault,
+  type AskItem, type AskReading, type Brought, type BroughtKind, type Looked, type MissingThing, type OfferedAnswer, type OfferedDefault,
 } from './asks.js';
 
 const what = z.enum(Object.keys(BROUGHT_NAMES) as [BroughtKind, ...BroughtKind[]]);
@@ -22,8 +22,16 @@ export const broughtSchema = z.object({
   writtenAt: z.string().nullable(),
   draftId: z.string().nullish(),
   commsId: z.string().nullish(),
+  who: z.string().optional(),
+  from: z.object({ place: z.string(), title: z.string().nullable(), url: z.string().nullable() }).optional(),
+  isNotes: z.literal(true).optional(),
 }) satisfies z.ZodType<Brought>;
-export const missingThingSchema = z.object({ what, to: z.string().nullable(), says: z.string() }) satisfies z.ZodType<MissingThing>;
+export const lookedSchema = z.object({
+  searched: z.array(z.string()), unread: z.array(z.string()), incomplete: z.array(z.object({ entry: z.string(), what: z.string() })),
+}) satisfies z.ZodType<Looked>;
+export const missingThingSchema = z.object({
+  what, to: z.string().nullable(), says: z.string(), looked: lookedSchema.optional(), isLookedFor: z.literal(true).optional(),
+}) satisfies z.ZodType<MissingThing>;
 
 export const askItemSchema = z.object({
   kind: z.enum(ASK_ITEM_KINDS),

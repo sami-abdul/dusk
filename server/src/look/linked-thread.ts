@@ -3,7 +3,7 @@ import { UnknownMethod, type ThreadFind } from '../t3-host/types.js';
 import { readableText } from '../long-texts.js';
 import type { ThreadMessageItem } from '../types.js';
 import { PlaceUnread } from './places.js';
-import { MOST_READ, readThread, REAL_ORDER, writerOf, type Before, type ThreadSource } from './thread.js';
+import { agentsBefore, MOST_BEFORE, MOST_READ, readThread, REAL_ORDER, writerOf, type Before, type ThreadSource } from './thread.js';
 
 /** What a linked T3 can be asked about one thread. */
 export interface LinkedThread extends ThreadReader {
@@ -21,8 +21,8 @@ const MOST = {
   /** A word with more places than this is followed only at both ends of the thread. */
   whole: 120, ends: 6,
   atOnce: 6,
-  /** Entries before a message that are read to see what the agent had asked. */
-  near: 3,
+  /** Entries before a message that are read to see what the agent had asked, and so many searches for them with each letter. */
+  near: MOST_BEFORE, steps: 12,
 };
 /** One look at a thread that has to be read back lasts so long. Then others have their turn, and it goes on from there. */
 const READ_BACK_MS = 20_000;
@@ -100,33 +100,46 @@ export function linkedThread(thread: LinkedThread): ThreadSource {
 
   /**
    * T3 names the neighbours of an entry only among those that hold the same words. Letters that nearly every message has bring the
-   * nearest ones, and their times say which of them is the last.
+   * ones before it, and their times say which of them is the last.
    */
   const near = async ({ id, text }: ThreadMessageItem): Promise<Before> => {
     const low = text.toLowerCase();
-    const earlier = new Set<string>();
-    /** For each letter, whether what was read goes back to the first entry that holds it. */
+    const earlier = new Map<string, ThreadMessageItem>();
+    const sorted = () => [...earlier.values()].sort(inOrder);
+    /** With each letter, whether what was read goes back to the message of the person before, or to the first entry that holds it. */
     const reached: boolean[] = [];
     for (const letter of [...'eiaonrtsu0123456789'].filter((one) => low.includes(one)).slice(0, 2)) {
-      const { match, navigation } = await thread.find(letter, { start: { entryId: id, occurrence: 0 } });
-      const own = navigation.find(({ entryId }) => entryId === id);
-      if (match?.entryId !== id || !own) continue;
-      const nearest = navigation.filter(({ startIndex }) => startIndex < own.startIndex).sort((a, b) => b.startIndex - a.startIndex);
-      let agents = 0;
-      let persons = 0;
-      for (const { entryId } of nearest) {
-        if (agents >= MOST.near && persons > 0) break;
-        const line = await said(entryId);
-        if (!line) continue;
-        earlier.add(entryId);
-        if (line.role === 'assistant') agents += 1;
-        else if (isOrder(line)) persons += 1;
+      let from = id;
+      let isDone = false;
+      for (let step = 0, read = 0; step < MOST.steps && read < MOST.near && !isDone; step += 1) {
+        const { match, navigation } = await thread.find(letter, { start: { entryId: from, occurrence: 0 } });
+        const own = navigation.find(({ entryId }) => entryId === from);
+        if (match?.entryId !== from || !own) break;
+        // T3 goes round at both ends of a thread, so only what follows without a gap stands right before it.
+        const nearest: typeof navigation = [];
+        for (let next: typeof own | undefined = own; next;) {
+          const { startIndex }: typeof own = next;
+          next = navigation.find((one) => one.startIndex + one.count === startIndex);
+          if (next) nearest.push(next);
+        }
+        if (!nearest.length && own.startIndex > 0) break;
+        for (const { entryId } of nearest) {
+          read += 1;
+          const line = await said(entryId);
+          if (line) earlier.set(entryId, line);
+          const lines = sorted();
+          const agent = lines.findLastIndex(({ role }) => role === 'assistant');
+          isDone = lines.some((one, at) => at < agent && isOrder(one));
+          if (isDone) break;
+        }
+        isDone ||= (nearest.at(-1) ?? own).startIndex === 0;
+        from = nearest.at(-1)?.entryId ?? from;
       }
-      reached.push(own.startIndex === 0 || nearest.at(-1)?.startIndex === 0);
+      reached.push(isDone);
     }
-    const lines = (await Promise.all([...earlier].map(said))).flatMap((line) => line ?? []).sort(inOrder);
-    const agent = lines.findLast(({ role }) => role === 'assistant')?.id;
-    return { agent: agent ?? (reached.length && reached.every(Boolean) ? null : undefined), person: lines.findLast(isOrder)?.id ?? null };
+    const lines = sorted();
+    const agents = agentsBefore(lines);
+    return { agents: reached.length && reached.every(Boolean) && agents.length <= MOST_BEFORE ? agents : undefined, person: lines.findLast(isOrder)?.id ?? null };
   };
 
   let source = searched;
