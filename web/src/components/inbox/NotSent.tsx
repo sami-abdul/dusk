@@ -10,16 +10,17 @@ import { closedReason, doneLabel } from '@/lib/closed-reason';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
 import { showAbove } from './queue-place';
-import { deleteUnsent, useNotSent, type GroupScope, type NotSentCard } from './unsent';
+import { cardOf, deleteUnsent, useNotSent, type GroupScope, type NotSentCard } from './unsent';
 
 /** What became of the card, and whether the words may have arrived all the same. */
 function whatHappened(card: InboxCard | undefined, { mayHaveArrived }: NotSentCard): string {
-  const closed = !card ? null
+  // One that is open is not on the page, such as on a machine that is off.
+  const closed = !card || card.status === 'open' || card.status === 'snoozed' ? null
     : [card.status === 'hidden' ? 'Hidden' : doneLabel(card.resolutionNote), closedReason(card.resolutionNote)].filter(Boolean).join(' · ');
   return [closed, mayHaveArrived && 'It may have reached the agent. Look in T3 before you send it again.'].filter(Boolean).join('. ');
 }
 
-/** Everything a person wrote for cards that closed before it was sent, above the open ones. */
+/** What a person wrote for cards that closed before it was sent, as long as it still waits for them, above the open ones. */
 export function NotSent({ cards, scope, openCardId, shows, covered, onOpen }: {
   cards: readonly InboxCard[];
   /** Groups and hidden-group state so hidden-group cards never appear under Not sent. */
@@ -33,7 +34,7 @@ export function NotSent({ cards, scope, openCardId, shows, covered, onOpen }: {
   onOpen: (cardId: string) => void;
 }) {
   const known = new Map(cards.map((card) => [card.id, card]));
-  const found = useNotSent(cards, scope).filter((one) => shows(known.get(one.id), one));
+  const found = useNotSent(cards, scope).filter((one) => shows(cardOf(one.id, cards), one));
   const section = useRef<HTMLElement>(null);
   const wasCovered = useRef(true);
   const ids = found.map(({ id }) => id).join('|');
@@ -46,7 +47,7 @@ export function NotSent({ cards, scope, openCardId, shows, covered, onOpen }: {
   if (found.length === 0) return null;
 
   const remove = ({ id, title }: NotSentCard) => {
-    const undo = deleteUnsent(id);
+    const undo = deleteUnsent(id, cards);
     toast('Deleted', { description: `“${title}”`, action: { label: 'Undo', onAction: undo } });
   };
 
@@ -60,7 +61,7 @@ export function NotSent({ cards, scope, openCardId, shows, covered, onOpen }: {
           {found.map((one) => {
             const { id, title, text, files } = one;
             const card = known.get(id);
-            const happened = whatHappened(card, one);
+            const happened = whatHappened(cardOf(id, cards), one);
             const words = (
               <>
                 <span className="block truncate text-[12px] leading-[19px] text-[var(--ink-secondary)]">{title}</span>

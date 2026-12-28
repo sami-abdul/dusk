@@ -2744,6 +2744,23 @@ export async function createApp(opts?: {
     return { ...sync.buildSnapshot({ includeHidden: true }), snapshotSeq: undefined };
   });
 
+  /**
+   * Cards that a page does not have, such as one that closed long ago while words for it wait in the browser, as the
+   * snapshot would show them. `gone` are those that Dusk has no more. One of a hidden group is in neither.
+   */
+  app.get('/api/cards/closed', async (req) => {
+    const id = z.string().min(1).max(200);
+    const { id: asked } = z.object({ id: z.union([id.transform((one) => [one]), z.array(id).max(100)]) }).strict().parse(req.query);
+    // Asked before a card is read, because that brings the group of each up to date.
+    const hidden = contexts.hiddenGroups();
+    const found = store.listCardsForPage([...new Set(asked)]);
+    const there = new Set(found.map((card) => card.id));
+    return {
+      cards: cardsForView(found, hidden).map((card) => environments.asShown(sync.asShown(card))),
+      gone: [...new Set(asked)].filter((one) => !there.has(one)),
+    };
+  });
+
   registerContextRoutes(app, { contexts, sync, changed: () => foundWorkstreams.announce() });
   registerWhatsAppRoutes(app, { whatsapp, sync });
   const comms = {

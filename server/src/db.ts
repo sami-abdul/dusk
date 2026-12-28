@@ -1244,6 +1244,14 @@ export class Store {
     ];
   }
 
+  /** Those of these cards that are there, as a snapshot has them, however long ago they closed. */
+  listCardsForPage(ids: readonly string[]): InboxCard[] {
+    return ids.flatMap((id) => {
+      const card = this.getCardById(id);
+      return card ? [card.status === 'open' || card.status === 'snoozed' ? card : archivedCard(card)] : [];
+    });
+  }
+
   /** The newest asks of these threads that a plan closed (by words or reading), also outside the 60-card cap or hidden groups. */
   listPlanClosedAsks(threadIds: readonly string[], limit = 10): InboxCard[] {
     if (!threadIds.length) return [];
