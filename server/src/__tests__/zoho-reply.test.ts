@@ -247,6 +247,19 @@ describe('A reply from a Zoho mailbox', () => {
     expect(zoho.replies).toHaveLength(1);
   });
 
+  it('answers one mail alone, so a new question that is answered in Zoho right after it goes too', async () => {
+    const mail = await ready();
+    await send(mail);
+    await until(mail, 'sent');
+    wait(20_000);
+    const next = zoho.mail({ subject: 'And the room?', thread: mail.thread });
+    wait(40_000);
+    zoho.answer(next);
+    await look();
+    await look();
+    expect(waits()).toEqual([]);
+  });
+
   it('goes out to a new question that came after an answer', async () => {
     const mail = await ready();
     zoho.answer(mail);

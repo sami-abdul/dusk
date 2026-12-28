@@ -204,6 +204,41 @@ describe('What waits in a Zoho mailbox', () => {
     expect(waits().filter((subject) => ['Old', 'New'].includes(subject))).toEqual(['New']);
   });
 
+  it.each([
+    ['Dusk starts anew', () => bench.restart()],
+    ['a new sign-in', async () => { await connect(); }],
+  ])('keeps away what was answered in Zoho long ago, also after %s, until something new comes there', async (_name, happens) => {
+    await connected();
+    const mail = zoho.mail({ subject: 'Answered' });
+    await look();
+    zoho.answer(mail);
+    await look();
+    for (let index = 0; index < 31; index++) {
+      wait(1_000);
+      zoho.mail({ folder: '9000000002005', from: 'kim@northwind.example', subject: `Sent ${index}`, unread: false });
+    }
+    await happens();
+    await look();
+    await look(HOUR);
+    expect(waits()).toEqual([]);
+    zoho.mail({ subject: 'Once more', thread: mail.thread });
+    await look();
+    expect(waits()).toEqual(['Once more']);
+  });
+
+  it('shows a mail again that comes back into the Inbox and has no answer', async () => {
+    await connected();
+    const mail = zoho.mail();
+    const inbox = mail.folder;
+    await look();
+    mail.folder = ARCHIVE;
+    await look();
+    expect(waits()).toEqual([]);
+    mail.folder = inbox;
+    await look();
+    expect(waits()).toEqual([mail.subject]);
+  });
+
   it('reads on when a list is shorter than it asked for', async () => {
     await connected();
     for (let index = 0; index < 20; index++) {
