@@ -53,12 +53,13 @@ export function localThread(config: RuntimeConfig, threadId: string, receipts: r
           SELECT message_id, created_at || ' ' || message_id AS place, TRIM(${field('text')}) AS text,
             CASE WHEN role = 'assistant' THEN 'agent' WHEN role = 'user' AND ${byPerson} THEN 'person' END AS by
           FROM orchestration_v2_projection_messages WHERE thread_id = ${thread} AND COALESCE(TRIM(${field('text')}), '') != ''
-        )
-        SELECT message_id, (SELECT json_group_array(text) FROM (SELECT text FROM m WHERE by = 'agent' AND place < q.place AND place > COALESCE(
-            (SELECT MAX(place) FROM m WHERE by = 'person' AND place < (SELECT MAX(place) FROM m WHERE by = 'agent' AND place < q.place)), '')
-            ORDER BY place DESC LIMIT ${MOST_BEFORE + 1})) AS agents,
-          (SELECT message_id FROM m WHERE by = 'person' AND length(text) > ${REAL_ORDER} AND place < q.place ORDER BY place DESC LIMIT 1) AS person
-        FROM m q WHERE message_id IN (${of.join(', ')})`, ['message_id', 'agents', 'person']);
+        ), q AS MATERIALIZED (
+          SELECT message_id, place, (SELECT MAX(place) FROM m WHERE by = 'agent' AND place < o.place) AS last FROM m o WHERE message_id IN (${of.join(', ')})
+        ), r AS MATERIALIZED (SELECT q.*, COALESCE((SELECT MAX(place) FROM m WHERE by = 'person' AND place < q.last), '') AS since FROM q)
+        SELECT message_id,
+          (SELECT json_group_array(text) FROM (SELECT text FROM m WHERE by = 'agent' AND place > r.since AND place <= r.last ORDER BY place DESC LIMIT ${MOST_BEFORE + 1})) AS agents,
+          (SELECT message_id FROM m WHERE by = 'person' AND length(text) > ${REAL_ORDER} AND place < r.place ORDER BY place DESC LIMIT 1) AS person
+        FROM r`, ['message_id', 'agents', 'person']);
       return new Map(rows.map(({ message_id: id, agents: texts, person }): [string, Before] => {
         const agents = JSON.parse(texts) as string[];
         return [id, { agents: agents.length > MOST_BEFORE ? undefined : agents, person }];

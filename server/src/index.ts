@@ -5049,7 +5049,7 @@ export async function createApp(opts?: {
       : markOperatorMessages(page.messages, receipts.filter((receipt) => receipt.messageId));
     const asked = named.some(({ id }) => id === askMessageId) ? null
       : linked ? null : await getThreadSingleMessage(config, threadId, askMessageId);
-    const unknownPrevious = new Set<string>();
+    const unknownPrevious = new Set<string>(local?.unknownPrevious);
     if (linked) {
       const seen = new Set(named.map(({ id }) => id));
       const replies = answers.readFor(threadId, askMessageId).filter(({ messageId }) => !seen.has(messageId));

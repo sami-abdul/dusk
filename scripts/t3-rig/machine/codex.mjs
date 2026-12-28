@@ -25,9 +25,9 @@ if (args[0] === 'exec') {
   // A script cannot know the numbers in a question. "@line Ask Kim" is the number of the line with these words, "@n Ask Kim" that of the entry.
   process.stdout.write(said.replace(/"@(line|n) ([^"]+)"/g, (_, kind, words) => {
     const start = kind === 'n' ? '"n":(\\d+)' : '(\\d+)\\| ';
-    const found = [...question.matchAll(new RegExp(`${start}(?:(?!${start.replace('(', '(?:')}).)*?${words.replace(/[^\w\s]/g, '\\$&')}`, 'g'))];
-    if (!found.length) log(`the question has no ${kind} with "${words}"`);
-    return found.at(-1)?.[1] ?? '0';
+    const found = new RegExp(`${start}(?:(?!${start.replace('(', '(?:')}).)*?${words.replace(/[^\w\s]/g, '\\$&')}`).exec(question);
+    if (!found) log(`the question has no ${kind} with "${words}"`);
+    return found?.[1] ?? '0';
   }));
   process.exit(0);
 }

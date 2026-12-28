@@ -17,7 +17,7 @@ import { deadlineOf, firstMoment, neededBy, type GivenNeed } from './needed.js';
 import type { LookEnd } from '../look/look.js';
 import type { Need } from '../look/question.js';
 import type { AskQuestion, PlanAnswer, Sentence, SentMessage } from './question.js';
-import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, plainWords, short, touches, type Span } from './words.js';
+import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, plainWords, sentencesOf, short, touches, type Span } from './words.js';
 
 /**
  * Turns what a plan pointed at into the items of a card. Every word that a button says or sends is cut out of the thread
@@ -399,15 +399,15 @@ class Reader {
   /** An ask of the rules that waits no more, as the plan says. Nothing when the words that should have settled it do not hold. */
   private gone(rule: number, { is, line }: PlanAnswer['guesses'][number]): GoneAsk[] {
     const { isAccess, isCalledFor } = this.question;
-    const binds = isAccess || isBinding(this.rules[rule]);
-    // That the agent needs the person is its own word there, and no reading takes that back. What only another reading found is none of it.
-    if (is === 'no ask') return binds || (isCalledFor && !this.rules[rule].mark) ? [] : [{ rule, settledBy: null }];
     const ask = this.rules[rule];
     const acts = (ask.hasDefault && !saysNoDefault(ask.defaultAction)) || ask.reading?.default?.waits === false || OBJECTION.test(loose(ask.ask).text);
-    const automatic = acts && Date.parse(ask.deadlineAt ?? '') > this.question.now;
-    const settledBy = is === 'settled' && settlingWords(this.question, line, this.question.asked, isAccess || asksForAccess(ask.ask) || automatic);
-    if (binds && settledBy && settledBy.by === 'agent' && (!sharesWord(settledBy.quote, ask.ask) ||
-      /\b(?:i|we)(?:['’]ll| will| am going to| are going to)\b/i.test(settledBy.quote))) return [];
+    const binds = acts || isAccess || isBinding(ask);
+    // That the agent needs the person is its own word there, and no reading takes that back. What only another reading found is none of it.
+    if (is === 'no ask') return binds || (isCalledFor && !this.rules[rule].mark) ? [] : [{ rule, settledBy: null }];
+    const elapsed = Date.parse(ask.deadlineAt ?? '') <= this.question.now;
+    const automatic = acts && !elapsed;
+    const settledBy = is === 'settled' && settlingWords(this.question, line, this.question.asked, isAccess || accessItem(ask.ask) || automatic);
+    if (settledBy && settledBy.by === 'agent' && binds && !confirms(this.question.sentences[line - 1], ask.ask)) return [];
     return settledBy ? [{ rule, settledBy }] : [];
   }
 
@@ -535,6 +535,17 @@ class Reader {
 /** Words of a message as a card shows them. A link that the person gave the agent can open something for whoever has it. */
 const quoted = ({ by }: SentMessage, words: string): string => plainWords(by === 'person' ? withoutLinksAndKeys(words) : words);
 
+/** A plan can point at a line about the right subject even when the agent says it is still open.
+ * Check all of that sentence, including what a short quote would leave out. */
+function confirms({ message, span }: Sentence, ask: string): boolean {
+  const line = message.text.slice(span.start, span.end);
+  if (/[?|"`“”]|(?:^|\s)['‘]|n['’]t\b|['’]ll\b/i.test(line) ||
+    /\b(?:not|no|never|none|nothing|neither|nor|cannot|without|if|unless|until|when|once|provided|pending|still|yet|so far|wait\w*|await\w*|will|shall|would|could|can|might|may|should|must|going to|about to|plan\w* to|tomorrow|later|soon|failed|unable|unsure)\b/i.test(line)) return false;
+  if (!/\b(?:done|decided|agreed|confirmed|approved|settled|resolved|completed|finished|closed|paid|sent|delivered|received|published|merged|deployed|applied|granted|signed|booked|answered|replied|taken|chosen|cancelled|dropped|topped up|owns|has (?:the|your|our)|got (?:the|your|our))\b/i.test(line)) return false;
+  const none = /(?:^|\n)\s*(?:needs (?:operator|you):\s*)?(?:none|nothing (?:else )?(?:is )?needed(?: from you)?|no action needed)(?:[.!](?=\s|$)|\s*$)/i.test(message.text);
+  return sharesWord(line, ask, none ? 1 : 2);
+}
+
 /** The words on this line, when the person said them after the message at `place`, or the agent where its word is enough. */
 export function settlingWords({ sentences, messages }: Pick<AskQuestion, 'sentences' | 'messages'>, line: number, place: number, isForPerson = false): SettlingWords | null {
   const { message, span } = sentences[line - 1] ?? {};
@@ -646,19 +657,52 @@ const SIGN_INS = [
 ];
 const oneOf = (words: readonly string[]) => new RegExp(`(?<!\\p{L})(?:${words.join('|')})(?!\\p{L})`, 'iu');
 const SECRET = oneOf(SECRETS);
-const ACCESS = oneOf([...SECRETS, ...SIGN_INS]);
+const SIGN_IN = oneOf(SIGN_INS);
 /** "Can I have the key?" asks for it, and "Shall I change the key?" does not. */
 const TO_GET_IT = /\b(?:i|we) (?:\w+ )?(?:have|get|see|know)\b/i;
 /** Whether an ask wants a password, a key or a code from the person. */
 export const asksForSecret = (ask: string): boolean => asksForPassword([{ ask }]) || (SECRET.test(ask) && (!ASKS_LEAVE.test(ask) || TO_GET_IT.test(ask)));
-/**
- * What the agent does without an answer, what has a time, what goes outside, and what gives an access: a plan's word alone takes
- * none of it off a card.
- */
-export const asksForAccess = (ask: string) => asksForPassword([{ ask }]) || ACCESS.test(ask) ||
-  /\b(?:what(?: is|[’']s)|send|give|share|enter|paste|type|need|have|get) (?:me )?(?:your|the|a) (?:key|code)\b/i.test(ask);
+
+// Naming a secret in a report and asking for one in the next sentence are different things.
+const GIVE = /(?:^|[:,;(]\s*|\b(?:please|then|and|or|just|now|you|bitte)\s+)(?:send|give|share|paste|enter|type|provide|tell|text|hand|gib|sende|schick|nenn|reply with|respond with|answer with)\b/i;
+const NEED = /^(?:needs operator|needs you|waiting on you|from you)\s*[:,-]|\b(?:i|we)(?:['’]ll)? (?:still |also |just |now |will |would )?(?:need|require|lack|(?:am|are) (?:missing|waiting for))\b/i;
+const QUESTION = /\b(?:what(?:['’]s)?|which|wie (?:lautet|sind)|was ist|(?:can|could|may) (?:i|we) (?:have|get|see|know)|do you (?:have|know|remember))\b/i;
+const ABOUT = /\b(?:not|never|without|don['’]t|no longer|rotate|revoke|reset|delete|change|replace|renew|count|store|remove|rename|expire)\b|\b(?:design|usage|input|output|context|cached|[\d.,]+[km]?) tokens?\b|\btokens? (?:limit|use|budget|cost)s?\b/i;
+const DIRECT = /\b(?:key|code)(?=$|[!?.,:]| (?:from|that|which|did|was|opens|unlocks|here|now|please|to|for|of|in|on|do you see)\b)/i;
+
+function requestsAccess(sentence: string): boolean {
+  if (ABOUT.test(sentence)) return false;
+  const request = GIVE.exec(sentence) ?? NEED.exec(sentence);
+  const question = sentence.includes('?') && QUESTION.exec(sentence);
+  if (!request && !question) return false;
+  const subject = request ? sentence.slice(request.index + request[0].length).trim() : sentence;
+  if (request && /^(?:the |a |an )?(?:report|update|message|reply|email|note)\b/i.test(subject)) return false;
+  return asksForPassword([{ ask: subject }]) || SECRET.test(subject) || DIRECT.test(subject);
+}
+
+/** Only words of the agent in the same sentence or list item count. */
+export function asksForAccess(text: string): boolean {
+  const cited = new Set(citedParts(text).map(({ start }) => start));
+  let at = 0;
+  for (const line of text.split('\n')) {
+    const skip = cited.has(at) || line.includes('|');
+    at += line.length + 1;
+    if (skip) continue;
+    const own = line.replace(/`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|(?:^|\s)'[^'\n]+'/g, ' ')
+      .replace(/[*_]/g, '').replace(/^\s*(?:[-+•]|\d+[.)])?\s*/, '').replace(/\s+/g, ' ');
+    for (const { start, end } of sentencesOf(own)) {
+      if (own.slice(start, end).split(';').some((part) => requestsAccess(part.trim()))) return true;
+    }
+  }
+  return false;
+}
+
+export const asksForAccessBefore = (messages: readonly string[]): boolean => messages.some(asksForAccess);
+
+const accessItem = (ask: string) => asksForAccess(ask) || SIGN_IN.test(ask);
 const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault || rule.deadlineAt) || isDecisionItemSensitive(rule) ||
-  asksForAccess(rule.ask);
+  /\b(?:pay|refund|purchase|buy)\b/i.test(rule.ask) || (/\b(?:wire|transfer|charge)\b/i.test(rule.ask) &&
+    /[$€£¥]|\b(?:money|funds|cash|payment|invoice|bank|dollars?|euros?|usd|eur|gbp|pkr|rs)\b/i.test(rule.ask)) || accessItem(rule.ask);
 
 /** What an item points at and no reading found, for a look of its own. Null when nothing is missing. */
 export function needOf({ ask, reading }: NeedsOperatorItem): Need | null {

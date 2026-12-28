@@ -4042,7 +4042,10 @@ export async function messagesForReading(config: RuntimeConfig, threadId: string
   if (!isValidThreadId(threadId) || !isMessageId(askId) || !Number.isSafeInteger(recent) || recent <= 0) return null;
   const thread = sqlId(threadId);
   const ask = sqlId(askId);
-  const rows = await runT3Sql<{ message_id: string }>(config, `WITH words AS (
+  // Keep all agent messages between the previous person and the replies, including scheduled checks.
+  // A long gap should never crowd out the replies themselves.
+  const maxEarlier = 128;
+  const rows = await runT3Sql<{ message_id: string; gap: number }>(config, `WITH words AS (
       SELECT message_id, created_at, role, json_extract(payload_json, '$.runId') AS run,
         role = 'user' AND json_extract(payload_json, '$.createdBy') = 'user'
           AND message_id NOT LIKE 'scheduled-task-message:%' AND COALESCE(json_extract(payload_json, '$.scheduledTaskId'),
@@ -4052,18 +4055,31 @@ export async function messagesForReading(config: RuntimeConfig, threadId: string
     ), replies AS (
       SELECT * FROM words WHERE person AND created_at >= (SELECT created_at FROM words WHERE message_id = ${ask})
       ORDER BY created_at DESC, message_id DESC LIMIT 20
+    ), chosen AS (
+      SELECT message_id FROM (SELECT message_id FROM words ORDER BY created_at DESC, message_id DESC LIMIT ${recent})
+      UNION SELECT message_id FROM replies
+      UNION SELECT (SELECT message_id FROM words WHERE role = 'assistant' AND created_at < r.created_at
+        ORDER BY created_at DESC, message_id DESC LIMIT 1) FROM replies r
+      UNION SELECT (SELECT message_id FROM words WHERE role = 'assistant' AND run = r.run
+        ORDER BY created_at DESC, message_id DESC LIMIT 1) FROM replies r
+      UNION SELECT ${ask} AS message_id
+    ), earlier AS (
+      SELECT message_id FROM words WHERE role = 'assistant'
+        AND created_at <= (SELECT MAX(created_at) FROM replies)
+        AND created_at >= COALESCE((SELECT MAX(created_at) FROM words
+          WHERE person AND created_at < (SELECT MIN(created_at) FROM replies)), '')
+      ORDER BY created_at DESC, message_id DESC LIMIT ${maxEarlier + 1}
     )
-    SELECT message_id FROM (SELECT message_id FROM words ORDER BY created_at DESC, message_id DESC LIMIT ${recent})
-    UNION SELECT message_id FROM replies
-    UNION SELECT (SELECT message_id FROM words WHERE role = 'assistant' AND created_at < r.created_at
-      ORDER BY created_at DESC, message_id DESC LIMIT 1) FROM replies r
-    UNION SELECT (SELECT message_id FROM words WHERE role = 'assistant' AND run = r.run
-      ORDER BY created_at DESC, message_id DESC LIMIT 1) FROM replies r
-    UNION SELECT ${ask} AS message_id`, 100, ['message_id']);
+    SELECT message_id, person AND (SELECT COUNT(*) FROM earlier) > ${maxEarlier} AS gap FROM words
+    WHERE message_id IN (SELECT message_id FROM chosen UNION SELECT message_id FROM earlier)`, recent + maxEarlier + 64, ['message_id', 'gap']);
+  const unknownPrevious = new Set(rows.rows.filter(({ gap }) => Number(gap)).map(({ message_id }) => message_id));
   const ids = rows.rows.flatMap(({ message_id }) => message_id && isMessageId(message_id) ? [sqlId(message_id)] : []);
-  if (!ids.length) return getThreadTimelineMessagesWithMeta(config, threadId, recent);
+  if (!ids.length) {
+    const page = await getThreadTimelineMessagesWithMeta(config, threadId, recent);
+    return page && { ...page, unknownPrevious: new Set(page.messages.filter(({ role }) => role === 'user').map(({ id }) => id)) };
+  }
   const batch = await readTimelineBatch(config, threadId, ids.length, undefined, undefined, false, ids.join(','));
-  return batch && { messages: batch.messages.reverse(), activeRun: batch.activeRun, partial: batch.partial };
+  return batch && { messages: batch.messages.reverse(), activeRun: batch.activeRun, partial: batch.partial, unknownPrevious };
 }
 
 /** Those of these messages that the timeline of a thread shows, however old they are. Null when that cannot be read. */

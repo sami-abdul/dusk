@@ -415,14 +415,19 @@ export class AskReader {
     const found = all.length > MOST.guesses ? filed : all;
     // While the person did nothing with any of them.
     const isInParts = own && found === more && more.every(({ mark }) => mark) && !Object.keys(extractDecisionProgress(card).revisions).length;
-    // Keep original marks for receipts, even when the first part now has a shorter quote.
+    // Keep the filed words for matching. Only a real split gives the plan a narrower question.
     const rows = allItems(card);
     const guesses = found.map((rule, i) => {
-      const quote = rows[i]?.reading?.quote;
-      return quote ? { ...rule, ask: quote, reading: rows[i].reading } : rule;
+      const reading = rows[i]?.reading;
+      return reading ? { ...rule, reading } : rule;
     });
     const isAccess = givesAccess(card);
-    const question = askQuestion(thread.messages, askMessageId, guesses, { isAccess, answers: extractDecisionProgress(card).items });
+    const parts = guesses.map((rule, i) => {
+      const quote = rule.reading?.quote;
+      if (!quote || quote.endsWith('...') || !rows.some((row) => row.after === i)) return rule;
+      return loose(rule.ask).text.includes(loose(quote).text) ? { ask: quote } : rule;
+    });
+    const question = askQuestion(thread.messages, askMessageId, parts, { isAccess, answers: extractDecisionProgress(card).items });
     if (!question) return 'later';
     if (!this.takeTurn(threadId)) return 'later';
     const { workspace, groupId = null } = card;

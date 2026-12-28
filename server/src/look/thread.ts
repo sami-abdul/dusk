@@ -1,4 +1,4 @@
-import { asksForAccess } from '../asks/reading.js';
+import { asksForAccessBefore } from '../asks/reading.js';
 import { inOrder } from '../t3-host/conversation.js';
 import type { ThreadMessageItem } from '../types.js';
 import { THREAD } from './look.js';
@@ -43,7 +43,7 @@ export function threadPlace(source: ThreadSource): LookPlace {
     const persons = lines.filter((line) => writerOf(line) === 'person').map(({ id }) => id);
     if (!persons.length) return lines;
     const before = await source.before(persons, signal);
-    return lines.filter(({ id }) => !before.get(id)?.agents?.some(asksForAccess));
+    return lines.filter(({ id }) => !asksForAccessBefore(before.get(id)?.agents ?? []));
   };
   const asMessage = (line: ThreadMessageItem): LookMessage => ({ id: line.id, by: writerOf(line), who: null, at: line.writtenAt ?? line.createdAt, text: line.text, title: null, url: null });
   return {

@@ -847,7 +847,9 @@ export class Rig {
     this.use();
     const dir = path.join(this.agentDir(machine), ...(threadId ? ['threads', encodeURIComponent(threadId)] : ['prompts']));
     fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `${Date.now()}-${randomUUID()}`);
+    // Agents take them by name, so two of the same moment need an order too.
+    this.scripts = (this.scripts ?? 0) + 1;
+    const file = path.join(dir, `${Date.now()}-${String(this.scripts).padStart(6, '0')}-${randomUUID()}`);
     fs.writeFileSync(file, JSON.stringify({ prompt, always, steps }));
     fs.renameSync(file, `${file}.json`);
   }
