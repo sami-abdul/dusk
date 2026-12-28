@@ -478,6 +478,10 @@ export class AutomationService {
     this.stopAtOnce();
   }
 
+  get isStopping(): boolean {
+    return this.stopping;
+  }
+
   /** Ends the questions that go on outside of a run. */
   private stopAtOnce() {
     this.atOnce.abort();

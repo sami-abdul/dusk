@@ -465,22 +465,27 @@ export function matchWorkspace(
   text: string,
   kind: 'thread' | 'comms' = 'thread'
 ): string | null {
+  return config.workspaces.find((ws) => namesWorkspace(ws, text, kind))?.id ?? null;
+}
+
+/** Every workspace that a text names, where `matchWorkspace` takes the first one. */
+export const matchWorkspaces = (config: Pick<RuntimeConfig, 'workspaces'>, text: string, kind: 'thread' | 'comms' = 'thread'): string[] =>
+  config.workspaces.filter((ws) => namesWorkspace(ws, text, kind)).map(({ id }) => id);
+
+/** The workspace that something is filed under by these texts: the first of them that names one decides. Comms and a look both file a note by this. */
+export const workspaceNamedBy = (config: Pick<RuntimeConfig, 'workspaces'>, hints: readonly string[]): string | null =>
+  hints.reduce<string | null>((found, hint) => found ?? matchWorkspace(config, hint, 'comms'), null);
+
+function namesWorkspace(ws: WorkspaceDefinition, text: string, kind: 'thread' | 'comms'): boolean {
   const hay = text.toLowerCase();
-  for (const ws of config.workspaces) {
-    const patterns = kind === 'comms' ? ws.commsFilePatterns : ws.threadTitlePatterns;
-    for (const pat of Array.isArray(patterns) ? patterns : []) {
-      try {
-        if (new RegExp(pat, 'i').test(hay)) {
-          return ws.id;
-        }
-      } catch {
-        if (hay.includes(pat.toLowerCase())) {
-          return ws.id;
-        }
-      }
+  const patterns = kind === 'comms' ? ws.commsFilePatterns : ws.threadTitlePatterns;
+  return (Array.isArray(patterns) ? patterns : []).some((pat) => {
+    try {
+      return new RegExp(pat, 'i').test(hay);
+    } catch {
+      return hay.includes(pat.toLowerCase());
     }
-  }
-  return null;
+  });
 }
 
 export function isExcludedThreadTitle(config: RuntimeConfig, title: string): boolean {
