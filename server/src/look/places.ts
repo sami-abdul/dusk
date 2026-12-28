@@ -15,6 +15,8 @@ export interface LookHits {
   heldBy: Record<string, number> | null;
   /** More entries hold these words than are listed. */
   more: boolean;
+  /** The place cannot search by itself and is still being read back. After this time the same search brings more. */
+  againMs?: number;
   /** What of this search the place could not read, in words for the person. Then "nothing there" is not sure. */
   incomplete?: string;
 }
@@ -49,6 +51,8 @@ export interface LookPlace {
   open(key: string, signal: AbortSignal): Promise<LookMessage[]>;
   /** The keys of the entries that these words name, such as WEB-63 or a link. Dusk opens them before the plan's first step. */
   named?(words: string): string[];
+  /** Whether an entry that it brought may still be shown, by what is chosen and named now. It asks no service. A place without it always says yes. */
+  mayShow?(key: string): boolean;
 }
 
 /** A place that cannot be read now. `why` is for the person, `againMs` when it says so itself. */
@@ -61,7 +65,8 @@ export class PlaceUnread extends Error {
 
 /** The places for one card, without those of another client and of a hidden group. */
 export interface PlacesFor {
-  (card: InboxCard): LookPlace[];
+  /** `isAgreed` is asked before each question to a service, since reading one back can go on for minutes. */
+  (card: InboxCard, isAgreed?: () => boolean): LookPlace[];
   /** Whether a tool is connected that it could search for any card. Only then is the person asked to agree to that. */
   isConnected?(): boolean;
 }
@@ -70,14 +75,24 @@ export interface PlacesFor {
 export class NoLongerAgreed extends Error {}
 
 /**
- * The connected tools for a card, as long as `isAgreed`. That is asked again before each search and each opened entry. One of the
- * tools that fails takes only itself out.
+ * The connected tools for a card, as long as `isAgreed`. That is asked again before and after each search and each opened entry. One of
+ * the tools that fails takes only itself out.
  */
 export function agreedPlaces(all: readonly PlacesFor[], isAgreed: () => boolean): (card: InboxCard) => LookPlace[] {
-  const agreed = <T>(read: () => Promise<T>): Promise<T> => (isAgreed() ? read() : Promise.reject(new NoLongerAgreed('The connected tools are not searched any more.')));
+  const agreed = async <T>(read: () => Promise<T>): Promise<T> => {
+    if (isAgreed()) {
+      try {
+        const answer = await read();
+        if (isAgreed()) return answer;
+      } catch (error) {
+        if (isAgreed()) throw error;
+      }
+    }
+    throw new NoLongerAgreed('The connected tools are not searched any more.');
+  };
   return (card) => (!isAgreed() ? [] : all.flatMap((placesFor) => {
     try {
-      return placesFor(card);
+      return placesFor(card, isAgreed);
     } catch (error) {
       console.warn('[look] A connected tool could not be asked for its places:', error instanceof Error ? error.message : error);
       return [];
@@ -87,6 +102,7 @@ export function agreedPlaces(all: readonly PlacesFor[], isAgreed: () => boolean)
     search: (words, signal) => agreed(() => place.search(words, signal)),
     open: (key, signal) => agreed(() => place.open(key, signal)),
     ...(place.named && { named: (words: string) => place.named!(words) }),
+    ...(place.mayShow && { mayShow: (key: string) => isAgreed() && place.mayShow!(key) }),
   }));
 }
 

@@ -6,6 +6,7 @@ import { WHATSAPP_MEDIA_LABELS, type WhatsAppChat } from '@dusk/shared/whatsapp'
 import type { CommsReaction } from '../types.js';
 import { isoTime, latestTime } from '../person-time.js';
 import { isNumber, mentionsIn, speaksTo, whatsappName, withNames } from '../whatsapp/names.js';
+import { formsOf, holdsWord } from '../look/words.js';
 import { createGuardedOpen, isRefusal } from './guarded-open.js';
 import { fileOf, idOf, isBusy, NAMES_DB_NAMES, readUserIds, resultCode, WhatsAppPeople, type Ids } from './whatsapp-mac-names.js';
 import {
@@ -118,7 +119,28 @@ export interface WhatsAppMacAdapter {
   readConversations(
     chatIds: readonly string[] | null, sinceMs: number, perChat: number, olderChecks?: WhatsAppOlderChecks
   ): Promise<WhatsAppRead<WhatsAppConversation[]>>;
+  /**
+   * The messages of any age that hold one of these words. `mayRead` says which chats count, by the name that the page
+   * shows, and is asked again before each part. A chat whose name holds a word brings its newest `perChat` messages too.
+   */
+  findMessages(
+    words: readonly string[], mayRead: (chat: WhatsAppChat) => boolean, perChat: number, signal: AbortSignal
+  ): Promise<WhatsAppRead<WhatsAppFound[]>>;
+  /** Each of these messages with those that stand before and after it. One that is gone, or that `mayRead` refuses, is left out. */
+  messagesAround(
+    keys: readonly WhatsAppMessageKey[], mayRead: (chat: WhatsAppChat) => boolean, before: number, after: number, signal: AbortSignal
+  ): Promise<WhatsAppRead<WhatsAppAround[]>>;
 }
+
+/** A message by its chat and its place in WhatsApp's own file. */
+export interface WhatsAppMessageKey { chatId: string; place: string }
+/** `held`: which of the words the message or the name of its chat holds. */
+export interface WhatsAppFound extends WhatsAppMessageKey { sentAt: string | null; held: string[] }
+/**
+ * `at` is the index of the message that was asked for, and `places` says where each message stands in the file. `undated`: the texts of
+ * up to `before` other messages of the chat without a time, so nobody can say that they came later.
+ */
+export interface WhatsAppAround extends WhatsAppConversation { key: WhatsAppMessageKey; at: number; places: string[]; undated: string[] }
 
 const exists = (file: string): boolean => {
   try {
@@ -163,7 +185,7 @@ export function namelessLabel(jid: string, kind: WhatsAppChat['kind']): string {
 type Row = Record<string, unknown>;
 
 /** Every whole number comes as a bigint: SQLite holds larger ones than JavaScript, and one of those would end the read. */
-function rowsOf(db: DatabaseSync, sql: string, ...values: (number | bigint)[]): Row[] {
+function rowsOf(db: DatabaseSync, sql: string, ...values: (number | bigint | string)[]): Row[] {
   const statement = db.prepare(sql);
   statement.setReadBigInts(true);
   return statement.all(...values) as Row[];
@@ -256,6 +278,28 @@ interface RawMessage extends Omit<WhatsAppMessage, 'sender' | 'reactions'> {
   rawReactions?: RawReceiptReaction[];
 }
 
+/** What a row says that has a text or a media note, without its reactions. Null for any other one. */
+function messageOf(row: Row): RawMessage | null {
+  const type = num(row.type);
+  if (SKIPPED_TYPES.has(type)) return null;
+  // Media keeps its note in front of a caption, so a reader knows a photo or voice note came with it.
+  const caption = str(row.text).trim();
+  const label = WHATSAPP_MEDIA_LABELS[type];
+  const text = label ? (caption ? `${label} ${caption}` : label) : caption;
+  if (!text) return null;
+  return {
+    id: `wa:${str(row.stanza) || String(row.pk)}`,
+    fromMe: Boolean(num(row.fromMe)),
+    memberJid: str(row.memberJid),
+    text,
+    sentAt: coreDataToIso(row.at),
+  };
+}
+
+const hasMembers = (columns: Columns, { chat }: ChatRow): boolean =>
+  chat.kind === 'group' && has(columns, 'ZWAMESSAGE', 'ZGROUPMEMBER') &&
+  has(columns, 'ZWAGROUPMEMBER', 'Z_PK') && has(columns, 'ZWAGROUPMEMBER', 'ZMEMBERJID');
+
 interface ReceiptJoin {
   join: string;
   innerCol: string | null;
@@ -292,11 +336,7 @@ function readMessages(
     innerSelect.push('ZSTANZAID AS stanza');
     outerSelect.push('m.stanza AS stanza');
   }
-  const members =
-    chat.chat.kind === 'group' &&
-    has(columns, 'ZWAMESSAGE', 'ZGROUPMEMBER') &&
-    has(columns, 'ZWAGROUPMEMBER', 'Z_PK') &&
-    has(columns, 'ZWAGROUPMEMBER', 'ZMEMBERJID');
+  const members = hasMembers(columns, chat);
   if (members) {
     innerSelect.push('ZGROUPMEMBER AS groupMember');
   }
@@ -357,13 +397,8 @@ function readMessages(
   let rowsFailed = 0;
   const messages: RawMessage[] = [];
   for (const row of rows) {
-    const type = num(row.type);
-    if (SKIPPED_TYPES.has(type)) continue;
-    // Media keeps its note in front of a caption, so a reader knows a photo or voice note came with it.
-    const caption = str(row.text).trim();
-    const label = WHATSAPP_MEDIA_LABELS[type];
-    const text = label ? (caption ? `${label} ${caption}` : label) : caption;
-    if (!text) continue;
+    const message = messageOf(row);
+    if (!message) continue;
     let rawReactions: RawReceiptReaction[] | undefined;
     if (receiptJoin && !infoTableFailed) {
       const receiptLen = num(row.receiptInfoLen);
@@ -381,17 +416,56 @@ function readMessages(
         rowsFailed += 1;
       }
     }
-    messages.push({
-      id: `wa:${str(row.stanza) || String(row.pk)}`,
-      fromMe: Boolean(num(row.fromMe)),
-      memberJid: str(row.memberJid),
-      ...(rawReactions ? { rawReactions } : {}),
-      text,
-      sentAt: coreDataToIso(row.at),
-    });
+    messages.push(rawReactions ? { ...message, rawReactions } : message);
   }
   return { messages, rowsWithReactions, rowsFailed, infoTableFailed };
 }
+
+/** So many places of WhatsApp's file are searched in one read. */
+const PLACES_AT_ONCE = 20_000;
+
+/** The messages among these places that hold a word. SQLite finds the letters, and `held` says whether they are the word itself. */
+function findIn(
+  db: DatabaseSync, columns: Columns, chats: readonly (number | bigint)[], words: readonly string[], [from, to]: readonly [number, number]
+): Row[] {
+  if (chats.length === 0) return [];
+  const forms = words.flatMap(formsOf);
+  const type = has(columns, 'ZWAMESSAGE', 'ZMESSAGETYPE') ? 'ZMESSAGETYPE' : '0';
+  return rowsOf(db,
+    `SELECT pk, chat, text, at, type FROM (
+       SELECT Z_PK AS pk, ZCHATSESSION AS chat, ZTEXT AS text, lower(ZTEXT) AS low, ZMESSAGEDATE AS at, ${type} AS type
+       FROM ZWAMESSAGE WHERE Z_PK > ? AND Z_PK <= ? AND ZTEXT IS NOT NULL AND ZCHATSESSION IN (${chats.join(', ')})
+     ) WHERE ${forms.map(() => 'instr(low, ?) > 0').join(' OR ')}`,
+    from, to, ...forms);
+}
+
+/** Reads messages of a chat by their time. Only what `messageOf` shows counts. */
+function shownRows(db: DatabaseSync, columns: Columns, chat: ChatRow) {
+  const optional = (column: string, name: string) => `${has(columns, 'ZWAMESSAGE', column) ? `m.${column}` : 'NULL'} AS ${name}`;
+  const members = hasMembers(columns, chat);
+  const type = has(columns, 'ZWAMESSAGE', 'ZMESSAGETYPE') ? 'coalesce(m.ZMESSAGETYPE, 0)' : '0';
+  const isShown = `${type} NOT IN (${[...SKIPPED_TYPES].join(', ')}) AND (${type} IN (${Object.keys(WHATSAPP_MEDIA_LABELS).join(', ')}) OR trim(coalesce(m.ZTEXT, ''), char(9, 10, 13, 32, 160)) <> '')`;
+  return (where: string, order: 'ASC' | 'DESC', limit: number, ...values: (number | bigint)[]) => rowsOf(db,
+    `SELECT m.Z_PK AS pk, m.ZISFROMME AS fromMe, m.ZTEXT AS text, m.ZMESSAGEDATE AS at, ${optional('ZMESSAGETYPE', 'type')}, ${optional('ZSTANZAID', 'stanza')},
+            ${members ? 'gm.ZMEMBERJID' : 'NULL'} AS memberJid
+     FROM ZWAMESSAGE m ${members ? 'LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER' : ''}
+     WHERE m.ZCHATSESSION = ? AND ${isShown} ${where} ORDER BY m.ZMESSAGEDATE ${order}, m.Z_PK ${order} LIMIT ?`, chat.pk, ...values, limit);
+}
+
+/** Up to `before` messages before a place of a chat, those at it and up to `after` behind it, the oldest first. Without a place, the newest ones. */
+function rowsAround(db: DatabaseSync, columns: Columns, chat: ChatRow, place: bigint | null, before: number, after: number): Row[] {
+  const read = shownRows(db, columns, chat);
+  if (place === null) return read('', 'DESC', before).reverse();
+  const [own] = read('AND m.Z_PK = ?', 'ASC', 1, place);
+  if (!own) return [];
+  const next = (sign: '<' | '>', order: 'ASC' | 'DESC', limit: number) =>
+    read(`AND (m.ZMESSAGEDATE, m.Z_PK) ${sign} (SELECT ZMESSAGEDATE, Z_PK FROM ZWAMESSAGE WHERE Z_PK = ?)`, order, limit, place);
+  return [...next('<', 'DESC', before).reverse(), own, ...next('>', 'ASC', after)];
+}
+
+/** Up to so many messages of a chat whose time `coreDataToIso` cannot read. */
+const undatedRows = (db: DatabaseSync, columns: Columns, chat: ChatRow, limit: number): Row[] =>
+  shownRows(db, columns, chat)('AND (m.ZMESSAGEDATE IS NULL OR m.ZMESSAGEDATE <= 0 OR m.ZMESSAGEDATE > ?)', 'DESC', limit, latestTime() / 1000 - CORE_DATA_EPOCH_S);
 
 interface RawConversation extends ChatRow {
   messages: RawMessage[];
@@ -490,6 +564,11 @@ export interface WhatsAppMacOptions {
   userIds?: (settingsPath: string) => Promise<Ids>;
 }
 
+class NamesLocked extends Error {
+  static readonly WHY = 'The names are locked';
+  constructor() { super(NamesLocked.WHY); }
+}
+
 /** The user's own IDs change only with their account. */
 const USER_IDS_KEPT_MS = 3_600_000;
 /** How long an answer counts that lacks names or the user's own IDs. */
@@ -560,6 +639,33 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
       }
     }
   }
+
+  /** The chats with the names that the page shows. Throws a `NamesLocked` while WhatsApp holds the file that has them. */
+  const namedChats = (db: DatabaseSync, columns: Columns, own: Ids): ChatRow[] => {
+    const rows = readChats(db, columns).map((row) => ({ ...row, messages: [] }));
+    const people = peopleOf(rows, own);
+    if (!people.lookUp(fileOf(db), nextTo, BUSY_WAIT_MS)) throw new NamesLocked();
+    return rows.map((row) => ({ pk: row.pk, isNamed: row.isNamed, chat: withPeople(row, people).chat }));
+  };
+
+  /** Runs these reads one after the other, each on its own, so that WhatsApp and everything here go on between them. */
+  async function inParts<P, T>(parts: Iterable<P>, signal: AbortSignal, read: (part: P, db: DatabaseSync, columns: Columns) => T[]): Promise<WhatsAppRead<T[]>> {
+    const all: T[] = [];
+    for (const part of parts) {
+      signal.throwIfAborted();
+      const result = await withDatabase((db, columns) => read(part, db, columns));
+      if (!result.ok) return result;
+      all.push(...result.value);
+      await new Promise(setImmediate);
+    }
+    return { ok: true, value: all };
+  }
+
+  /** While a name is locked nobody can say whose chat it is, so nothing is read. */
+  const unlessLocked = async <T>(read: Promise<WhatsAppRead<T>>): Promise<WhatsAppRead<T>> => {
+    const result = await read;
+    return !result.ok && result.reason === 'unreadable' && result.error === NamesLocked.WHY ? { ok: false, reason: 'busy' } : result;
+  };
 
   return {
     platform,
@@ -653,6 +759,56 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
       if (result.ok && reactionsUnreadable) result.reactionsUnreadable = true;
       cache = result.ok ? { key, user: JSON.stringify(own), until: isComplete ? Infinity : Date.now() + INCOMPLETE_KEPT_MS, result } : null;
       return result;
+    },
+    async findMessages(words, mayRead, perChat, signal) {
+      const start = await unlessLocked(withDatabase((db, columns) => ({
+        chats: namedChats(db, columns, { linked: '', phone: '' }), last: num(rowsOf(db, 'SELECT MAX(Z_PK) AS last FROM ZWAMESSAGE')[0]?.last),
+      })));
+      if (!start.ok) return start;
+      const { chats, last } = start.value;
+      const inName = new Map(chats.map(({ pk, chat }) => [pk, words.filter((word) => holdsWord(chat.name, word) || holdsWord(chat.alias ?? '', word))]));
+      const byPlace = new Map(chats.map((one) => [one.pk, one]));
+      const found = (row: Row, { pk, chat }: ChatRow): WhatsAppFound[] => {
+        if (SKIPPED_TYPES.has(num(row.type))) return [];
+        const held = words.filter((word) => inName.get(pk)!.includes(word) || holdsWord(str(row.text), word));
+        return held.length ? [{ chatId: chat.id, place: String(row.pk), sentAt: coreDataToIso(row.at), held }] : [];
+      };
+      const parts = Array.from({ length: Math.ceil(last / PLACES_AT_ONCE) }, (_, n) => [n * PLACES_AT_ONCE, (n + 1) * PLACES_AT_ONCE] as const);
+      const inTexts = await inParts(parts, signal, (part, db, columns) =>
+        findIn(db, columns, chats.filter(({ chat }) => mayRead(chat)).map(({ pk }) => pk), words, part)
+          .flatMap((row) => found(row, byPlace.get(row.chat as bigint)!)));
+      if (!inTexts.ok) return inTexts;
+      const inNames = await inParts(chats.filter(({ pk }) => inName.get(pk)!.length), signal, (one, db, columns) =>
+        (mayRead(one.chat) ? rowsAround(db, columns, one, null, perChat, 0).flatMap((row) => found(row, one)) : []));
+      if (!inNames.ok) return inNames;
+      const seen = new Set(inTexts.value.map(({ place }) => place));
+      return { ok: true, value: [...inTexts.value, ...inNames.value.filter(({ place }) => !seen.has(place))] };
+    },
+    async messagesAround(keys, mayRead, before, after, signal) {
+      const own = await withDatabase(() => true as const, false, async () => { await userIds(); });
+      if (!own.ok) return own;
+      const ids = await userIds();
+      const start = await unlessLocked(withDatabase((db, columns) => namedChats(db, columns, ids)));
+      if (!start.ok) return start;
+      const chats = new Map(start.value.filter(({ chat }) => mayRead(chat)).map((row) => [row.chat.id, row]));
+      const read = await inParts(keys, signal, (key, db, columns): (RawConversation & Pick<WhatsAppAround, 'key' | 'at' | 'places' | 'undated'>)[] => {
+        const row = chats.get(key.chatId);
+        if (!row || !/^\d{1,15}$/.test(key.place) || !mayRead(row.chat)) return [];
+        const read = (rows: Row[]) => rows.flatMap((one) => {
+          const message = messageOf(one);
+          return message ? [{ message, place: String(one.pk) }] : [];
+        });
+        const messages = read(rowsAround(db, columns, row, BigInt(key.place), before, after));
+        const at = messages.findIndex(({ place }) => place === key.place);
+        const places = messages.map(({ place }) => place);
+        const undated = read(undatedRows(db, columns, row, before + messages.length)).flatMap(({ message, place }) => (places.includes(place) ? [] : [message.text]));
+        return at < 0 ? [] : [{ ...row, key, at, places, undated, messages: messages.map(({ message }) => message) }];
+      });
+      if (!read.ok) return read;
+      const people = peopleOf(read.value, ids);
+      const named = await withDatabase((db) => people.lookUp(fileOf(db), nextTo, BUSY_WAIT_MS));
+      if (!named.ok) return named;
+      return { ok: true, value: read.value.map((one) => ({ ...withPeople(one, people), chat: one.chat, key: one.key, at: one.at, places: one.places, undated: one.undated })) };
     },
   };
 }
