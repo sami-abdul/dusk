@@ -35,7 +35,7 @@ export const SIGN_IN_SERVICES: Readonly<Record<SignInServiceId, SignInService>> 
     linkDomains: ['linear.app'],
     scopes: ['read'],
     httpsReturn: true,
-    tools: { ListIssues: null, GetCurrentUser: null, list_issues: null, get_user: null, get_workspace: null },
+    tools: { ListIssues: null, GetCurrentUser: null, list_issues: null, get_issue: null, list_comments: null, get_user: null, get_workspace: null },
     appsPlace: 'in Linear, under Settings, Security & access',
   },
   jira: {
@@ -56,7 +56,7 @@ export const SIGN_IN_SERVICES: Readonly<Record<SignInServiceId, SignInService>> 
     scopes: ['read'],
     httpsReturn: false,
     // These tools also write with other actions, so only the reading ones are ever sent.
-    tools: { workitem: ['list', 'list_archived', 'count'], module: ['list', 'list_workitems'], member: ['me'], workspace: ['retrieve'], project: ['list'] },
+    tools: { workitem: ['list', 'list_archived', 'count', 'retrieve', 'retrieve_by_identifier', 'search'], workitem_comment: ['list'], module: ['list', 'list_workitems'], member: ['me'], workspace: ['retrieve'], project: ['list'] },
     appsPlace: null,
   },
   gitlab: {
@@ -66,8 +66,8 @@ export const SIGN_IN_SERVICES: Readonly<Record<SignInServiceId, SignInService>> 
     // The only access GitLab gives an app that registered itself.
     scopes: ['mcp'],
     httpsReturn: true,
-    headers: { 'X-Gitlab-Mcp-Server-Read-Only': 'true', 'X-Gitlab-Enabled-Mcp-Server-Toolsets': 'core' },
-    tools: { list_todos: null, get_user: null },
+    headers: { 'X-Gitlab-Mcp-Server-Read-Only': 'true', 'X-Gitlab-Enabled-Mcp-Server-Toolsets': 'core,work_items,merge_requests' },
+    tools: { list_todos: null, get_user: null, list_projects: null, list_work_items: null, get_work_item: null, list_merge_requests: null, get_merge_request: null },
     appsPlace: 'at gitlab.com/-/user_settings/applications',
   },
 };

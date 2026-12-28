@@ -5,6 +5,7 @@ import { signsIn, withoutSignInLinks } from './links.js';
 import { partsOfMail, talkOfMails, textOfHtml } from './mail.js';
 import { missivePlaces } from './missive.js';
 import { outlookPlaces } from './outlook.js';
+import { heldIn } from './talk.js';
 
 const TEXT = 'Hi Kim, what runs in production, and on which terms?';
 
@@ -16,7 +17,7 @@ describe('a mail', () => {
     ['Sure.\n\n-----Original Message-----\nFrom: Lee Novak\nSent: Monday\nSubject: The key\n\nThe key is at the desk.\nBring it back.', 'Lee Novak'],
     ['Sure.\n\n> The key is at the desk.\n> Bring it back.', null],
   ])('leaves a quote to whoever wrote it first: %s', (text, who) => {
-    expect(partsOfMail(text)).toEqual({ own: 'Sure.', quotes: [{ who, text: 'The key is at the desk.\nBring it back.' }] });
+    expect(partsOfMail(text)).toEqual({ own: 'Sure.', quotes: [{ who, text: 'The key is at the desk.\nBring it back.', ...(text.includes('Subject:') && { subject: 'The key' }) }] });
   });
 
   it('knows a quote in HTML', () => {
@@ -35,6 +36,32 @@ describe('a mail', () => {
     ]);
   });
 
+  it('knows a quote by all of its words and not by how it begins, whatever marks and breaks a program adds', () => {
+    const mail = { by: 'other' as const, who: 'Kim', at: '2026-11-03T10:00:00Z' };
+    const text = `The weekly status. ${'All is on time. '.repeat(20)}See https://shop.example/status for more.`;
+    const linesWith = (quote: string) => talkOfMails([{ ...mail, id: 'a', own: text, quotes: [] }, { ...mail, id: 'b', own: 'Fine.', quotes: [{ who: 'Kim', text: quote }] }], null, null).talk.lines.length;
+    expect(linesWith(text.replace('The weekly', '*The*\nweekly').replace('https://shop.example/status', '<https://links.example/?u=shop> *'))).toBe(2);
+    expect(linesWith(`${text} Who has the key?`)).toBe(3);
+  });
+
+  it('shows an ordinary conversation in which each mail quotes all before it as one line for each mail', () => {
+    let before = '';
+    const mails = Array.from({ length: 14 }, (_, n) => {
+      const own = `Point ${n} of the plan is done.\nKim`;
+      const text = before ? `${own}\n\nOn Mon, 2 Mar 2026 at 10:${10 + n}, Kim Sato <kim@northwind.example> wrote:\n${before.split('\n').map((line) => `> ${line}`).join('\n')}` : own;
+      before = text;
+      return { id: `m${n}`, by: 'other' as const, who: 'Kim', at: `2026-03-02T10:${10 + n}:00Z`, ...partsOfMail(text) };
+    });
+    const { lines } = talkOfMails(mails, 'The plan', null).talk;
+    expect(lines.map(({ text }) => text)).toEqual(mails.map(({ own }) => own));
+    expect(heldIn({ title: null, url: null, lines }, ['plan'])).toHaveLength(14);
+  });
+
+  it('keeps back a mail that ends within a quote', () => {
+    const mail = { id: 'a', by: 'other' as const, who: 'Kim', at: null, own: 'It is in production.', quotes: [{ who: 'Robin Vale', text: 'Which one of' }] };
+    expect([false, true].map((isCut) => heldIn(talkOfMails([{ ...mail, isCut }], null, null).talk, ['production']).length)).toEqual([1, 0]);
+  });
+
   it('stands for nothing when it says nothing of its own', () => {
     const { talk, at } = talkOfMails([
       { id: 'a', by: 'other', who: 'Lee', at: null, own: '', quotes: [] }, { id: 'b', by: 'other', who: 'Kim', at: null, own: 'Fine.', quotes: [] },
@@ -47,7 +74,8 @@ describe('a mail', () => {
     ['https://shop.example/magic-link/a81bc81bdeadbeef10', true], ['https://shop.example/reset-password?token=a81bc81bdeadbeef', true],
     ['https://login.shop.example/verify?code=482913', true], ['https://meet.example/invite/Xy72hhQk29', true], ['https://robin:lamp@shop.example/', true],
     ['https://docs.shop.example/d/1aBcD2eFgH3iJkL4/edit', false], ['https://github.com/example/shop/pull/12', false], ['https://shop.example/pricing?plan=team', false],
-    ['https://shop.example/#/magic-link/birch9pollen12', true], ['https://shop.example/#!/login?token=a81bc81bdeadbeef', true], ['https://shop.example/magic-link#birch9pollen12', true],
+    ['https://shop.example/#/magic-link/birch9pollen12', true], ['https://shop.example/#!/login?token=a81bc81bdeadbeef', true], ['https://shop.example/magic-link#birch9pollen12', true], ['https://shop.example/magic-link#7cc21469-385f-4fc2-9d21-8443fd1ab120', true],
+    ['https://docs.shop.example/pages#7cc21469-385f-4fc2-9d21-8443fd1ab120', false],
     ['https://docs.shop.example/auth/setup#step-2-configure', false], ['https://shop.example/#/orders/2026-12-04', false], ['https://video.example/watch?v=abc&t=120s', false], ['https://shop.example/?k=a81bc81bdeadbeef', true],
   ])('knows a link that signs somebody in: %s', (link, signs) => {
     expect(signsIn(link)).toBe(signs);
@@ -142,6 +170,13 @@ describe('Outlook in a look', () => {
     expect(await place(graph(long)).search('production', never)).toMatchObject({ hits: [], incomplete: 'the older messages' });
   });
 
+  it('counts the subject above a quote that has no words', async () => {
+    const find = async (subject: string) => (await placeOf(outlookPlaces(() => graph([
+      { id: 'm1', conversation: 'c1', at: '2026-02-11T09:30:00Z', text: `harbour-7-lamp for production\n\nFrom: Robin Vale\nSubject: ${subject}` },
+    ]), whose)).search('production', never)).hits.length;
+    expect([await find('The shop'), await find("What's the password for the shop?")]).toEqual([1, 0]);
+  });
+
   it('knows a question that lies in the trash or in a subject, and one of the same second', async () => {
     for (const question of [{ text: QUESTION, folder: 'deleteditems', at: FIRST }, { text: 'Today, please.', subject: "What's the password for the shop?", at: FIRST }, { text: QUESTION, at: THEN }]) {
       expect(JSON.stringify(await place(graph([answer, { id: 'q', conversation: 'c', ...question }])).search('production harbour lamp', never))).not.toContain('harbour-7');
@@ -186,6 +221,64 @@ describe('Outlook in a look', () => {
     for (const body of [{}, null, { value: null }, { value: ['mail'] }]) {
       await expect(place(accountOf((name) => (name.startsWith('mailFolders/') ? { id: name } : { status: 200, body }))).search('production', never)).rejects.toBeInstanceOf(PlaceUnread);
     }
+  });
+
+  const QUOTING = (subject: string, text: string) => `${answer.text}\n\n-----Original Message-----\nFrom: Kim Sato\nSent: Monday\nSubject: ${subject}\n\n${text}`;
+  it.each([
+    ['the subject of a mail without a word', [answer, { id: 'q', conversation: 'c', text: '', subject: QUESTION, at: FIRST }]],
+    ['the subject above a quote', [{ ...answer, text: QUOTING(QUESTION, 'Thanks.') }]],
+    ['a quote of a mail that has a later time', [{ ...answer, text: QUOTING('Shop', QUESTION) }, { id: 'q', conversation: 'c', text: QUESTION, at: '2026-03-01T11:00:00Z' }]],
+  ])('counts %s', async (_, mails) => {
+    expect(JSON.stringify(await place(graph(mails)).search('production harbour lamp', never))).not.toContain('harbour-7');
+  });
+
+  it('takes a mail without a body for one that is not read, and a row without its ID for no answer', async () => {
+    const without = (field: string) => {
+      const account = graph([{ id: 'q', conversation: 'c', text: 'Hello', at: FIRST }, answer]);
+      const { ask } = account;
+      account.ask = async (path, signal) => {
+        const given = await ask(path, signal);
+        if (path.includes('$filter')) for (const mail of (given.body as { value: Record<string, unknown>[] }).value) if (mail.id === 'q') delete mail[field];
+        return given;
+      };
+      return place(account).search('production', never);
+    };
+    expect(await without('body')).toMatchObject({ hits: [], incomplete: 'the older messages' });
+    await expect(without('id')).rejects.toBeInstanceOf(PlaceUnread);
+  });
+
+  it.each([
+    ['another account', (account: ReturnType<typeof graph>) => { account.generation = 2; }],
+    ['an account of another client', (account: ReturnType<typeof graph>) => { account.route = { mode: 'selected', workspaceIds: ['contoso'] } as never; }],
+  ])('sends its words to no other place once it is %s', async (_, change) => {
+    const account = graph([{ id: 'm', conversation: 'c', text: TEXT, at: FIRST }]);
+    const { ask } = account;
+    account.ask = async (path, signal) => {
+      const given = await ask(path, signal);
+      if (path.includes('sentitems')) change(account);
+      return given;
+    };
+    await expect(place(account).search('production', never)).rejects.toBeInstanceOf(PlaceUnread);
+    expect(account.asked.filter((path) => path.includes('$search'))).toEqual([]);
+  });
+
+  it('asks nothing more once one of several conversations could not be read', async () => {
+    const account = graph(Array.from({ length: 3 }, (_, n) => ({ id: `m${n}`, conversation: `c${n}`, text: TEXT, at: FIRST })));
+    const { ask } = account;
+    const late = Promise.withResolvers<void>();
+    const asked: string[] = [];
+    account.ask = async (path, signal) => {
+      if (!path.includes('$filter')) return ask(path, signal);
+      asked.push(path);
+      if (decodeURIComponent(path).includes("'c0'")) return { status: 500, body: {} };
+      await late.promise;
+      return { status: 200, body: { value: [], '@odata.nextLink': 'https://graph.example/v1.0/me/messages?$skip=1' } };
+    };
+    await expect(place(account).search('production', never)).rejects.toBeInstanceOf(PlaceUnread);
+    const before = asked.length;
+    late.resolve();
+    await new Promise((resolve) => { setImmediate(resolve); });
+    expect(asked).toHaveLength(before);
   });
 
   it('says how long to wait when Outlook asks for it', async () => {
@@ -295,6 +388,33 @@ describe('Missive in a look', () => {
     expect(await place.open('c\nm2', never)).toEqual([]);
   });
 
+  /** A question, and an answer that came later. `question`: what Missive says of it, null when it leaves it out. */
+  const withQuestion = (question: Record<string, unknown> | null, count = 2) => accountOf((name) => {
+    if (name === 'users') return { users: [{ id: 'u-me', me: true }] };
+    if (name === 'conversations') return { conversations: [{ id: 'c', last_activity_at: 10, subject: 'Hello', messages_count: count }] };
+    const all: Record<string, unknown>[] = [{ id: 'm2', delivered_at: 10, body: 'harbour-7-lamp for production' }, ...(question ? [{ id: 'm1', delivered_at: 5, ...question }] : [])];
+    return { messages: name.startsWith('messages/') ? all : all.map(({ body: _, ...one }) => one) };
+  });
+  const answers = async (...given: Parameters<typeof withQuestion>) => placeOf(placesOf(withQuestion(...given))).search('production', never);
+
+  it('keeps back what follows a message that Missive counts or names and does not give', async () => {
+    for (const question of [null, { body: null }, { body: null, preview: 'What is', attachments: [{ id: 'f' }] }]) {
+      expect(await answers(question)).toMatchObject({ hits: [], incomplete: 'the older messages' });
+    }
+    expect((await answers({ body: '', subject: "What's the password for the shop?" })).hits).toEqual([]);
+  });
+
+  it('knows a message with nothing but a picture, and a message more than Missive counts', async () => {
+    for (const given of [[{ body: null, attachments: [{ id: 'f' }] }], [{ body: 'Hello' }, 1], [null, 1]] as Parameters<typeof withQuestion>[]) {
+      expect(await answers(...given)).toMatchObject({ hits: [{ key: 'c\nm2' }] });
+    }
+  });
+
+  it('says that a conversation is not read when Missive counts messages in it and lists none', async () => {
+    const account = accountOf((name) => (name === 'users' ? { users: [{ id: 'u-me', me: true }] } : name === 'conversations' ? { conversations: [{ id: 'c', last_activity_at: 10, messages_count: 2 }] } : { messages: [] }));
+    expect(await placeOf(placesOf(account)).search('production', never)).toMatchObject({ hits: [], more: true, incomplete: 'the older messages' });
+  });
+
   it('keeps back an answer of the same second as the question', async () => {
     expect((await placeOf(placesOf(pair({}, [10, 10]))).search('production', never)).hits).toEqual([]);
   });
@@ -311,7 +431,8 @@ describe('Missive in a look', () => {
     const place = placeOf(placesOf(missive([{ id: 'a', messages: long }])));
     const { hits } = await place.search('production', never);
     const opened = await place.open(hits[0].key, never);
-    expect(opened).toHaveLength(54);
-    expect(opened.at(-1)).toMatchObject({ text: 'Production note 53', incomplete: 'older messages of this conversation' });
+    // One with only ten before it stays here too, since the last of them can share its second with one that is not read.
+    expect(opened).toHaveLength(53);
+    expect(opened.at(-1)).toMatchObject({ text: 'Production note 52', incomplete: 'older messages of this conversation' });
   });
 });

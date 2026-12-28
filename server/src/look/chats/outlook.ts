@@ -1,7 +1,7 @@
 import { list, rec, str } from '../../linked-accounts/ask.js';
 import { PlaceUnread, type PlacesFor } from '../places.js';
 import { atMost, each, keptFor, listIn, type Account } from './account.js';
-import { partsOfMail, talkOfMails, type Mail } from './mail.js';
+import { partsOfMail, talkOfMails, UNREAD, type Mail } from './mail.js';
 import { ANYWHERE, talkPlace, type Found, type Read, type Talk } from './talk.js';
 import { namesOfOthers, type Person, type WhoseIs } from './whose.js';
 
@@ -53,7 +53,7 @@ export function outlookPlaces(account: () => Account | null, whoseIs: WhoseIs): 
     let query: string | null = `?$filter=${filter}&$top=${AT_ONCE}&$select=${FIELDS}`;
     for (let page = 0; query && page < MOST_PAGES && mails.length < MOST_MAILS; page += 1) {
       const body = await ask(`messages${query}`, signal, { Prefer: 'outlook.body-content-type="text"' });
-      mails.push(...listIn(NAME, body, 'value'));
+      mails.push(...listIn(NAME, body, 'value', 'id'));
       const next = rec(body)['@odata.nextLink'];
       if (next !== undefined && next !== null && !(typeof next === 'string' && URL.canParse(next) && new URL(next).search)) throw new PlaceUnread(`${NAME} could not be read.`);
       query = next ? new URL(String(next)).search : null;
@@ -61,11 +61,14 @@ export function outlookPlaces(account: () => Account | null, whoseIs: WhoseIs): 
     const isLeft = (mail: Record<string, unknown>) => folders.left.has(String(mail.parentFolderId));
     const all = [...new Map(mails.map((mail) => [mail.id, mail])).values()].filter(({ isDraft }) => isDraft !== true).toSorted((a, b) => String(a.sentDateTime).localeCompare(String(b.sentDateTime)));
     const read = all.filter((mail) => !isLeft(mail));
-    const { talk, at } = talkOfMails(all.flatMap((mail): Mail[] => {
-      const key = str(mail.id);
+    const { talk, at } = talkOfMails(all.map((mail): Mail => {
+      const { content } = rec(mail.body);
       // Anybody can write any sender. Only the folder of what the person sent says that they wrote it.
       const isOwn = folders.sent !== null && mail.parentFolderId === folders.sent;
-      return key ? [{ id: `${id}\n${key}`, by: isOwn ? 'person' : 'other', who: isOwn ? null : nameOf(mail.from), at: str(mail.sentDateTime), subject: str(mail.subject), ...(isLeft(mail) && { isKept: true }), ...partsOfMail(str(rec(mail.body).content) ?? '') }] : [];
+      return {
+        id: `${id}\n${String(mail.id)}`, by: isOwn ? 'person' : 'other', who: isOwn ? null : nameOf(mail.from), at: str(mail.sentDateTime), subject: str(mail.subject), ...(isLeft(mail) && { isKept: true }),
+        ...(typeof content === 'string' ? partsOfMail(content) : UNREAD),
+      };
     }), str(read[0]?.subject), str(read.at(-1)?.webLink));
     const { names, colleagues } = namesOfOthers(all.flatMap(({ from, toRecipients, ccRecipients, bccRecipients }) => [from, ...[toRecipients, ccRecipients, bccRecipients].flatMap(list)].map(personOf)), now.own.addresses);
     const conversation = {
@@ -80,7 +83,7 @@ export function outlookPlaces(account: () => Account | null, whoseIs: WhoseIs): 
     const whose = whoseIs(card);
     const now = memory.now();
     if (!whose || !now || !whose.serves(now.route)) return [];
-    return [talkPlace({ id: 'outlook-zoho', name: NAME, holds: 'mails, each one is an entry and comes with its conversation' }, {
+    return [memory.only(whose, talkPlace({ id: 'outlook-zoho', name: NAME, holds: 'mails, each one is an entry and comes with its conversation' }, {
       async find(words, signal) {
         const { kept } = memory.of();
         const { folders = await foldersOf(kept, signal) } = kept;
@@ -92,8 +95,9 @@ export function outlookPlaces(account: () => Account | null, whoseIs: WhoseIs): 
           if (!search) return;
           const page = await ask(`messages?$search=${encodeURIComponent(`"${search}"`)}&$top=${AT_ONCE}&$select=id,conversationId,parentFolderId,sentDateTime,isDraft`, signal);
           more ||= Boolean(rec(page)['@odata.nextLink']);
-          for (const mail of listIn(NAME, page, 'value')) {
-            if (mail.isDraft === true || folders.left.has(String(mail.parentFolderId)) || !str(mail.id) || !str(mail.conversationId)) continue;
+          for (const mail of listIn(NAME, page, 'value', 'id')) {
+            if (mail.isDraft === true || folders.left.has(String(mail.parentFolderId))) continue;
+            if (!str(mail.conversationId)) throw new PlaceUnread(`${NAME} could not be read.`);
             const key = `${str(mail.conversationId)}\n${str(mail.id)}`;
             const held = found.get(key)?.held ?? [];
             found.set(key, { key, at: str(mail.sentDateTime), held: [...new Set([...held, ...some])] });
@@ -102,21 +106,21 @@ export function outlookPlaces(account: () => Account | null, whoseIs: WhoseIs): 
         return { found: [...found.values()], more };
       },
       async read(keys, signal) {
-        const { now, kept } = memory.of();
+        const { now } = memory.of();
         if (!whose.serves(now.route)) return new Map();
         const ids = [...new Set(keys.map((key) => key.split('\n')[0]))];
         const read = new Map(await each(ids, async (id) => [id, await conversationOf(id, signal)] as const));
         return new Map(keys.flatMap((key): [string, Read][] => {
           const { talk, names, colleagues, at } = read.get(key.split('\n')[0])!;
-          const index = at.get(key) ?? talk.lines.findIndex((line) => line.id === key);
+          const index = at.get(key) ?? talk.lines.findIndex((line) => line.id === key && !line.isKept);
           const mayShow = () => {
-            const { now, kept: same } = memory.of();
-            return same === kept && whose.serves(now.route) && whose.mayAppear(names, colleagues);
+            const { now: { generation, route } } = memory.of();
+            return generation === now.generation && whose.serves(route) && whose.mayAppear(names, colleagues);
           };
           return index >= 0 && talk.lines[index] && mayShow() ? [[key, { talk, at: index, mayShow }]] : [];
         }));
       },
-    }, 'whole')];
+    }, 'whole'))];
   };
   return Object.assign(places, { isConnected: () => memory.now() !== null });
 }

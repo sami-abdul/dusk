@@ -45,6 +45,8 @@ export interface Filing {
    */
   groupOf(environmentId: string, threadId: string): FiledThread | null | undefined;
   groupOfPlace(place: FiledPlace): string | null | undefined;
+  /** Present on a Workstreams list. A group can hold a whole project or just one of its tasks. */
+  hasTracker?(group: string, tracker: 'linear' | 'plane'): boolean;
 }
 
 /** Null when these are of several groups, and undefined when there are none. */
@@ -223,6 +225,12 @@ export class Filer {
     const { threads, places, tasks, seen, projects, rest } = filed;
     // "Personal" of a fresh copy can be the group of all the rest and still have left the list, and then nobody finds anything there.
     const there = new Set(groups.map(({ id }) => id));
+    const trackers = { linear: new Set<string>(), plane: new Set<string>() };
+    for (const entries of [tasks, places]) for (const [key, group] of entries) {
+      if (!group || !there.has(group)) continue;
+      if (key.startsWith('linear:')) trackers.linear.add(group);
+      if (key.startsWith('plane:')) trackers.plane.add(group);
+    }
     const inList = (one: FiledThread | null) => (one && there.has(one.groupId) ? one : null);
     /** Of what the list does not know: nobody can say as long as one of those that could know it sent nothing. */
     const notKnown = (isAway: (list: FoundList) => boolean) => (!list || isAway(list) ? undefined : null);
@@ -252,6 +260,7 @@ export class Filer {
         const groupId = now && (filed.named(now.title, now.place) ?? places.get(now.place ?? ''));
         return groupId && there.has(groupId) ? { groupId, workstreamId: null } : seen.has(ref) ? inList(rest) : undefined;
       },
+      hasTracker: (group, tracker) => trackers[tracker].has(group),
       groupOfPlace(place) {
         const group = groupAt(place);
         return group && !there.has(group) ? null : group;

@@ -1,6 +1,8 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { LinkedAccountsProvider } from '../../linked-accounts/index.js';
-import { rec } from '../../linked-accounts/ask.js';
-import { NoLongerAgreed, PlaceUnread } from '../places.js';
+import { rec, str } from '../../linked-accounts/ask.js';
+import { NoLongerAgreed, PlaceUnread, type LookPlace } from '../places.js';
+import type { Whose } from './whose.js';
 
 /** A service that says no more than "too often" is left alone so long. */
 const WAIT_MS = 60_000;
@@ -11,19 +13,26 @@ class AsksToWait extends PlaceUnread {}
 
 export type Account = NonNullable<ReturnType<LinkedAccountsProvider['reading']>>;
 
-/** The list that a service answers with. Without one the answer is cut off or another one than it should be, and never "nothing there". */
-export function listIn(name: string, body: unknown, field: string): Record<string, unknown>[] {
+/** The reading that a question belongs to. `check` throws once it may ask no more. */
+const readings = new AsyncLocalStorage<{ check(): void }>();
+
+/**
+ * The list that a service answers with. Without one the answer is cut off or another one than it should be, and never "nothing there".
+ * The same goes for a row without its `id`, where that is given.
+ */
+export function listIn(name: string, body: unknown, field: string, id?: string): Record<string, unknown>[] {
   const all = rec(body)[field];
-  if (!Array.isArray(all) || !all.every((one) => one !== null && typeof one === 'object')) throw new PlaceUnread(`${name} could not be read.`);
+  if (!Array.isArray(all) || !all.every((one) => one !== null && typeof one === 'object' && (!id || str(rec(one)[id])))) throw new PlaceUnread(`${name} could not be read.`);
   return all.map(rec);
 }
 
 /** Asks a connected account for one thing. Anything but a good answer is a `PlaceUnread`, and undefined is one that is not there. */
 export type AskAccount = (path: string, signal: AbortSignal, headers?: Record<string, string>) => Promise<unknown>;
 
-function askAccount(name: string, account: () => Account | null): AskAccount {
+function askAccount(name: string, account: () => Account | null, isStillAgreed: () => void): AskAccount {
   return async (path, signal, headers) => {
     signal.throwIfAborted();
+    readings.getStore()?.check();
     const now = account();
     if (!now) throw new PlaceUnread(`${name} is not connected any more.`, NOT_READ);
     let answer;
@@ -33,6 +42,7 @@ function askAccount(name: string, account: () => Account | null): AskAccount {
       signal.throwIfAborted();
       throw new PlaceUnread(`${name} did not answer.`);
     }
+    isStillAgreed();
     const { status, body, retryAfterMs } = answer;
     if (status === 429 || rec(body).error === 'ratelimited') throw new AsksToWait(`${name} asks to wait.`, retryAfterMs ?? WAIT_MS);
     if (now.isRefused(answer)) throw new PlaceUnread(`${name} no longer accepts this sign-in.`, NOT_READ);
@@ -101,10 +111,22 @@ export function atMost(count: number): <T>(run: () => Promise<T>) => Promise<T> 
   };
 }
 
-/** The same for each of these, a few at a time. */
+/** The same for each of these, a few at a time. Once one of them fails, the others ask nothing more. */
 export async function each<T, R>(all: readonly T[], read: (one: T) => Promise<R>, atOnce = 3): Promise<R[]> {
   const done: R[] = [];
-  for (let from = 0; from < all.length; from += atOnce) done.push(...await Promise.all(all.slice(from, from + atOnce).map(read)));
+  const around = readings.getStore();
+  let hasFailed = false;
+  const reading = {
+    check() {
+      around?.check();
+      if (hasFailed) throw new PlaceUnread('Another part could not be read.');
+    },
+  };
+  const one = (what: T) => readings.run(reading, () => read(what)).catch((error: unknown) => {
+    hasFailed = true;
+    throw error;
+  });
+  for (let from = 0; from < all.length; from += atOnce) done.push(...await Promise.all(all.slice(from, from + atOnce).map(one)));
   return done;
 }
 
@@ -130,15 +152,35 @@ export function keptFor<T>(name: string, account: () => Account | null, make: ()
     clearInterval(timer);
     timer = undefined;
   };
+  const agreedOnly = () => {
+    if (isAgreed()) return;
+    kept = null;
+    throw new NoLongerAgreed('The connected tools are not searched any more.');
+  };
   return {
     now,
     /** Each question to the service goes out only while the person agrees, and once they do not, what was read is forgotten. */
-    ask: askAccount(name, () => {
-      if (isAgreed()) return now();
-      kept = null;
-      throw new NoLongerAgreed('The connected tools are not searched any more.');
-    }),
+    ask: askAccount(name, () => { agreedOnly(); return now(); }, agreedOnly),
     askOnlyWhile(agreed: () => boolean) { isAgreed = agreed; },
+    /**
+     * The place, each reading of which asks only the account that it began with, and only while that serves the card's group. When the
+     * person does not agree any more at its end, what was read is forgotten.
+     */
+    only(whose: Pick<Whose, 'serves'>, place: LookPlace): LookPlace {
+      const during = async <T>(read: () => Promise<T>): Promise<T> => {
+        const begun = now()?.generation;
+        const check = () => {
+          const one = now();
+          if (one && (one.generation !== begun || !whose.serves(one.route))) throw new PlaceUnread(`${name} is not there for this card any more.`, NOT_READ);
+        };
+        try {
+          return await readings.run({ check }, read);
+        } finally {
+          agreedOnly();
+        }
+      };
+      return { ...place, search: (words, signal) => during(() => place.search(words, signal)), open: (key, signal) => during(() => place.open(key, signal)) };
+    },
     of(): { now: Account; kept: T } {
       const one = now();
       if (!one) throw new PlaceUnread(`${name} is not connected any more.`, NOT_READ);

@@ -136,8 +136,11 @@ export interface WhatsAppMacAdapter {
 export interface WhatsAppMessageKey { chatId: string; place: string }
 /** `held`: which of the words the message or the name of its chat holds. */
 export interface WhatsAppFound extends WhatsAppMessageKey { sentAt: string | null; held: string[] }
-/** `at` is the index of the message that was asked for, and `places` says where each message stands in the file. */
-export interface WhatsAppAround extends WhatsAppConversation { key: WhatsAppMessageKey; at: number; places: string[] }
+/**
+ * `at` is the index of the message that was asked for, and `places` says where each message stands in the file. `undated`: the texts of
+ * up to `before` other messages of the chat without a time, so nobody can say that they came later.
+ */
+export interface WhatsAppAround extends WhatsAppConversation { key: WhatsAppMessageKey; at: number; places: string[]; undated: string[] }
 
 const exists = (file: string): boolean => {
   try {
@@ -436,17 +439,22 @@ function findIn(
     from, to, ...forms);
 }
 
-/** Up to `before` messages before a place of a chat, those at it and up to `after` behind it, the oldest first. Without a place, the newest ones. Only what `messageOf` shows counts. */
-function rowsAround(db: DatabaseSync, columns: Columns, chat: ChatRow, place: bigint | null, before: number, after: number): Row[] {
+/** Reads messages of a chat by their time. Only what `messageOf` shows counts. */
+function shownRows(db: DatabaseSync, columns: Columns, chat: ChatRow) {
   const optional = (column: string, name: string) => `${has(columns, 'ZWAMESSAGE', column) ? `m.${column}` : 'NULL'} AS ${name}`;
   const members = hasMembers(columns, chat);
   const type = has(columns, 'ZWAMESSAGE', 'ZMESSAGETYPE') ? 'coalesce(m.ZMESSAGETYPE, 0)' : '0';
   const isShown = `${type} NOT IN (${[...SKIPPED_TYPES].join(', ')}) AND (${type} IN (${Object.keys(WHATSAPP_MEDIA_LABELS).join(', ')}) OR trim(coalesce(m.ZTEXT, ''), char(9, 10, 13, 32, 160)) <> '')`;
-  const read = (where: string, order: 'ASC' | 'DESC', limit: number, ...values: (number | bigint)[]) => rowsOf(db,
+  return (where: string, order: 'ASC' | 'DESC', limit: number, ...values: (number | bigint)[]) => rowsOf(db,
     `SELECT m.Z_PK AS pk, m.ZISFROMME AS fromMe, m.ZTEXT AS text, m.ZMESSAGEDATE AS at, ${optional('ZMESSAGETYPE', 'type')}, ${optional('ZSTANZAID', 'stanza')},
             ${members ? 'gm.ZMEMBERJID' : 'NULL'} AS memberJid
      FROM ZWAMESSAGE m ${members ? 'LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER' : ''}
      WHERE m.ZCHATSESSION = ? AND ${isShown} ${where} ORDER BY m.ZMESSAGEDATE ${order}, m.Z_PK ${order} LIMIT ?`, chat.pk, ...values, limit);
+}
+
+/** Up to `before` messages before a place of a chat, those at it and up to `after` behind it, the oldest first. Without a place, the newest ones. */
+function rowsAround(db: DatabaseSync, columns: Columns, chat: ChatRow, place: bigint | null, before: number, after: number): Row[] {
+  const read = shownRows(db, columns, chat);
   if (place === null) return read('', 'DESC', before).reverse();
   const [own] = read('AND m.Z_PK = ?', 'ASC', 1, place);
   if (!own) return [];
@@ -454,6 +462,10 @@ function rowsAround(db: DatabaseSync, columns: Columns, chat: ChatRow, place: bi
     read(`AND (m.ZMESSAGEDATE, m.Z_PK) ${sign} (SELECT ZMESSAGEDATE, Z_PK FROM ZWAMESSAGE WHERE Z_PK = ?)`, order, limit, place);
   return [...next('<', 'DESC', before).reverse(), own, ...next('>', 'ASC', after)];
 }
+
+/** Up to so many messages of a chat whose time `coreDataToIso` cannot read. */
+const undatedRows = (db: DatabaseSync, columns: Columns, chat: ChatRow, limit: number): Row[] =>
+  shownRows(db, columns, chat)('AND (m.ZMESSAGEDATE IS NULL OR m.ZMESSAGEDATE <= 0 OR m.ZMESSAGEDATE > ?)', 'DESC', limit, latestTime() / 1000 - CORE_DATA_EPOCH_S);
 
 interface RawConversation extends ChatRow {
   messages: RawMessage[];
@@ -779,21 +791,24 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
       const start = await unlessLocked(withDatabase((db, columns) => namedChats(db, columns, ids)));
       if (!start.ok) return start;
       const chats = new Map(start.value.filter(({ chat }) => mayRead(chat)).map((row) => [row.chat.id, row]));
-      const read = await inParts(keys, signal, (key, db, columns): (RawConversation & Pick<WhatsAppAround, 'key' | 'at' | 'places'>)[] => {
+      const read = await inParts(keys, signal, (key, db, columns): (RawConversation & Pick<WhatsAppAround, 'key' | 'at' | 'places' | 'undated'>)[] => {
         const row = chats.get(key.chatId);
         if (!row || !/^\d{1,15}$/.test(key.place) || !mayRead(row.chat)) return [];
-        const messages = rowsAround(db, columns, row, BigInt(key.place), before, after).flatMap((one) => {
+        const read = (rows: Row[]) => rows.flatMap((one) => {
           const message = messageOf(one);
           return message ? [{ message, place: String(one.pk) }] : [];
         });
+        const messages = read(rowsAround(db, columns, row, BigInt(key.place), before, after));
         const at = messages.findIndex(({ place }) => place === key.place);
-        return at < 0 ? [] : [{ ...row, key, at, places: messages.map(({ place }) => place), messages: messages.map(({ message }) => message) }];
+        const places = messages.map(({ place }) => place);
+        const undated = read(undatedRows(db, columns, row, before + messages.length)).flatMap(({ message, place }) => (places.includes(place) ? [] : [message.text]));
+        return at < 0 ? [] : [{ ...row, key, at, places, undated, messages: messages.map(({ message }) => message) }];
       });
       if (!read.ok) return read;
       const people = peopleOf(read.value, ids);
       const named = await withDatabase((db) => people.lookUp(fileOf(db), nextTo, BUSY_WAIT_MS));
       if (!named.ok) return named;
-      return { ok: true, value: read.value.map((one) => ({ ...withPeople(one, people), chat: one.chat, key: one.key, at: one.at, places: one.places })) };
+      return { ok: true, value: read.value.map((one) => ({ ...withPeople(one, people), chat: one.chat, key: one.key, at: one.at, places: one.places, undated: one.undated })) };
     },
   };
 }

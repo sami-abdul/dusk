@@ -12,6 +12,11 @@ export interface Whose {
    * only where no other name says whose it is. What names no client is nobody's, and may appear.
    */
   mayAppear(names: readonly Name[], colleagues?: readonly Name[]): boolean;
+  /**
+   * Whether a message in a chat with these names may appear, by all names of its writer. Where the chat names the card's client,
+   * everybody may write in it.
+   */
+  mayWrite(chat: readonly Name[], writer: readonly Name[]): boolean;
   /** Whether something that Comms files by these is the card's, or nobody's. */
   isFiled(hints: readonly string[]): boolean;
   /** An account that the person gave to some groups serves only these. */
@@ -43,18 +48,20 @@ export function whoseIs(config: Pick<RuntimeConfig, 'workspaces'>, contexts: Pic
     };
     const clientsIn = (names: readonly Name[]) => names.flatMap((name) => (name ? matchWorkspaces(config, name, 'comms') : []));
     const withoutTools = (names: readonly Name[]) => names.map((name) => name?.replace(TOOL, ' '));
+    const mayAppear: Whose['mayAppear'] = (names, colleagues = []) => {
+      if (groups().isHidden) return false;
+      for (const some of [withoutTools(names), withoutTools(colleagues), names]) {
+        const theirs = clientsIn(some);
+        if (theirs.length) return theirs.every(isOwn);
+      }
+      return true;
+    };
     return {
+      mayAppear,
+      mayWrite: (chat, writer) => clientsIn(withoutTools(chat)).length > 0 || mayAppear([...chat, ...writer]),
       isFiled(hints) {
         const theirs = workspaceNamedBy(config, hints);
         return !groups().isHidden && (theirs === null || isOwn(theirs));
-      },
-      mayAppear(names, colleagues = []) {
-        if (groups().isHidden) return false;
-        for (const some of [withoutTools(names), withoutTools(colleagues), names]) {
-          const theirs = clientsIn(some);
-          if (theirs.length) return theirs.every(isOwn);
-        }
-        return true;
       },
       serves({ mode, workspaceIds }) {
         const { groupOf, own, isHidden } = groups();

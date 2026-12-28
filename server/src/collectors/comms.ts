@@ -8,7 +8,7 @@ import type { NotedMail } from '../comms/noted-mails.js';
 import { markOwnMessages, namesOf, type Who } from '../comms/own-messages.js';
 import { fallbackWorkspaceId, workspaceNamedBy } from '../config.js';
 import { namesOfOthers, type Person } from '../look/chats/whose.js';
-import { cutText, keeping, readableText, withoutLongBlanks } from '../long-texts.js';
+import { cutText, keeping, readableText, withoutLongBlanks, withoutLongRuns } from '../long-texts.js';
 import { isoTime, momentOf, personClock } from '../person-time.js';
 import type { CommsItem, CommsMessage, CommsWaitReason, RuntimeConfig } from '../types.js';
 import { LINKED_ID_DIGITS, mentionsIn, PHONE_DIGITS, speaksTo, unnamedMember, whatsappName, withNames } from '../whatsapp/names.js';
@@ -21,6 +21,8 @@ interface ParsedFrontmatter {
   contact: string;
   title: string;
   date: string;
+  /** The day in the name of the file, else the one in its head. Null when neither says one. */
+  day: string | null;
   source: string;
   account: string;
 }
@@ -1754,6 +1756,7 @@ function parseFrontmatter(content: string, filename: string): ParsedFrontmatter 
     contact,
     title: cleanedTitle || contact,
     date: dateMatch ? dateMatch[1] : new Date().toISOString().slice(0, 10),
+    day: filename.match(/^\d{4}-\d{2}-\d{2}(?!\d)/)?.[0] ?? fm.match(/^date:\s*["']?(\d{4}-\d{2}-\d{2})(?!\d)/im)?.[1] ?? null,
     source: (sourceMatch?.[1] ?? '').trim().toLowerCase(),
     account: (accountMatch?.[1] ?? '').trim().toLowerCase(),
   };
@@ -1766,10 +1769,10 @@ export interface ParsedMessageBlock {
   tailBlock: string;
   isOperatorLast: boolean;
   subjectOverride?: string;
-  messages: (CommsMessage & WrittenAt)[];
+  messages: (NotedMessage & WrittenAt)[];
   /** Email only: first `To:` recipient, used to tie an operator reply to the contact's thread. */
   recipient?: string;
-  /** Mails only: everybody that they are from or went to. */
+  /** Mails only, and only for a look: everybody that they are from or went to. */
   people?: (string | RecipientBox)[];
   /** Email only: the conversation's ID in the mailbox, when the note has one. */
   sourceThread?: string;
@@ -1780,6 +1783,13 @@ export interface ParsedMessageBlock {
   /** Missive only: the newest external message's address, when the display name hides it. */
   lastSenderAddress?: string;
 }
+
+/**
+ * A mail as the note has it, before the parser takes quotes and all but the newest one out of it. Only a look asks for this, by its
+ * `most`. `text`: null where the note has the mail and not its words. `isOwn`: it is the message itself.
+ */
+export interface MailInNote { subject: string | null; text: string | null; isOwn?: boolean }
+export type NotedMessage = CommsMessage & { subject?: string | null; whole?: readonly MailInNote[] };
 
 /** When a message was written, and the time it has in keys if that is another one. */
 interface WrittenAt {
@@ -1822,6 +1832,16 @@ function parseMailTime(text: string): WrittenAt {
 }
 
 const MAX_COMMS_MSG_CHARS = 4000;
+/**
+ * A message in a note as the caller reads it. Comms gives no `most`: it shows the start and says so where `marks` is true. A look gives
+ * the most letters it reads of a message, and each longer one is marked.
+ */
+function boundedText(text: string, most: number | undefined, { start = MAX_COMMS_MSG_CHARS, marks = true } = {}): { text: string; truncated?: true } {
+  const isLonger = text.length > (most ?? start);
+  return { text: isLonger ? text.slice(0, most ?? start) : text, ...(isLonger && (marks || most !== undefined) && { truncated: true }) };
+}
+/** Comms keeps the start and the end of a very long text. With a limit of its own a caller gets the middle too. */
+const readableIn = (most: number | undefined) => (most === undefined ? readableText : withoutLongRuns);
 /** Of a chat with more messages than this, only the last ones are read. */
 const MAX_READ_MESSAGES = 2_000;
 
@@ -1976,7 +1996,6 @@ function jsonBlocksOf(body: string): { json: string; from: number; to: number }[
 
 /** What somebody wrote, whether the source has it as HTML or as plain text. */
 const plainText = (raw: string): string => withoutLongBlanks(looksLikeHtml(raw) ? stripHtmlToText(raw) : raw).trim();
-const writtenText = (raw: string): string => readableText(plainText(raw));
 
 /**
  * The words by which a mail is judged. In a shortened text nothing may show where the quoted or forwarded mail
@@ -2001,6 +2020,64 @@ function missiveTimes(seconds: unknown[]): number[] {
   for (let i = first - 1; i >= 0; i--) times[i] = times[i + 1] - 1;
   for (let i = first + 1; i < times.length; i++) times[i] ||= times[i - 1] + 1;
   return beginsWithNewest ? times.reverse() : times;
+}
+
+const BODY_FIELDS = ['htmlContent', 'content', 'body'];
+/** The records in a JSON block, those inside others too. */
+function* recordsIn(value: unknown, depth = 0): Generator<Record<string, unknown>> {
+  if (!value || typeof value !== 'object' || depth > 12) return;
+  if (!Array.isArray(value)) yield value as Record<string, unknown>;
+  for (const one of Object.values(value)) yield* recordsIn(one, depth + 1);
+}
+
+/** Each mail in a JSON block, and null words where the block cannot be read or has none for one. `own`: the record of the message itself. */
+function mailsIn(json: string, own?: string): MailInNote[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return [{ subject: null, text: null }];
+  }
+  return [...recordsIn(parsed)].flatMap((one): MailInNote[] => {
+    const texts = BODY_FIELDS.flatMap((field) => (field in one && (one[field] === null || typeof one[field] === 'string') ? [one[field] as string | null] : []));
+    const subject = typeof one.subject === 'string' ? one.subject : null;
+    if (!texts.length && subject === null) return [];
+    const isOwn = own !== undefined && JSON.stringify(one) === own;
+    const words = texts.filter((text) => text !== null);
+    return (words.length ? words : [texts.length ? null : '']).map((text) => ({ subject, text, isOwn }));
+  });
+}
+
+/** A field that says whom something went to: "to", "toAddress", "cc_fields", "Bcc". "total" and "topic" are none. */
+const TO_SOMEBODY = /^(?:[Bb]?[Cc][Cc]|[Tt][Oo](?:$|[^a-z]|address|recipient|list|field|mail|email|name|user|s$))/;
+/** Everybody that the fields in a JSON block name as a recipient or a sender. */
+function boxesIn(json: string): (string | RecipientBox)[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return [];
+  }
+  const boxOf = (value: unknown): (string | RecipientBox)[] => {
+    if (typeof value === 'string') return value.trim() ? splitRecipientHeader(value) : [];
+    if (Array.isArray(value)) return value.flatMap(boxOf);
+    if (!value || typeof value !== 'object') return [];
+    const { name, address, email, emailAddress } = value as Record<string, unknown>;
+    if (emailAddress && typeof emailAddress === 'object') return boxOf(emailAddress);
+    return [{ name: nameIn(name) || null, address: nameIn(address) || nameIn(email) || nameIn(emailAddress) || null }];
+  };
+  return [...recordsIn(parsed)].flatMap((one) => Object.entries(one).flatMap(([field, value]) => (TO_SOMEBODY.test(field) || /^(?:from|sender)/i.test(field) ? boxOf(value) : [])));
+}
+/** The same for the lines above a mail, such as "Bcc: Kim Sato". */
+const boxesAbove = (text: string): string[] =>
+  [...text.matchAll(/^(?:-[ \t]*)?(?:\*\*)?([A-Za-z][\w-]{0,24}(?: recipients?)?)(?:\*\*)?:(?:\*\*)?[ \t]*(.*(?:\n[ \t]+-[ \t].*)*)$/gm)]
+    .flatMap(([, field, value]) => (TO_SOMEBODY.test(field) ? value.split('\n').flatMap((line) => splitRecipientHeader(line.replace(/^[ \t]+-[ \t]/, '').replace(/[`*]/g, ''))) : []));
+
+/** A mail without its first lines, which say only from whom and to whom it is. */
+function withoutHead(text: string): string {
+  const lines = text.split('\n');
+  const first = lines.findIndex((line) => !/^\s*(?:#.*|(?:-[ \t]*)?(?:\*\*)?[A-Za-z][\w -]{0,24}(?:\*\*)?:.*)?$/.test(line));
+  return first < 0 ? '' : lines.slice(first).join('\n');
 }
 
 /** A name or an address in a note. Empty when something else stands there. */
@@ -2066,15 +2143,24 @@ export function computeRecipientRole(
   return undefined;
 }
 
+/** A message of Missive before its quotes go. One without a body or a preview was not read, unless it names an attachment. */
+function missiveAsCame(message: object, others: readonly MailInNote[]): Pick<NotedMessage, 'subject' | 'whole'> {
+  const { body, preview, subject, attachments, attachment_count: count } = message as Record<string, unknown>;
+  const text = nameIn(body) || nameIn(preview) || (body === '' || (Array.isArray(attachments) && attachments.length > 0) || Number(count) > 0 ? '' : null);
+  return { subject: nameIn(subject) || null, whole: [{ subject: nameIn(subject) || null, text, isOwn: true }, ...others] };
+}
+
 function parseMissiveBody(
   body: string,
   operatorNames: string[],
   operatorEmail?: string,
   ownAddresses: readonly string[] = [],
-  ownNamesForRole: readonly string[] = operatorNames
+  ownNamesForRole: readonly string[] = operatorNames,
+  most?: number
 ): ParsedMessageBlock | null {
-  const [jsonBlock] = jsonBlocksOf(body);
-  const proseIntro = readableText(body
+  const readable = readableIn(most);
+  const [jsonBlock, ...otherBlocks] = jsonBlocksOf(body);
+  const proseIntro = readable(body
     .replace(/(?:~~~|```)[\s\S]*?(?:~~~|```)/g, '')
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -2132,14 +2218,17 @@ function parseMissiveBody(
         automatedEvidence: boolean;
         address?: string;
         recipientRole?: 'to' | 'cc';
+        /** For a look: the mail as it came. */
+        asCame?: Pick<NotedMessage, 'subject' | 'whole'>;
       }[] = [];
+      const others = most === undefined ? [] : otherBlocks.flatMap(({ json }) => mailsIn(json));
       const commentList = [
         ...(Array.isArray(payload.internal_comments) ? payload.internal_comments : []),
         ...(Array.isArray(payload.comments) ? payload.comments : []),
       ].filter(Boolean);
       const commentTimes = missiveTimes(commentList.map((c) => c.created_at));
       for (const [i, c] of commentList.entries()) {
-        const text = writtenText(String(c.body ?? '')).replace(/\s+/g, ' ').trim();
+        const text = readable(plainText(String(c.body ?? ''))).replace(/\s+/g, ' ').trim();
         if (!text) continue;
         entries.push({
           sourceId: typeof c.id === 'string' ? c.id : undefined,
@@ -2158,18 +2247,18 @@ function parseMissiveBody(
       ].filter(Boolean);
       const messageTimes = missiveTimes(messageList.map((m) => m.delivered_at));
       for (const [i, m] of messageList.entries()) {
-        const previewLines = writtenText(String(m.preview ?? ''));
+        const previewLines = readable(plainText(String(m.preview ?? '')));
         // The mail that it answers goes first. In a shortened text nothing may show where that one begins.
         const wholeBody = plainText(String(m.body ?? ''));
-        const bodyRawLines = readableText(wholeBody);
-        const bodyCurrentLines = readableText(stripQuotedPlainText(wholeBody));
+        const bodyRawLines = readable(wholeBody);
+        const bodyCurrentLines = readable(stripQuotedPlainText(wholeBody));
         const previewClean = previewLines.replace(/\s+/g, ' ').trim();
         const bodyClean = bodyCurrentLines.replace(/\s+/g, ' ').trim();
         // Prefer complete current message body over truncated Missive preview so questions or
         // withdrawals beyond the first snippet are classified and displayed accurately.
         const text = bodyClean || previewClean;
         const bodyText = bodyRawLines.replace(/\s+/g, ' ').trim() || previewClean;
-        if (!text) continue;
+        if (!text && most === undefined) continue;
         const entryAddress = nameIn(m.from_field?.address) || undefined;
         const entrySender = nameIn(m.from_field?.name) || entryAddress || 'Contact';
         const senderForAuto = entryAddress || entrySender;
@@ -2192,6 +2281,7 @@ function parseMissiveBody(
             isAutomatedEmailBody(judgedText(wholeBody) || previewLines, senderForAuto),
           address: entryAddress,
           recipientRole,
+          ...(most !== undefined && { asCame: missiveAsCame(m, others) }),
         });
       }
 
@@ -2205,20 +2295,20 @@ function parseMissiveBody(
         const fullBlock = proseIntro ? `${proseIntro}\n\n${formatted}` : formatted;
         const structuredMessages: ParsedMessageBlock['messages'] = entries.map((e) => {
           const written = writtenAt(e.ts, e.noted ? Number(e.noted) * 1000 : NaN);
-          const truncated = e.text.length > MAX_COMMS_MSG_CHARS;
-          const boundedText = truncated ? e.text.slice(0, MAX_COMMS_MSG_CHARS) : e.text;
+          const { text, truncated } = boundedText(e.text, most);
           return {
-            id: e.sourceId || makeStableCommsMsgId('missive', e.sender, written.keyAt ?? written.sentAt, boundedText),
+            id: e.sourceId || makeStableCommsMsgId('missive', e.sender, written.keyAt ?? written.sentAt, text),
             sender: e.sender,
             isOperator: isOperatorSender(e.address && operatorEmail ? e.address : e.sender, operatorNames, operatorEmail),
             ...written,
-            text: boundedText,
+            text,
             external: e.external,
             ...(e.address ? { address: e.address.toLowerCase() } : {}),
             ...(e.recipientRole ? { recipientRole: e.recipientRole } : {}),
             automatedEvidence: e.automatedEvidence || undefined,
-            ...(truncated ? { truncated: true } : {}),
+            ...(truncated ? { truncated } : {}),
             ...(!e.sourceId ? { syntheticId: true } : {}),
+            ...e.asCame,
           };
         });
         return {
@@ -2231,7 +2321,7 @@ function parseMissiveBody(
           // Only an external email can be bulk mail. Inspect both preview and full stripped body.
           bodyLooksAutomated: last.external && last.automatedEvidence,
           lastSenderAddress: last.address,
-          people: messageList.flatMap((m) => [m.from_field, m.to_fields, m.cc_fields, m.bcc_fields].flat().filter((box) => box !== undefined && box !== null)),
+          ...(most !== undefined && { people: [jsonBlock, ...otherBlocks].flatMap(({ json }) => boxesIn(json)) }),
         };
       }
     } catch {
@@ -2239,7 +2329,8 @@ function parseMissiveBody(
     }
   }
 
-  if (!proseIntro) return null;
+  const whole = most === undefined ? [] : jsonBlocksOf(body).flatMap(({ json }) => mailsIn(json));
+  if (!proseIntro && !whole.length) return null;
   return {
     lastSender: 'Missive',
     lastLine: proseIntro.slice(0, 260),
@@ -2251,7 +2342,8 @@ function parseMissiveBody(
         sender: 'Missive',
         isOperator: false,
         sentAt: null,
-        text: proseIntro.slice(0, 2400),
+        ...boundedText(proseIntro, most, { start: 2400, marks: false }),
+        ...(whole.length && { whole }),
       },
     ],
   };
@@ -2262,8 +2354,10 @@ function parseEmailBody(
   operatorNames: string[],
   operatorEmail?: string,
   ownAddresses: readonly string[] = [],
-  ownNamesForRole: readonly string[] = operatorNames
+  ownNamesForRole: readonly string[] = operatorNames,
+  most?: number
 ): ParsedMessageBlock | null {
+  const readable = readableIn(most);
   // Strip fenced blocks first so metadata extraction and plain-text prose only inspect
   // the unquoted top message, never quoted email chains or ordinary prose inside the body.
   const unfenced = body.replace(/(?:~~~|```)[\s\S]*?(?:~~~|```)/g, '');
@@ -2299,12 +2393,13 @@ function parseEmailBody(
         !/^-\s*(?:Received|Sender|From|To|Cc|Subject|Message ID|Folder|Account|Source)\s*:/i.test(l)
     );
   const prose = proseLines.join('\n').trim();
-  const proseSummary = readableText(prose);
+  const proseSummary = readable(prose);
 
   // Extract cleaned text and structured metadata from the newest JSON fenced block (e.g. Zoho htmlContent).
   // When a multi-message note has multiple JSON blocks, pair metadata from the block itself (or its immediately
   // preceding heading/metadata lines) rather than borrowing an unrelated top-of-file Sender.
   let decodedBody = '';
+  let ownRecord: string | undefined;
   const jsonBlocks = jsonBlocksOf(body);
   for (let i = jsonBlocks.length - 1; i >= 0; i--) {
     try {
@@ -2335,6 +2430,7 @@ function parseEmailBody(
               : '';
       if (html.trim()) {
         decodedBody = withoutLongBlanks(stripHtmlToText(html));
+        ownRecord = JSON.stringify(parsed);
         const blockStart = jsonBlocks[i].from;
         const previousEnd = jsonBlocks[i - 1]?.to ?? 0;
         const localHeaderWindow = body.slice(Math.max(previousEnd, blockStart - 900), blockStart);
@@ -2404,7 +2500,7 @@ function parseEmailBody(
     }
     // Shortened only now, because the line where the older mail begins could be in the part that goes.
     attentionText = judgedText(decodedBody);
-    decodedBody = readableText(decodedBody);
+    decodedBody = readable(decodedBody);
   }
 
   const combined =
@@ -2412,7 +2508,13 @@ function parseEmailBody(
       ? `${proseSummary}\n\n---\n\n${decodedBody}`
       : decodedBody || proseSummary;
 
-  if (!combined) return null;
+  const whole: MailInNote[] = most === undefined ? [] : [
+    { subject: subject || null, text: withoutHead(unfenced), isOwn: true },
+    ...[...body.matchAll(/(?:~~~|```)(?!json\s*\n)[^\n]*\n([\s\S]*?)\n(?:~~~|```)/g)].map(([, text]) => ({ subject: null, text, isOwn: true })),
+    ...jsonBlocks.flatMap(({ json }) => mailsIn(json, ownRecord)),
+  ];
+  // A look also needs a mail without a word: its subject counts, and what the note does not have is not read.
+  if (!combined && (most === undefined || !(subject || jsonBlocks.length))) return null;
 
   const firstMeaningfulLine =
     combined
@@ -2438,7 +2540,7 @@ function parseEmailBody(
     isOperatorLast: isOp,
     subjectOverride: subject || undefined,
     recipient: recipient || undefined,
-    people: [resolvedSender, ...toList, ...ccList, ...splitRecipientHeader(headerValue(topSection, /^(?:-[ \t]*)?(?:\*\*)?Bcc(?:\*\*)?:[ \t]*(.*)$/im) ?? '')],
+    ...(most !== undefined && { people: [resolvedSender, ...toList, ...ccList, ...boxesAbove(unquotedUnfenced), ...jsonBlocks.flatMap(({ json }) => boxesIn(json))] }),
     sourceThread: topSection.match(/^(?:-[ \t]*)?(?:\*\*)?Thread[- ]?ID(?:\*\*)?:[ \t]*[`*]*(\d+)/im)?.[1],
     attentionText,
     bodyLooksAutomated: isAutomatedEmailBody(attentionText, resolvedSender),
@@ -2448,21 +2550,21 @@ function parseEmailBody(
         sender: resolvedSender,
         isOperator: isOp,
         ...received,
-        text: combined.slice(0, MAX_COMMS_MSG_CHARS),
+        ...boundedText(combined, most),
         ...(recipientRole ? { recipientRole } : {}),
-        ...(combined.length > MAX_COMMS_MSG_CHARS ? { truncated: true } : {}),
         ...(!sourceId ? { syntheticId: true } : {}),
+        ...(whole.length && { whole }),
       },
     ],
   };
 }
 
-function parseCallBody(body: string): ParsedMessageBlock | null {
+function parseCallBody(body: string, most?: number): ParsedMessageBlock | null {
   // Remove leading # heading
   let cleaned = body.replace(/^#\s+.+\r?\n+/, '').trim();
-  // Cut before raw ASR transcript sections so Comms stays scannable
+  // Cut before raw ASR transcript sections so Comms stays scannable. A caller with a limit of its own gets them.
   const rawIdx = cleaned.search(/^##\s+(?:(?:full|raw|complete|verbatim)\s+)?transcript\b/im);
-  if (rawIdx > 40) {
+  if (most === undefined && rawIdx > 40) {
     cleaned = cleaned.slice(0, rawIdx).trim();
   }
   if (!cleaned) return null;
@@ -2489,7 +2591,7 @@ function parseCallBody(body: string): ParsedMessageBlock | null {
         sender: 'Call summary',
         isOperator: false,
         sentAt: null,
-        text: cleaned.slice(0, MAX_COMMS_MSG_CHARS),
+        ...boundedText(cleaned, most, { marks: false }),
       },
     ],
   };
@@ -2501,19 +2603,20 @@ export function extractLastMessages(
   operatorNames: string[],
   operatorEmail?: string,
   ownAddresses: readonly string[] = [],
-  ownNamesForRole: readonly string[] = operatorNames
+  ownNamesForRole: readonly string[] = operatorNames,
+  most?: number
 ): ParsedMessageBlock | null {
   const body = withoutLongBlanks(content).replace(/^---\r?\n[\s\S]*?\r?\n---\s*/, '').trim();
   if (!body) return null;
 
   if (channel === 'Missive') {
-    return parseMissiveBody(body, operatorNames, operatorEmail, ownAddresses, ownNamesForRole);
+    return parseMissiveBody(body, operatorNames, operatorEmail, ownAddresses, ownNamesForRole, most);
   }
   if (channel === 'Email') {
-    return parseEmailBody(body, operatorNames, operatorEmail, ownAddresses, ownNamesForRole);
+    return parseEmailBody(body, operatorNames, operatorEmail, ownAddresses, ownNamesForRole, most);
   }
   if (channel === 'Calls') {
-    return parseCallBody(body);
+    return parseCallBody(body, most);
   }
 
   // WhatsApp / generic bridge transcript: strip markdown fences and bridge boilerplate lines
@@ -2603,19 +2706,18 @@ export function extractLastMessages(
 
   const structured: ParsedMessageBlock['messages'] = messages.map((m, index) => {
     const { sender, text } = written[index];
-    const truncated = text.length > MAX_COMMS_MSG_CHARS;
-    const boundedText = truncated ? text.slice(0, MAX_COMMS_MSG_CHARS) : text;
+    const { text: keyText, truncated } = boundedText(text, most);
     const to = channel === 'WhatsApp' && !isOperator(sender) ? speaksTo(text, (digits) => (others.has(digits) ? false : isId(digits) ? null : undefined)) : undefined;
     return {
-      id: m.hasExplicitId ? m.id : makeStableCommsMsgId('wa', sender, m.keyAt ?? m.sentAt, boundedText),
+      id: m.hasExplicitId ? m.id : makeStableCommsMsgId('wa', sender, m.keyAt ?? m.sentAt, keyText),
       sender: m.sender,
       isOperator: isOperator(sender),
       sentAt: m.sentAt,
       ...(m.keyAt ? { keyAt: m.keyAt } : {}),
-      text: m.text.slice(0, MAX_COMMS_MSG_CHARS),
-      ...(m.text === text ? {} : { keyText: boundedText }),
+      text: boundedText(m.text, most).text,
+      ...(m.text === text ? {} : { keyText }),
       ...(to ? { speaksTo: to } : {}),
-      ...(truncated ? { truncated: true } : {}),
+      ...(truncated ? { truncated } : {}),
       ...(m.hasExplicitId ? { syntheticId: false } : { syntheticId: true }),
     };
   });
@@ -3031,8 +3133,14 @@ function filedBy(file: string, { account, source, contact, title }: ParsedFrontm
   return { hints: [hint, `${hint} ${contact} ${title}${counterparty ? ` ${counterparty} ${parsed.subjectOverride ?? ''}` : ''}`], counterparty };
 }
 
-/** One note as a conversation: what it is filed by, all names in it, those of the person's colleagues apart, and its messages. Notes with the same `key` are parts of one. */
-export interface NoteTalk { file: string; key: string; channel: VaultCommsChannel; title: string; hints: string[]; names: string[]; colleagues: string[]; isSent: boolean; messages: CommsMessage[] }
+/**
+ * One note as a conversation: what it is filed by, all names in it, those of the person's colleagues apart, its day, and its messages. Notes
+ * with the same `key` are parts of one, and for a look also those with the same `thread`, the ID that the mailbox gave.
+ */
+export interface NoteTalk {
+  file: string; key: string; thread?: string | null; channel: VaultCommsChannel; title: string; hints: string[]; names: string[]; colleagues: string[];
+  day: string | null; isSent: boolean; messages: NotedMessage[];
+}
 
 const personIn = (one: string | RecipientBox): Person => {
   if (typeof one !== 'string') return { address: one.address ?? null, names: [one.name ?? ''].filter(Boolean) };
@@ -3042,21 +3150,26 @@ const personIn = (one: string | RecipientBox): Person => {
 /** Whether a file of this name is a conversation that Dusk may show. */
 export const isNoteFile = (filename: string): boolean => !shouldSkipFilename(filename);
 
-/** The conversation in a note, of any age, with the person's own messages marked. Null for one that Dusk does not show. */
-export function talkInNote(filename: string, content: string, config: Pick<RuntimeConfig, 'operatorNames' | 'operatorEmail' | 'me'>): NoteTalk | null {
+/**
+ * The conversation in a note, of any age, with the person's own messages marked. Null for one that Dusk does not show. It has up to
+ * `most` letters of each message, and a call with its transcript.
+ */
+export function talkInNote(filename: string, content: string, config: Pick<RuntimeConfig, 'operatorNames' | 'operatorEmail' | 'me'>, most: number): NoteTalk | null {
   const fm = parseFrontmatter(content, filename);
   if (!isNoteFile(filename) || fm.internal || !fm.channel) return null;
   const ownAddresses = [...(config.operatorEmail ? [config.operatorEmail] : []), ...(config.me?.addresses ?? [])];
-  const parsed = extractLastMessages(content, fm.channel, config.operatorNames, config.operatorEmail, ownAddresses, namesOf(config));
+  const parsed = extractLastMessages(content, fm.channel, config.operatorNames, config.operatorEmail, ownAddresses, namesOf(config), most);
   if (!parsed) return null;
   const messages = markOwnMessages(parsed.messages, config, fm.channel);
   // As in Comms, the key and the client of a mail that the person sent go by whom it went to.
   if (fm.channel === 'Email') parsed.isOperatorLast = messages.at(-1)!.isOperator;
-  const people = namesOfOthers((parsed.people ?? []).map(personIn), ownAddresses);
+  const isMail = fm.channel === 'Email' || fm.channel === 'Missive';
+  const head = isMail ? boxesAbove(/^---\r?\n([\s\S]*?)\r?\n---/.exec(content)?.[1] ?? '') : [];
+  const people = namesOfOthers([...(parsed.people ?? []), ...head].map(personIn), ownAddresses);
   return {
-    file: filename, key: conversationKeyForVaultFile(filename, fm.channel, parsed, fm.account), channel: fm.channel, title: parsed.subjectOverride || fm.title, isSent: /-(?:sent|outbox)\b/i.test(filename),
+    file: filename, key: conversationKeyForVaultFile(filename, fm.channel, parsed, fm.account), thread: parsed.sourceThread ?? null, channel: fm.channel, title: parsed.subjectOverride || fm.title, isSent: /-(?:sent|outbox)\b/i.test(filename),
     hints: filedBy(filename, fm, fm.channel, parsed, parsed.isOperatorLast).hints,
-    names: [`${filename} ${fm.account} ${fm.source}`, fm.contact, fm.title, parsed.subjectOverride ?? '', ...people.names].filter(Boolean), colleagues: people.colleagues, messages,
+    names: [`${filename} ${fm.account} ${fm.source}`, fm.contact, fm.title, parsed.subjectOverride ?? '', ...people.names].filter(Boolean), colleagues: people.colleagues, day: fm.day, messages,
   };
 }
 

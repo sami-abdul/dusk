@@ -1,9 +1,9 @@
 import { list, rec, str } from '../../linked-accounts/ask.js';
-import { PlaceUnread, type PlacesFor } from '../places.js';
+import type { PlacesFor } from '../places.js';
 import { holdsWord } from '../words.js';
 import { keptFor, listIn, ReadBack, type Account } from './account.js';
-import { partsOfMail, talkOfMails, textOfHtml, type Mail } from './mail.js';
-import { heldIn, OLDER, talkPlace, type Read, type Talk } from './talk.js';
+import { partsOfMail, talkOfMails, textOfHtml, UNREAD, type Mail } from './mail.js';
+import { heldIn, isHeldBack, OLDER, talkPlace, type Read, type Talk } from './talk.js';
 import { namesOfOthers, type Person, type WhoseIs } from './whose.js';
 
 const NAME = 'Missive';
@@ -20,14 +20,16 @@ const MOST_MESSAGES = 60;
 const FRESH_MS = 20 * 60_000;
 
 interface Conversation {
-  id: string; activeAt: number; title: string | null; people: Person[]; url: string | null; hasMessages: boolean;
-  /** `tries`: how often its text was asked for and did not come. */
-  mails: Map<string, Omit<Mail, 'own' | 'quotes'> & Partial<Pick<Mail, 'own' | 'quotes'>> & { tries?: number }>;
+  id: string; activeAt: number; title: string | null; people: Person[]; url: string | null;
+  /** How many messages Missive counts, where it says so. */
+  count: number | null;
+  /** `tries`: how often its text was asked for and did not come. `isPicture`: it names an attachment and no words. */
+  mails: Map<string, Omit<Mail, 'own' | 'quotes'> & Partial<Pick<Mail, 'own' | 'quotes'>> & { tries?: number; hasPreview: boolean; isPicture: boolean }>;
   /** Where the next older page begins, and null after the last one. Undefined before the first page. */
   until?: number | null;
   /** Older messages exist that Missive does not give. */
   isCut?: boolean;
-  /** A text never came, so it counts as not read. */
+  /** Its messages never came, so it counts as not read. */
   isClosed?: boolean;
 }
 interface Known {
@@ -49,7 +51,7 @@ const personOf = ({ address, name, username }: Record<string, unknown>): Person 
 const isRead = ({ until, mails, isClosed }: Conversation) => !isClosed && until !== undefined && ((until === null || mails.size >= MOST_MESSAGES) && [...mails.values()].every(({ own }) => own !== undefined));
 
 function talkOf({ mails, title, url, until, isCut }: Conversation): Talk {
-  const read = [...mails.values()].filter((mail): mail is Mail => mail.own !== undefined).sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''));
+  const read = [...mails.values()].filter((mail): mail is typeof mail & Mail => mail.own !== undefined).sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''));
   const { talk } = talkOfMails(read, title, url);
   return until === null && !isCut ? talk : { ...talk, gaps: [{ after: -Infinity, upTo: Date.parse(read[0]?.at ?? '') || Infinity }] };
 }
@@ -61,11 +63,10 @@ export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, p
 
   async function listMore(known: Known, signal: AbortSignal): Promise<void> {
     if (known.isListed) Object.assign(known, { isListed: false, until: null, since: Math.max(0, ...[...known.all.values()].map(({ activeAt }) => activeAt)) });
-    const page = listIn(NAME, await ask(`conversations?all=true&limit=${PAGE}${known.until === null ? '' : `&until=${known.until}`}`, signal), 'conversations');
+    const page = listIn(NAME, await ask(`conversations?all=true&limit=${PAGE}${known.until === null ? '' : `&until=${known.until}`}`, signal), 'conversations', 'id');
     for (const raw of page) {
-      const id = str(raw.id);
+      const id = String(raw.id);
       const activeAt = secondsOf(raw.last_activity_at);
-      if (!id) continue;
       const own = list(raw.users).map(rec).find((user) => user.id === known.me);
       if (own?.trashed === true || own?.junked === true) {
         known.all.delete(id);
@@ -75,7 +76,7 @@ export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, p
       const title = str(raw.subject) ?? str(raw.latest_message_subject);
       known.all.set(id, {
         id, activeAt, title, url: str(raw.web_url), people: [...list(raw.external_authors), ...list(raw.authors)].map(rec).map(personOf),
-        hasMessages: raw.messages_count !== 0, mails: new Map(),
+        count: typeof raw.messages_count === 'number' ? raw.messages_count : null, mails: new Map(),
       });
     }
     const until = olderThan(page, PAGE, 'last_activity_at');
@@ -91,11 +92,12 @@ export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, p
       const { messages } = rec(answer);
       // One alone comes without a list around it.
       const some = answer === undefined ? [] : Array.isArray(messages) || !str(rec(messages).id) ? listIn(NAME, answer, 'messages') : [rec(messages)];
-      const texts = new Map(some.flatMap(({ id, body }) => (typeof body === 'string' || body === null ? [[id, body ?? '']] : [])));
+      const texts = new Map(some.map(({ id, body }) => [id, body]));
       for (const mail of waiting) {
         const text = texts.get(mail.id.split('\n')[1]);
-        if (text !== undefined) Object.assign(mail, partsOfMail(textOfHtml(text)));
-        else if ((mail.tries = (mail.tries ?? 0) + 1) > 1) one.isClosed = true;
+        if (text === null || text === '') Object.assign(mail, mail.isPicture || (text === '' && !mail.hasPreview) ? { own: '', quotes: [] } : UNREAD);
+        else if (typeof text === 'string') Object.assign(mail, partsOfMail(textOfHtml(text)));
+        else if ((mail.tries = (mail.tries ?? 0) + 1) > 1) Object.assign(mail, UNREAD);
       }
       return;
     }
@@ -104,8 +106,11 @@ export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, p
       one.isClosed = true;
       return;
     }
-    const page = listIn(NAME, answer, 'messages');
-    if (!page.every(({ id }) => str(id))) throw new PlaceUnread(`${NAME} could not be read.`);
+    const page = listIn(NAME, answer, 'messages', 'id');
+    if (!page.length && !one.mails.size && one.count) {
+      one.isClosed = true;
+      return;
+    }
     let isNew = false;
     for (const raw of page) {
       const id = `${one.id}\n${str(raw.id)}`;
@@ -118,16 +123,18 @@ export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, p
       // A mail that nobody has answered names its other side only here.
       const people = [from, ...[raw.to_fields, raw.cc_fields, raw.bcc_fields].flatMap(list).map(rec)].map(personOf);
       one.people = [...new Map([...one.people, ...people].map((person) => [JSON.stringify(person), person])).values()];
-      one.mails.set(id, { id, subject: str(raw.subject) ?? one.title, by: isOwn ? 'person' : 'other', who: isOwn ? null : str(author.name) ?? str(from.name) ?? str(from.address) ?? str(from.username), at: isoOf(secondsOf(raw.delivered_at)) });
+      const hasPreview = str(raw.preview) !== null;
+      one.mails.set(id, { id, hasPreview, isPicture: !hasPreview && list(raw.attachments).length > 0, subject: str(raw.subject) ?? one.title, by: isOwn ? 'person' : 'other', who: isOwn ? null : str(author.name) ?? str(from.name) ?? str(from.address) ?? str(from.username), at: isoOf(secondsOf(raw.delivered_at)) });
     }
     one.until = isNew ? olderThan(page, MESSAGES, 'delivered_at') : null;
-    one.isCut = one.until === null && page.length >= MESSAGES;
+    // When fewer came than Missive counts, it is the oldest ones that are missing.
+    one.isCut = one.until === null && (page.length >= MESSAGES || one.mails.size < (one.count ?? 0));
   }
 
   /** What to read next for these words: the list first, and as soon as a conversation there is named by a word, that one. */
   const nextFor = (known: Known, words: readonly string[], isMine: (one: Conversation) => boolean) => (): ((signal: AbortSignal) => Promise<void>) | null => {
     if (known.me === undefined) return async (signal) => { known.me = str(listIn(NAME, await ask('users', signal), 'users').find(({ me }) => me === true)?.id) ?? ''; };
-    const all = [...known.all.values()].filter((one) => one.hasMessages && !one.isClosed && isMine(one)).sort((a, b) => b.activeAt - a.activeAt);
+    const all = [...known.all.values()].filter((one) => one.count !== 0 && !one.isClosed && isMine(one)).sort((a, b) => b.activeAt - a.activeAt);
     const named = all.map((one) => ({ one, held: words.filter((word) => namesIn(one).some((name) => holdsWord(name, word))).length })).filter(({ held }) => held)
       .sort((a, b) => b.held - a.held).slice(0, MOST_OPENED).map(({ one }) => one);
     const open = (one: Conversation | undefined) => one && ((signal: AbortSignal) => openMore(one, known.me, signal));
@@ -146,16 +153,17 @@ export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, p
       const { names, colleagues } = namesOfOthers(one.people, own.addresses);
       return whose.serves(route) && whose.mayAppear([...names, one.title, ...new Set([...one.mails.values()].map(({ subject }) => subject))], colleagues);
     };
-    return [talkPlace({ id: 'missive', name: NAME, holds: 'mails and other messages, each one is an entry and comes with its conversation' }, {
+    return [memory.only(whose, talkPlace({ id: 'missive', name: NAME, holds: 'mails and other messages, each one is an entry and comes with its conversation' }, {
       async find(words, signal) {
         const { kept: { back, known } } = memory.of();
         const again = await back.go(nextFor(known, words, mine), signal);
         const all = [...known.all.values()].filter(mine);
-        const more = all.some((one) => one.hasMessages && !isRead(one));
-        return { found: all.filter(isRead).flatMap((one) => heldIn(talkOf(one), words)), more, ...(again ? { again } : more && { incomplete: OLDER }) };
+        const talks = all.filter(isRead).map(talkOf);
+        const more = all.some((one) => one.count !== 0 && !isRead(one)) || talks.some((talk) => isHeldBack(talk, words));
+        return { found: talks.flatMap((talk) => heldIn(talk, words)), more, ...(again ? { again } : more && { incomplete: OLDER }) };
       },
       async read(keys) {
-        const { kept: { known } } = memory.of();
+        const { now: { generation }, kept: { known } } = memory.of();
         const talks = new Map([...new Set(keys.map((key) => key.split('\n')[0]))].flatMap((id) => {
           const one = known.all.get(id);
           return one && isRead(one) && mine(one) ? [[id, talkOf(one)] as const] : [];
@@ -164,11 +172,11 @@ export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, p
           const [id] = key.split('\n');
           const talk = talks.get(id);
           const at = talk?.lines.findIndex((line) => line.id === key) ?? -1;
-          const mayShow = () => memory.of().kept.known === known && known.all.has(id) && mine(known.all.get(id)!);
+          const mayShow = () => memory.of().now.generation === generation && known.all.has(id) && mine(known.all.get(id)!);
           return talk && at >= 0 ? [[key, { talk, at, mayShow }]] : [];
         }));
       },
-    }, 'whole')];
+    }, 'whole'))];
   };
   return Object.assign(places, { isConnected: () => memory.now() !== null });
 }

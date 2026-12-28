@@ -313,6 +313,10 @@ export class SyncEngine {
     });
   }
 
+  readingAccount(id: string): boolean {
+    return this.accountReads.busy(id);
+  }
+
   /** Reads one account now, as it was connected or disconnected. */
   accountChanged(connectorId: string): Promise<void> {
     return this.accountReads.restart(connectorId);

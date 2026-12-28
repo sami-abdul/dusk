@@ -281,6 +281,12 @@ describe('Slack in a look', () => {
     expect(account.asked.filter((path) => path.startsWith('conversations.replies'))).toHaveLength(1);
   });
 
+  it('shows the first message of a page that has ten before it, and none before that', async () => {
+    const said = chatter(40).map((one, n) => (n === 34 || n === 35 ? { ...one, text: `Production runs on harbour ${n}` } : one));
+    const { hits } = await placeOf(placesOf(slack([{ id: 'C1', name: 'shop', said }], { page: 15 }))).search('production', never);
+    expect(hits.map(({ around }) => around)).toEqual([expect.stringContaining('harbour 35')]);
+  });
+
   it('keeps back a message whose question is on an older page, also when a thread brought many newer ones', async () => {
     const replies = Array.from({ length: 12 }, () => ({ user: 'U3', text: 'Noted.' }));
     const said: Said[] = [{ user: 'U1', text: PASSWORD }, { user: 'U3', text: 'Notes', replies }, { user: 'U2', text: 'harbour-7-lamp for production' }];
@@ -362,5 +368,67 @@ describe('Slack in a look', () => {
     const all = JSON.stringify([hits, opened.map(({ text, by }) => cleanOf(text, by))]);
     expect(all).not.toMatch(/harbour|482 913|a81bc81b/);
     expect(opened.some(({ incomplete }) => incomplete === 'a file')).toBe(true);
+  });
+});
+
+describe('what Slack leaves out', () => {
+  const QUESTION = "What's the password for the shop?";
+  const ANSWER = 'harbour-7-lamp for production';
+  const [FIRST, THEN] = ['1770000001.000100', '1770000001.000300'];
+  const root = { ts: FIRST, thread_ts: FIRST, user: 'U2', text: 'The shop', reply_count: 2, latest_reply: THEN };
+  const answer = { ts: THEN, thread_ts: FIRST, subtype: 'thread_broadcast', user: 'U2', text: ANSWER };
+  /** One channel with these pages of messages and of answers. */
+  const hits = async (history: unknown, replies: unknown, { names = {}, channel = { id: 'C1', name: 'shop', is_member: true } as object } = {}) => {
+    const account = accountOf((name) => {
+      if (name === 'auth.test') return { ok: true, user_id: 'UBOT' };
+      if (name === 'users.list') return { ok: true, members: [{ id: 'U1', real_name: 'Robin Vale' }, { id: 'U2', real_name: 'Kim Sato', ...names }] };
+      if (name === 'conversations.list') return { ok: true, channels: [channel] };
+      return name === 'conversations.history' ? history : replies;
+    });
+    return placeOf(slackPlaces(() => account, whose, { usual: 0, narrow: 0 })).search('production', never);
+  };
+  const page = (messages: unknown[], more = {}) => ({ ok: true, messages, ...more });
+  const whole = page([root, { ts: '1770000001.000200', thread_ts: FIRST, user: 'U2', text: 'Hello' }, answer]);
+
+  it('is a gap: a page that names no next one, and a thread with fewer answers than Slack counts', async () => {
+    expect((await hits(page([answer, root]), whole)).hits).toHaveLength(1);
+    const plain = [{ ts: THEN, user: 'U2', text: ANSWER }];
+    expect((await hits(page(plain), whole)).hits).toHaveLength(1);
+    for (const given of [
+      [page(plain, { has_more: true }), whole], [page([answer, root]), page([root], { has_more: true })], [page([answer, root]), page([])], [page([answer, root]), page([root, answer])],
+      [page([answer, root]), { ok: false, error: 'missing_scope' }],
+    ]) expect(await hits(given[0], given[1])).toMatchObject({ hits: [], more: true, incomplete: 'the older messages' });
+  });
+
+  it('goes by each name of a person', async () => {
+    const said = page([{ ts: THEN, user: 'U2', text: ANSWER }]);
+    const direct = { id: 'D1', is_im: true, user: 'U2' };
+    const names = { profile: { display_name: 'Kim Contoso' } };
+    expect((await hits(said, whole, { channel: direct })).hits).toMatchObject([{ who: 'Kim Sato' }]);
+    expect((await hits(said, whole, { channel: direct, names })).hits).toEqual([]);
+    // In a channel that names no client their message stays here, and where it names the card's they may write.
+    expect((await hits(said, whole, { names })).hits).toEqual([]);
+    expect((await hits(said, whole, { names, channel: { id: 'C1', name: 'northwind-shop', is_member: true } })).hits).toHaveLength(1);
+    const asked = page([{ ts: FIRST, user: 'U2', text: QUESTION }, { ts: THEN, user: 'U1', text: ANSWER }]);
+    expect((await hits(asked, whole, { names })).hits).toEqual([]);
+  });
+
+  it('forgets what it read when the person takes their agreement back during the last answer', async () => {
+    let isAgreed = true;
+    const account = slack([{ id: 'C1', name: 'shop', said: [{ user: 'U2', text: 'Production is up.' }] }]);
+    const { ask } = account;
+    account.ask = async (path, signal) => {
+      const given = await ask(path, signal);
+      if (path.startsWith('conversations.history')) isAgreed = false;
+      return given;
+    };
+    const place = () => agreedPlaces([places], () => isAgreed)(CARD)[0];
+    const places = placesOf(account);
+    await expect(place().search('production', never)).rejects.toBeInstanceOf(NoLongerAgreed);
+    account.ask = ask;
+    isAgreed = true;
+    const before = account.asked.length;
+    expect((await place().search('production', never)).hits).toHaveLength(1);
+    expect(account.asked.slice(before)).toContain('auth.test');
   });
 });

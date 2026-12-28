@@ -4,7 +4,7 @@ import { PlaceUnread, type PlacesFor, type Writer } from '../places.js';
 import { holdsWord } from '../words.js';
 import { keptFor, listIn, ReadBack, type Account } from './account.js';
 import { heldIn, OLDER, talkPlace, type Found, type Gap, type Line, type Read, type Talk } from './talk.js';
-import type { WhoseIs } from './whose.js';
+import type { Whose, WhoseIs } from './whose.js';
 
 const NAME = 'Slack';
 /** Slack answers about fifty questions a minute. A look takes less than half of them, and the Inbox has the rest. */
@@ -25,29 +25,39 @@ const NOT_HERE = new Set(['channel_not_found', 'not_in_channel', 'thread_not_fou
 /** `isRoot`: it stands in the channel itself, as an answer does that was also sent there. `isGone`: it was deleted since. */
 interface Said { user: string | null; bot: string | null; thread: string; text: string; files: number; isRoot: boolean; isGone?: boolean }
 /** The page that comes next, and the newest answer that Slack named, or how many there are. Empty while nobody knows. */
-interface Thread { cursor: string; latest: string; newest?: string }
+interface Thread {
+  cursor: string; latest: string; newest?: string;
+  /** How many answers Slack counts, and those that it brought. */
+  count?: number; got?: Set<string>;
+}
 interface Channel {
   id: string; name: string | null; user: string | null;
   /** By the time that names a message in Slack. */
   said: Map<string, Said>;
-  /** Threads whose answers are still to be read, and those that Slack refuses. These stay not read, and nobody asks for them again. */
+  /** Threads whose answers are still to be read, and those that Slack refuses or brings only in part. These stay not read, and nobody asks for them again. */
   threads: Map<string, Thread>; refused: Map<string, Thread>;
   /** The newest answer that Slack named when a thread was read to its end. */
   answered: Map<string, string>;
   /** Where the next older page begins, and null when the first message is here. Undefined before the first page. */
   cursor?: string | null;
+  /** Slack said that there is more, and not where. */
+  isShort?: boolean;
   /** The oldest message of this way back. */
   from: string;
   /** The newest message of the way back that goes on, and of the last one that came to its end. A later one ends where it meets that. */
   newest: string; upTo?: string;
   pages: number; readAt: number;
+  /** Who wrote in it: the number of a person, or the name of an app. */
+  writers: Set<string>;
   /** Counts what was read of it or changed. */
   version: number;
   /** As a conversation, for as long as nothing new was read. */
   talk?: { of: string; talk: Talk };
 }
 interface Known {
-  me?: string; users: Map<string, string>; channels: Map<string, Channel>;
+  me?: string;
+  /** All names of each person, the one that is shown first. */
+  users: Map<string, readonly string[]>; channels: Map<string, Channel>;
   /** The page of a list that comes next, and null when all of it is here. */
   lists: { users: string | null; channels: string | null }; isNarrow: boolean;
   /** When both lists were here, and the channels of the list that is being read. */
@@ -55,28 +65,36 @@ interface Known {
   /** Counts what the lists brought. */
   version: number;
 }
+/** In milliseconds, with the millionths of a second that Slack counts. */
+const momentOf = (ts: string) => Number(ts) * 1000;
+/** Less than the time between any two messages. */
+const MOMENT = 0.0005;
 const isTime = (ts: string) => /^\d+\.\d+$/.test(ts);
 
+const namesOf = ({ name, user }: Channel, { users }: Known): readonly string[] => (user ? users.get(user) ?? [] : name ? [name, name.replace(/[-_]+/g, ' ')] : []);
+
 /** One line for each message, an answer below the message that it answers. `own`: the person. */
-function talkOf(channel: Channel, known: Known, own: readonly string[]): Talk {
-  const of = JSON.stringify([channel.version, known.version, own]);
+function talkOf(channel: Channel, known: Known, own: readonly string[], whose: Whose): Talk {
+  const names = namesOf(channel, known);
+  const away = new Set([...channel.writers].filter((writer) => !own.includes(writer) && !whose.mayWrite(names, known.users.get(writer) ?? [writer])));
+  const of = JSON.stringify([channel.version, known.version, own, [...away]]);
   if (channel.talk?.of === of) return channel.talk.talk;
-  const nameOf = (user: string | null) => (user && known.users.get(user)) || null;
+  const nameOf = (user: string | null) => (user && known.users.get(user)?.[0]) || null;
   const said = [...channel.said].toSorted(([a, one], [b, other]) => Number(one.thread) - Number(other.thread) || Number(a) - Number(b));
   const lines = said.map(([ts, { user, bot, text, files, thread, isRoot, isGone }]): Line => {
     const by: Writer = user && !bot && own.includes(user) ? 'person' : 'other';
     return {
-      id: `${channel.id}\n${ts}`, by, who: by === 'person' ? null : bot ?? nameOf(user), at: new Date(Number(ts) * 1000).toISOString(), ...(isGone && { isKept: true }),
+      id: `${channel.id}\n${ts}`, by, who: by === 'person' ? null : bot ?? nameOf(user), at: new Date(momentOf(ts)).toISOString(), moment: momentOf(ts),
+      ...((isGone || away.has(bot ?? user ?? '')) && { isKept: true }),
       text: readable(text, nameOf) || (files ? '[File]' : ''), ...(files && { incomplete: files === 1 ? 'a file' : `${files} files` }), strands: [...(isRoot ? [channel.id] : []), thread],
     };
   });
   const title = channel.user ? nameOf(channel.user) ?? 'Direct message' : `#${channel.name ?? channel.id}`;
-  const ms = (ts: string) => Number(ts) * 1000;
   // Newer than the last way back that came to its end, and older than what this one brought.
-  const older: Gap = { after: channel.upTo ? ms(channel.upTo) : -Infinity, upTo: ms(channel.from) };
+  const older: Gap = { after: channel.upTo ? momentOf(channel.upTo) : -Infinity, upTo: momentOf(channel.from) - MOMENT };
   const gaps = [
-    ...(channel.cursor === null ? [] : [older, { ...older, strand: channel.id }]),
-    ...[...channel.threads, ...channel.refused].map(([thread, { latest }]): Gap => ({ after: ms(thread), upTo: isTime(latest) ? ms(latest) : Infinity, strand: thread })),
+    ...(channel.cursor === null && !channel.isShort ? [] : [older, { ...older, strand: channel.id }]),
+    ...[...channel.threads, ...channel.refused].map(([thread, { latest }]): Gap => ({ after: momentOf(thread), upTo: isTime(latest) ? momentOf(latest) : Infinity, strand: thread })),
   ];
   const talk = { title, url: null, lines, gaps };
   channel.talk = { of, talk };
@@ -95,7 +113,11 @@ function readable(text: string, nameOf: (user: string) => string | null): string
   }).replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&').trim();
 }
 
-const nameIn = (user: Record<string, unknown>) => str(user.real_name) ?? str(rec(user.profile).real_name) ?? str(rec(user.profile).display_name) ?? str(user.name);
+/** All names of a person, the one that they are known by first. */
+function namesIn(user: Record<string, unknown>): string[] {
+  const profile = rec(user.profile);
+  return [...new Set([user.real_name, profile.real_name, profile.display_name, user.name, profile.real_name_normalized, profile.display_name_normalized].flatMap((name) => str(name) ?? []))];
+}
 const wordsOf = (name: string) => name.toLowerCase().normalize('NFC').split(/\s+/).filter(Boolean);
 
 /** The channels that Dusk was added to and its direct messages. They cannot be searched, so Dusk reads them back, the likeliest first. */
@@ -127,8 +149,9 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, lim
         const latest = str(raw.latest_reply) ?? String(raw.reply_count);
         const known = channel.threads.get(thread) ?? channel.refused.get(thread);
         if (raw.reply_count && thread === ts) {
-          if (known) known.latest = latest;
-          else if (channel.answered.get(ts) !== latest) channel.threads.set(ts, { cursor: '', latest });
+          const count = Number(raw.reply_count);
+          if (known) Object.assign(known, { latest, count });
+          else if (channel.answered.get(ts) !== latest) channel.threads.set(ts, { cursor: '', latest, count });
         } else if (thread !== ts && !before) {
           // One that was also sent to the channel can come after its thread was read, and then there is more in that.
           if (known) known.latest = '';
@@ -140,10 +163,12 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, lim
         continue;
       }
       const text = str(raw.text) ?? list(raw.attachments).map((one) => str(rec(one).text) ?? str(rec(one).fallback)).filter(Boolean).join('\n');
+      const user = str(raw.user);
+      const bot = str(raw.bot_id) && (str(raw.username) ?? str(rec(raw.bot_profile).name) ?? 'an app');
+      if (bot ?? user) channel.writers.add((bot ?? user)!);
       // One that was changed since counts as it is now.
       channel.said.set(ts, {
-        user: str(raw.user), bot: str(raw.bot_id) && (str(raw.username) ?? str(rec(raw.bot_profile).name) ?? 'an app'),
-        thread, text, files: list(raw.files).length, isRoot: isFromChannel || thread === ts || before?.isRoot === true,
+        user, bot, thread, text, files: list(raw.files).length, isRoot: isFromChannel || thread === ts || before?.isRoot === true,
       });
     }
   }
@@ -160,15 +185,14 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, lim
       known.lists[what] = '';
       return;
     }
-    const all = listIn(NAME, body, what === 'users' ? 'members' : 'channels');
+    const all = listIn(NAME, body, what === 'users' ? 'members' : 'channels', 'id');
     known.version += 1;
     for (const one of all) {
-      const id = str(one.id);
-      if (!id) continue;
-      if (what === 'users') known.users.set(id, nameIn(one) ?? '');
+      const id = String(one.id);
+      if (what === 'users') known.users.set(id, namesIn(one));
       else if (one.is_im !== true && one.is_member !== true) continue;
       else if (known.channels.has(id)) known.channels.get(id)!.name = str(one.name);
-      else known.channels.set(id, { id, name: str(one.name), user: str(one.user), said: new Map(), threads: new Map(), refused: new Map(), answered: new Map(), from: '', newest: '', pages: 0, readAt: 0, version: 0 });
+      else known.channels.set(id, { id, name: str(one.name), user: str(one.user), said: new Map(), threads: new Map(), refused: new Map(), answered: new Map(), writers: new Set(), from: '', newest: '', pages: 0, readAt: 0, version: 0 });
     }
     if (what === 'channels') for (const one of all) if (one.is_im === true || one.is_member === true) known.listed.add(String(one.id));
     known.lists[what] = cursorOf(body);
@@ -197,8 +221,10 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, lim
     known.isNarrow ||= next !== null && messages.length <= NARROW_PAGE;
     if (!channel.cursor) channel.newest = times[0] ?? '';
     const { upTo } = channel;
-    channel.cursor = upTo !== undefined && times.some((ts) => Number(ts) <= Number(upTo)) ? null : next;
-    if (channel.cursor === null) channel.upTo = channel.newest || upTo || '';
+    const meets = upTo !== undefined && times.some((ts) => Number(ts) <= Number(upTo));
+    channel.cursor = meets ? null : next;
+    channel.isShort = !meets && next === null && body.has_more === true;
+    if (channel.cursor === null && !channel.isShort) channel.upTo = channel.newest || upTo || '';
     channel.from = times.at(-1) ?? channel.from;
     take(channel, messages, true);
   }
@@ -220,10 +246,18 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, lim
     const messages = messagesIn(body);
     take(channel, messages, false);
     one.newest = [one.newest ?? '', ...messages.map(({ ts }) => String(ts))].reduce((a, b) => (Number(b) > Number(a) ? b : a));
+    const root = messages.find(({ ts }) => ts === thread);
+    if (typeof root?.reply_count === 'number') one.count = root.reply_count;
+    one.got ??= new Set();
+    for (const { ts } of messages) if (ts !== thread) one.got.add(String(ts));
     const next = cursorOf(body);
-    if (next) one.cursor = next;
+    if (next) {
+      one.cursor = next;
+      return;
+    }
+    channel.threads.delete(thread);
+    if (body.has_more === true || one.got.size < (one.count ?? 0)) channel.refused.set(thread, { ...one, latest: '' });
     else {
-      channel.threads.delete(thread);
       channel.answered.set(thread, one.latest || one.newest);
     }
   }
@@ -235,13 +269,13 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, lim
     for (const what of ['channels', 'users'] as const) if (known.lists[what] !== null) return (signal) => listMore(known, what, signal);
     // Somebody from another workspace is in no list, and without a name nobody can say whose the chat with them is.
     const unknown = [...known.channels.values()].find(({ user }) => user && !known.users.has(user))?.user;
-    if (unknown) return async (signal) => { known.version += 1; known.users.set(unknown, nameIn(rec((await read(`users.info?user=${unknown}`, signal))?.user)) ?? ''); };
+    if (unknown) return async (signal) => { known.version += 1; known.users.set(unknown, namesIn(rec((await read(`users.info?user=${unknown}`, signal))?.user))); };
     const channels = [...known.channels.values()].filter(isMine);
     if (channels.reduce((sum, { said }) => sum + said.size, 0) >= (limits.most ?? MOST_MESSAGES)) return null;
     let best: { cost: number; read: (signal: AbortSignal) => Promise<void> } | null = null;
     const offer = (cost: number, read: (signal: AbortSignal) => Promise<void>) => { if (!best || cost < best.cost) best = { cost, read }; };
     for (const channel of channels) {
-      const name = channel.user ? known.users.get(channel.user) ?? '' : (channel.name ?? '').replace(/[-_]+/g, ' ');
+      const name = channel.user ? namesOf(channel, known).join(' ') : (channel.name ?? '').replace(/[-_]+/g, ' ');
       const cost = channel.pages + (words.some((word) => holdsWord(name, word)) ? 0 : channel.user ? 2 : 4);
       if (channel.cursor !== null || Date.now() - channel.readAt > FRESH_MS) offer(channel.cursor === null ? cost - channel.pages : cost, (signal) => readMore(channel, known, signal));
       for (const [thread] of channel.threads) {
@@ -257,15 +291,17 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, lim
     const whose = whoseIs(card);
     const now = memory.now();
     if (!whose || !now || !whose.serves(now.route)) return [];
-    const mine = (known: Known, { name, user }: Channel) =>
-      whose.serves(memory.of().now.route) && (user ? Boolean(known.users.get(user)) && whose.mayAppear([known.users.get(user)]) : whose.mayAppear([name, name?.replace(/[-_]+/g, ' ')]));
+    const mine = (known: Known, channel: Channel) => {
+      const names = namesOf(channel, known);
+      return whose.serves(memory.of().now.route) && (!channel.user || names.length > 0) && whose.mayAppear(names);
+    };
     /** Who the person is. Slack says it only to an app that signs in as them. Any other one knows them by their full name, when nobody else has it. */
     const ownOf = ({ me, users }: Known) => {
       const full = new Set(memory.of().now.own.names.map(wordsOf).filter(({ length }) => length > 1).map((words) => words.join(' ')));
-      const alike = [...users].filter(([, name]) => full.has(wordsOf(name).join(' '))).map(([id]) => id);
+      const alike = [...users].filter(([, [name = '']]) => full.has(wordsOf(name).join(' '))).map(([id]) => id);
       return [...(me ? [me] : []), ...(alike.length === 1 ? alike : [])];
     };
-    return [talkPlace({ id: 'slack', name: NAME, holds: 'channels and direct messages, each message is an entry' }, {
+    return [memory.only(whose, talkPlace({ id: 'slack', name: NAME, holds: 'channels and direct messages, each message is an entry' }, {
       async find(words, signal) {
         const { kept: { back, known } } = memory.of();
         const again = await back.go(nextFor(known, words, (one) => mine(known, one)), signal);
@@ -273,29 +309,29 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, lim
         const all = [...known.channels.values()].filter((one) => mine(known, one));
         const found: Found[] = [];
         for (const one of all) {
-          found.push(...heldIn(talkOf(one, known, own), words));
+          found.push(...heldIn(talkOf(one, known, own, whose), words));
           // A large channel takes a moment, and everything else has its turn in between.
           await nextTurn();
         }
-        const more = all.some(({ cursor, threads, refused }) => cursor !== null || threads.size + refused.size > 0);
+        const more = all.some(({ cursor, isShort, threads, refused }) => cursor !== null || isShort || threads.size + refused.size > 0);
         return { found, more, ...(again ? { again } : more && { incomplete: OLDER }) };
       },
       async read(keys) {
-        const { kept: { known } } = memory.of();
+        const { now: { generation }, kept: { known } } = memory.of();
         const own = ownOf(known);
         const talks = new Map([...new Set(keys.map((key) => key.split('\n')[0]))].flatMap((id) => {
           const one = known.channels.get(id);
-          return one && mine(known, one) ? [[id, talkOf(one, known, own)] as const] : [];
+          return one && mine(known, one) ? [[id, talkOf(one, known, own, whose)] as const] : [];
         }));
         return new Map(keys.flatMap((key): [string, Read][] => {
           const [id] = key.split('\n');
           const talk = talks.get(id);
           const at = talk?.lines.findIndex((line) => line.id === key) ?? -1;
-          const mayShow = () => memory.of().kept.known === known && known.channels.has(id) && mine(known, known.channels.get(id)!);
+          const mayShow = () => memory.of().now.generation === generation && known.channels.has(id) && mine(known, known.channels.get(id)!);
           return talk && at >= 0 ? [[key, { talk, at, mayShow }]] : [];
         }));
       },
-    }, 'around')];
+    }, 'around'))];
   };
   return Object.assign(places, { isConnected: () => memory.now() !== null });
 }

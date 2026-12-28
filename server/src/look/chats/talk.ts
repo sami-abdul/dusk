@@ -1,13 +1,24 @@
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { asksForAccessBefore } from '../../asks/reading.js';
 import { withoutSecrets } from '../../answers/question.js';
 import { MOST_HITS, type LookHits, type LookMessage, type LookPlace, type Writer } from '../places.js';
-import { holdsWord, NAMES_A_SECRET, searchWords, withoutCodes, wordsAround } from '../words.js';
+import { HIDDEN, holdsWord, isOnlyCode, NAMES_A_SECRET, searchWords, withoutCodes, wordsAround } from '../words.js';
 import { withoutSignInLinks } from './links.js';
 
 /**
  * What chats, mail and notes have in common: messages in a conversation. A source says which of them hold some words and what
  * stands around one. What of it may go to a plan is decided here, the same for all of them.
  */
+
+/** What a line brings beside its own words, such as a quote. It counts like what stands before the line, and does not go out from here. */
+export interface Brought {
+  text: string;
+  subject?: string | null;
+  /** By the one who wrote the line, so it counts only for what stands behind that. */
+  isOwn?: boolean;
+  /** A part of it is missing. */
+  isCut?: boolean;
+}
 
 export interface Line {
   /** The key of the hit that names it. */
@@ -22,15 +33,21 @@ export interface Line {
   subject?: string | null;
   /** Its time where `at` says none, such as that of the mail a quote stands in. */
   within?: string | null;
+  /** The same in milliseconds, where the source knows it better than `at` can say. */
+  moment?: number;
+  /** All that a mail quotes or passes on, also what stands elsewhere. */
+  brings?: readonly Brought[];
   /** The threads of a channel that it stands in. What stands before it there counts too, however long ago it was. */
   strands?: readonly string[];
   /** It counts for what stands behind it and never goes out, such as a mail in the trash. */
   isKept?: boolean;
+  /** Several people speak in it, each on a line of its own, such as in a call. Then its lines count like the messages of a chat. */
+  isSpoken?: boolean;
   /** Its end is missing, so nobody can say what it asked for. */
   isCut?: boolean;
 }
 
-/** A time in which something can have been written that is not read: later than `after` and no later than `upTo`, in milliseconds. In one thread or anywhere. */
+/** A time in which something can have been written that is not read: later than `after` and no later than `upTo`, in milliseconds, as exact as the lines. In one thread or anywhere. */
 export interface Gap { after: number; upTo: number; strand?: string }
 /** For a conversation of which nobody knows what is missing. */
 export const ANYWHERE: Gap = { after: -Infinity, upTo: Infinity };
@@ -61,29 +78,35 @@ export interface TalkSource {
 export const OLDER = 'the older messages';
 /** So many lines before and behind an opened message come along. */
 export const LINES_AROUND = 10;
-/** So many lines before each one that goes out are looked at for a question for a password. */
-export const LINES_BEFORE = 2 * LINES_AROUND;
+/** So many lines before an opened message are enough to judge those before it too. One more shows that the last of them shares its moment with none that is missing. */
+export const LINES_BEFORE = 2 * LINES_AROUND + 1;
 
-/** The lines of a conversation by their time, all of them and those of each thread. */
-interface Order { times: number[]; of: Map<string, number[]>; subjects: Map<string, number> }
+/** Returns a wait that gives everything else its turn whenever this has gone on for a moment. */
+export function turns(ms = 20): () => Promise<void> {
+  let since = performance.now();
+  return async () => {
+    if (performance.now() - since < ms) return;
+    await nextTurn();
+    since = performance.now();
+  };
+}
+
+/** The lines of a conversation by their time, all of them and those of each thread. `undated`: without a time among others that have one. */
+interface Order { times: number[]; of: Map<string, number[]>; undated: number[]; subjects: Map<string, number>; title?: string | null }
 const ALL = '';
 const orders = new WeakMap<Talk, Order>();
 
 function orderOf(talk: Talk): Order {
   const known = orders.get(talk);
   if (known) return known;
-  const own = talk.lines.map(({ at, within }) => Date.parse(at ?? within ?? ''));
+  const own = talk.lines.map(({ at, within, moment }) => moment ?? Date.parse(at ?? within ?? ''));
   const isTimed = own.some((time) => !Number.isNaN(time));
-  const times = own.map((_, index) => index);
-  // A line without a time has that of the next one, and the last ones that of the one before them.
-  if (isTimed) {
-    let next = NaN;
-    for (let index = own.length - 1; index >= 0; index -= 1) times[index] = next = Number.isNaN(own[index]) ? next : own[index];
-    for (let index = 1; index < own.length; index += 1) if (Number.isNaN(times[index])) times[index] = times[index - 1];
-  }
+  const times = isTimed ? own : own.map((_, index) => index);
+  const undated = times.flatMap((time, index) => (Number.isNaN(time) ? [index] : []));
   const of = new Map<string, number[]>([[ALL, []]]);
   const subjects = new Map<string, number>();
-  for (const index of times.map((_, at) => at).sort((a, b) => times[a] - times[b])) {
+  for (const index of undated) if (talk.lines[index].subject) subjects.set(talk.lines[index].subject!, -Infinity);
+  for (const index of times.flatMap((time, at) => (Number.isNaN(time) ? [] : [at])).sort((a, b) => times[a] - times[b])) {
     const { strands = [], subject } = talk.lines[index];
     for (const strand of [ALL, ...strands]) {
       if (!of.has(strand)) of.set(strand, []);
@@ -91,7 +114,7 @@ function orderOf(talk: Talk): Order {
     }
     if (subject && !subjects.has(subject)) subjects.set(subject, times[index]);
   }
-  const order = { times, of, subjects };
+  const order = { times, of, undated, subjects };
   orders.set(talk, order);
   return order;
 }
@@ -109,32 +132,42 @@ function placeOf(all: readonly number[], times: readonly number[], time: number,
 
 /**
  * What was written before a line: the ten before it in time, also those of its own thread, and each one of the same moment, since nobody
- * can say which of these came first. Null when a part of that is not read. Then the line stays here, whatever its source is.
+ * can say which of these came first, nor where one without a time stands. Each comes with what it brings, and so does the line itself.
+ * Null when a part of that is not read, or the line has no time among others that have one. Then it stays here, whatever its source is.
  */
-function linesBefore(talk: Talk, at: number): Line[] | null {
-  const { times, of } = orderOf(talk);
+function textsBefore(talk: Talk, at: number): Brought[] | null {
+  const { times, of, undated } = orderOf(talk);
   const time = times[at];
-  const before = new Set<number>();
-  for (const strand of [ALL, ...talk.lines[at].strands ?? []]) {
+  if (Number.isNaN(time)) return null;
+  const line = talk.lines[at];
+  const before = new Set(undated);
+  for (const strand of [ALL, ...line.strands ?? []]) {
     const all = of.get(strand)!;
     const place = placeOf(all, times, time);
-    const some = all.slice(Math.max(0, place - LINES_AROUND), place);
-    const from = some.length < LINES_AROUND ? -Infinity : times[some[0]];
-    if (talk.gaps?.some((gap) => (strand === ALL || gap.strand === strand) && gap.after < time && gap.upTo > from)) return null;
-    for (const index of [...some, ...all.slice(place, placeOf(all, times, time, true))]) if (index !== at) before.add(index);
+    const from = place < LINES_AROUND ? -Infinity : times[all[place - LINES_AROUND]];
+    if (talk.gaps?.some((gap) => (strand === ALL || gap.strand === strand) && gap.after < time && gap.upTo >= from)) return null;
+    // Of several that share the moment of the tenth, nobody can say which one that is.
+    for (const index of all.slice(from === -Infinity ? 0 : placeOf(all, times, from), placeOf(all, times, time, true))) if (index !== at) before.add(index);
   }
-  const lines = [...before].map((index) => talk.lines[index]);
-  return lines.some(({ isCut }) => isCut) ? null : lines;
+  const texts = new Set<Brought>(line.brings?.filter(({ isOwn }) => !isOwn));
+  for (const index of before) for (const one of [talk.lines[index], ...talk.lines[index].brings ?? []]) texts.add(one);
+  // A quote is no answer to itself.
+  const all = [...texts].filter((one) => one.text !== line.text || !line.brings?.includes(one));
+  return all.some(({ isCut }) => isCut) ? null : all;
 }
 
 /** The lines of a conversation that hold one of these words, or all of them when its name does. */
 export function heldIn(talk: Talk, words: readonly string[]): Found[] {
   const inName = words.filter((word) => talk.title && holdsWord(talk.title, word));
-  return talk.lines.flatMap(({ id, at, text, isKept }, index) => {
+  return talk.lines.flatMap(({ id, at, within, text, isKept }, index) => {
     const held = isKept ? [] : words.filter((word) => inName.includes(word) || holdsWord(text, word));
-    return held.length && linesBefore(talk, index) ? [{ key: id, at, held }] : [];
+    return held.length && textsBefore(talk, index) ? [{ key: id, at: at ?? within ?? null, held }] : [];
   });
 }
+
+/** Whether a line holds one of these words and stays here because something before it is not read. */
+export const isHeldBack = (talk: Talk, words: readonly string[]): boolean =>
+  talk.lines.some(({ text, isKept }, index) => !isKept && words.some((word) => holdsWord(text, word)) && !textsBefore(talk, index));
 
 const REPLY = /^\s*(?:(?:re|fwd?|aw|wg|sv|vs|antw|tr|rif|odp|r)\s*(?:\[\d+\])?\s*:\s*)+/i;
 const PASSWORD = /passwor[dt]|passphrase|passcode|kennwort|\b(?:pin|otp)\b/i;
@@ -143,23 +176,59 @@ const WANTS = /\?|\b(?:please|send|share|give|tell|need|forgot|bitte|schick|brau
 const asksIn = (subject: string | null, text: string): boolean =>
   asksForAccessBefore([subject ?? '', text]) || Boolean(subject && PASSWORD.test(subject) && WANTS.test(`${subject}\n${text}`));
 
+/** What a transcript puts before the words of a line: a dash, the time and a link to it. */
+const STAMP = /^[-*\s]*(?:\[[\d:.\s-]{4,60}\](?:\([^)\n]{0,300}\))?|\d{1,2}:\d\d(?::\d\d)?(?!\d))\s*/;
+/**
+ * What several people say in one text, by the same rule as a chat: the ten lines after a question for a password stay here, and near one
+ * that speaks of a password each word that can be one. A transcript breaks a sentence anywhere, so each line is read with the two before it.
+ */
+function withoutSaid(text: string): string {
+  let [at, asked, named] = [0, -Infinity, -Infinity];
+  const last: string[] = [];
+  return text.split('\n').map((line) => {
+    if (!line.trim()) return line;
+    at += 1;
+    const own = line.replace(STAMP, '').replaceAll('**', '').trim();
+    last.push(own);
+    if (last.length > 3) last.shift();
+    const isBelow = at - asked <= LINES_AROUND;
+    if (asksIn(null, own) || asksIn(null, last.join(' '))) {
+      asked = at;
+      last.length = 0;
+    }
+    if (NAMES_A_SECRET.test(own)) named = at;
+    return isBelow ? HIDDEN : at - named <= LINES_AROUND ? withoutSecrets(line, true) : line;
+  }).join('\n');
+}
+
+/** The name of a conversation. One that is nothing but a number can be a code, and each mail with it as its subject can say so. */
+function titleOf(talk: Talk, text: string): string | null {
+  const order = orderOf(talk);
+  if (order.title === undefined) {
+    const own = talk.title?.replace(REPLY, '').trim() ?? '';
+    const texts = isOnlyCode(own) ? talk.lines.flatMap(({ subject, text, brings = [] }) => (subject?.replace(REPLY, '').trim() === own ? [text, ...brings.map((one) => one.text)] : [])) : [];
+    order.title = talk.title && texts.reduce((title, text) => withoutCodes(title, text), talk.title);
+  }
+  return order.title && withoutCodes(order.title, text);
+}
+
 /**
  * A line as it may go out, or null. What follows a question for a password, a key or a sign-in stays here, whoever wrote it:
  * in a chat each side asks and answers. A subject that asks for one counts for each mail below it, the one that has it too. Where a
  * line before it only speaks of a password, a word that stands alone stays here.
  */
 function mayGo(talk: Talk, at: number): LookMessage | null {
-  const { id, by, who, at: when, text, incomplete, subject = null, isKept } = talk.lines[at];
-  const before = isKept ? null : linesBefore(talk, at);
+  const { id, by, who, at: when, text, incomplete, subject = null, isKept, isSpoken } = talk.lines[at];
+  const before = isKept ? null : textsBefore(talk, at);
   if (!before) return null;
   const { times, subjects } = orderOf(talk);
   const above = [...subjects].flatMap(([one, from]) => (from <= times[at] ? [one.replace(REPLY, '')] : []));
   if (asksForAccessBefore(above) || before.some((line) => asksIn(line.subject?.replace(REPLY, '') ?? null, line.text))) return null;
-  const isNearSecret = [...above, ...before.map((line) => line.text)].some((one) => NAMES_A_SECRET.test(one));
-  const clean = withoutCodes(withoutSignInLinks(text), subject);
+  const isNearSecret = [...above, ...before.flatMap((line) => [line.subject ?? '', line.text])].some((one) => NAMES_A_SECRET.test(one));
+  const clean = withoutCodes(withoutSignInLinks(isSpoken ? withoutSaid(text) : text), subject);
   return {
     id, by, who, at: when, ...(incomplete && { incomplete }), text: isNearSecret ? withoutSecrets(clean, true) : clean,
-    title: talk.title && withoutCodes(talk.title, text), url: talk.url,
+    title: titleOf(talk, text), url: talk.url,
   };
 }
 
@@ -175,12 +244,16 @@ export function bestOf(found: readonly Found[]): { best: Found[]; heldBy: Record
 
 /** `shows`: what comes along with an opened message, the lines next to it or all of its conversation. */
 export function talkPlace(place: Pick<LookPlace, 'id' | 'name' | 'holds'>, source: TalkSource, shows: 'around' | 'whole'): LookPlace {
+  /** What this place has given away, with the question whether it still would. */
+  const given = new Map<string, () => boolean>();
   return {
     ...place,
+    mayShow: (key) => given.get(key)?.() ?? true,
     async search(find, signal): Promise<LookHits> {
       const words = searchWords(find);
       if (!words.length) return { hits: [], heldBy: null, more: false };
       const { found, more, again, incomplete } = await source.find(words, signal);
+      const turn = turns();
       let tried = 0;
       const { best: all } = bestOf(found);
       const best: Found[] = [];
@@ -196,15 +269,21 @@ export function talkPlace(place: Pick<LookPlace, 'id' | 'name' | 'holds'>, sourc
       const { heldBy } = bestOf(all.filter(({ key }, index) => index >= tried || read.has(key)));
       // A service can find a mail by what it quotes. The mail that holds the words itself comes before it.
       const isOwn = ({ key, held }: Found) => held.some((word) => holdsWord(read.get(key)?.talk.lines[read.get(key)!.at].text ?? '', word));
-      // Something can have changed while the source was read, so nothing is waited for from here on.
-      const shown = best.filter(({ key }) => read.get(key)!.mayShow());
-      const isUnread = shown.some(({ key }) => !linesBefore(read.get(key)!.talk, read.get(key)!.at));
+      const ready: { key: string; isUnread: boolean; hit: LookHits['hits'][number] | null }[] = [];
+      for (const { key, held } of best.toSorted((a, b) => Number(isOwn(b)) - Number(isOwn(a)))) {
+        const { talk, at } = read.get(key)!;
+        await turn();
+        const line = mayGo(talk, at);
+        await turn();
+        const hit = line && { key, title: line.title, by: line.by, who: line.who, at: line.at, around: wordsAround(line.text, held, line.by) };
+        ready.push({ key, hit, isUnread: !line && !textsBefore(talk, at) });
+      }
+      // Something can have changed meanwhile, so nothing is waited for from here on.
+      const shown = ready.filter(({ key }) => read.get(key)!.mayShow());
+      const isUnread = shown.some((one) => one.isUnread);
+      for (const { key, hit } of shown) if (hit) given.set(key, read.get(key)!.mayShow);
       return {
-        hits: shown.toSorted((a, b) => Number(isOwn(b)) - Number(isOwn(a))).flatMap(({ key, held }) => {
-          const { talk, at } = read.get(key)!;
-          const line = mayGo(talk, at);
-          return line ? [{ key, title: line.title, by: line.by, who: line.who, at: line.at, around: wordsAround(line.text, held, line.by) }] : [];
-        }),
+        hits: shown.flatMap(({ hit }) => hit ?? []),
         heldBy: { ...Object.fromEntries(words.map((word) => [word, 0])), ...heldBy }, more: more || tried < all.length || read.size > best.length,
         ...(again && { againMs: again.ms }), ...((incomplete || (isUnread && !again)) && { incomplete: incomplete ?? OLDER }),
       };
@@ -213,7 +292,15 @@ export function talkPlace(place: Pick<LookPlace, 'id' | 'name' | 'holds'>, sourc
       const { talk, at = 0, mayShow } = (await source.read([key], signal)).get(key) ?? {};
       if (!talk || !mayShow!()) return [];
       const [from, to] = shows === 'whole' ? [0, talk.lines.length] : [Math.max(0, at - LINES_AROUND), at + LINES_AROUND + 1];
-      const messages = talk.lines.flatMap((_, index) => (index >= from && index < to ? mayGo(talk, index) ?? [] : []));
+      const turn = turns();
+      const messages: LookMessage[] = [];
+      for (let index = from; index < Math.min(to, talk.lines.length); index += 1) {
+        const message = mayGo(talk, index);
+        if (message) messages.push(message);
+        await turn();
+      }
+      if (!mayShow!()) return [];
+      given.set(key, mayShow!);
       const own = messages.findIndex(({ id }) => id === talk.lines[at].id);
       if (own < 0 || shows === 'around') return own < 0 ? [] : messages;
       if (talk.gaps?.length) messages[0].incomplete ??= 'older messages of this conversation';
