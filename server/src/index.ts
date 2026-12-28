@@ -928,6 +928,10 @@ export async function createApp(opts?: {
     store,
     endings: {
       candidates: () => environments.endings(),
+      found: (threadId, id, text) => {
+        environments.heard(threadId, { id, text });
+        if (!threadId.startsWith('@')) sync.weighAgain();
+      },
       canRead: () => Boolean(opts?.readEnding) || (planAtOnce !== null && automation.mayDiscover),
       mayRead: () => automation.mayRead(),
       read: opts?.readEnding ?? ((prompt, about) => planAtOnce!.ask({ ...about, prompt, schema: endingSchema, validator: endingValidator, quick: true, quiet: true })),

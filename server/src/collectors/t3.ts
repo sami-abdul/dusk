@@ -4072,7 +4072,8 @@ export async function messagesForReading(config: RuntimeConfig, threadId: string
   let activeRun: ActiveRunInfo | null = null;
   let partial = false;
   do {
-    const page = await readTimelineBatch(config, threadId, 100, cursor?.created_at, cursor?.message_id, false, true);
+    // Messages, two run lists, turn items and eleven fixed rows fit in one 1,000-row read.
+    const page = await readTimelineBatch(config, threadId, 247, cursor?.created_at, cursor?.message_id, false, true);
     if (!page) return null;
     if (!cursor) activeRun = page.activeRun;
     partial ||= page.partial;

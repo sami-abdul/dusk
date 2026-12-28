@@ -7,14 +7,14 @@ import { OBJECTION, ownDefault, proposedDefaultAction, saysNoDefault } from '@du
 import { hashDecisionItem, itemPrefix, sentWords } from '@dusk/shared/decisions';
 import { ASKS_LEAVE } from '../answers/numbered.js';
 import { asksForPassword } from '../answers/question.js';
-import { extractDeadlineLabel } from '../collectors/deadlines.js';
+import { extractDeadlineLabel, parseDeadlineToIso } from '../collectors/deadlines.js';
 import { personToday } from '../person-time.js';
 import { withoutLinksAndKeys } from '../services/automation-llm.js';
 import { asksOnceMore, isDecisionItemSensitive } from '../services/decisions.js';
 import { FIGURE, figureNames, sharesWord } from './agents-words.js';
 import { passage, theirParts, wordToHear } from './cited.js';
 import { deadlineOf, firstMoment, neededBy, type GivenNeed } from './needed.js';
-import type { AskQuestion, PlanAnswer, Sentence, SentMessage } from './question.js';
+import type { AskQuestion, PlanAnswer, Sentence, SentMessage, ThreadMessage } from './question.js';
 import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, plainWords, sentencesOf, short, touches, type Span } from './words.js';
 
 /**
@@ -56,7 +56,6 @@ export interface ReadAsk extends Pick<AskReading, 'title' | 'needsYou'> {
   /** The marks of these asks. A reading from before a card showed what was read has none, and was made with the items of the rules alone. */
   marks?: string[];
   gone: GoneAsk[];
-  ending?: { id: string; digest: string };
   finished: FinishedPiece | null;
   /** The next time that the agent needs the person for something that waits for nothing now. An item has its own `needed`. */
   next: NextNeeded | null;
@@ -135,6 +134,7 @@ class Reader {
       // A later message can ask again. The answer to this one is final, even if the plan calls it open.
       if (!matches.length && one.item.guesses.length && this.rules.some((rule) => rule.reading && this.holds(one.place, rule))) return false;
       if (one.place.message === this.asked && matches.some((index) => this.question.answered.has(index))) return false;
+      if (!matches.length && one.place.message !== this.asked && (one.item.kind === 'offer' || this.question.past?.(one.place.message))) return false;
       for (const index of matches) holders[index].push(one);
       return true;
     });
@@ -401,7 +401,7 @@ class Reader {
     const binds = isAccess || isBinding(this.rules[rule]);
     // That the agent needs the person is its own word there, and no reading takes that back. What only another reading found is none of it.
     if (is === 'no ask') return binds || (isCalledFor && !this.rules[rule].mark) ? [] : [{ rule, settledBy: null }];
-    const settledBy = is === 'settled' && settlingWords(this.question, line, this.question.asked, binds && this.question.verified?.get(rule) !== line);
+    const settledBy = is === 'settled' && settlingWords(this.question, line, this.question.asked, binds ? this.question.verified?.get(rule) === line ? 'verified' : 'person' : 'either');
     return settledBy ? [{ rule, settledBy }] : [];
   }
 
@@ -530,12 +530,13 @@ class Reader {
 const quoted = ({ by }: SentMessage, words: string): string => plainWords(by === 'person' ? withoutLinksAndKeys(words) : words);
 
 /** The words on this line, when the person said them after the message at `place`, or the agent where its word is enough. */
-export function settlingWords({ sentences, messages }: Pick<AskQuestion, 'sentences' | 'messages'>, line: number, place: number, isForPerson = false): SettlingWords | null {
+export function settlingWords({ sentences, messages }: Pick<AskQuestion, 'sentences' | 'messages'>, line: number, place: number, source: 'person' | 'verified' | 'either' = 'either'): SettlingWords | null {
   const { message, span } = sentences[line - 1] ?? {};
-  if (!message || !span || messages.indexOf(message) <= place || !(message.by === 'person' || (message.by === 'agent' && !isForPerson))) return null;
+  if (!message || !span || messages.indexOf(message) <= place || !(message.by === 'person' || (message.by === 'agent' && source !== 'person'))) return null;
   const { reported, doubtful } = theirParts(message.text);
   if ([...citedParts(message.text), ...reported, ...doubtful].some((part) => touches(part, span))) return null;
-  const quote = short(quoted(message, message.text.slice(span.start, span.end)), MOST.quote);
+  if (!message.sent.whole(span, source !== 'either')) return null;
+  const quote = quoted(message, message.text.slice(span.start, span.end));
   const left = quote.replace(/\[(?:link|redacted)\]/g, '');
   // Of an answer that is a link or a code alone nothing is left to show.
   const isBare = left !== quote && !/[\p{L}\p{N}]/u.test(left);
@@ -654,17 +655,15 @@ const ABOUT = /\b(?:not|never|without|don['’]t|no longer|rotate|revoke|reset|d
 const DIRECT = /\b(?:key|code)(?=$|[!?.,:]| (?:from|that|which|did|was|opens|unlocks|here|now|please|to|for|of|in|on|do you see)\b)/i;
 
 function requestsAccess(sentence: string): boolean {
+  sentence = sentence.replace(/\blogin['’]s\b|\btokens? counts?\b/gi, ' ');
   if (ABOUT.test(sentence)) return false;
-  const request = GIVE.exec(sentence) ?? NEED.exec(sentence) ?? (sentence.includes('?') ? QUESTION.exec(sentence) : null);
-  if (!request) return false;
-  if (/^which one\b/i.test(sentence.slice(request.index)) && SECRET.test(sentence.slice(0, request.index))) return true;
-  const after = sentence.slice(request.index + request[0].length).trim().replace(/^(?:me|us|is|are)\s+/i, '');
-  if (/^(?:the |a |an )?(?:report|update|message|reply|email|note)\b/i.test(after)) return false;
-  const subject = after.replace(/^(?:the|your|our|my|a|an)\s+/i, '');
-  const near = subject.split(/\s+/, 5).join(' ');
-  return asksForPassword([{ ask: near }]) || SECRET.test(near) || (DIRECT.exec(subject)?.index ?? Infinity) < near.length ||
-    /\b(?:passkey|recovery phrase|last (?:four|4) digits)\b/i.test(near) ||
-    (/^(?:the|your)\b/i.test(after) && /\blogin\b/i.test(near));
+  const request = GIVE.exec(sentence) ?? NEED.exec(sentence);
+  const question = sentence.includes('?') && QUESTION.exec(sentence);
+  if (!request && !question) return false;
+  const subject = request ? sentence.slice(request.index + request[0].length).trim() : sentence;
+  if (request && /^(?:the |a |an )?(?:report|update|message|reply|email|note)\b/i.test(subject)) return false;
+  return asksForPassword([{ ask: subject }]) || SECRET.test(subject) || DIRECT.test(subject) ||
+    /\b(?:passkey|recovery phrase|last (?:four|4) digits|login)\b/i.test(subject);
 }
 
 /** Only words of the agent in the same sentence or list item count. */
@@ -696,17 +695,25 @@ const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault 
   asksForPassword([rule]) || ACCESS.test(rule.ask) || /\b(?:pay|refund)\b/i.test(rule.ask) || OBJECTION.test(rule.ask) || rule.reading?.default?.waits === false;
 
 /** A quote by the agent needs a second reading for a binding row. Some rows always need the person. */
-export function checkAgentLine(question: AskQuestion, rule: NeedsOperatorItem, line: number) {
+export function checkAgentLine(question: AskQuestion, rule: NeedsOperatorItem, line: number, later: readonly ThreadMessage[] = question.messages.slice(question.asked + 1)) {
   if (!isBinding(rule) || question.isAccess || asksForPassword([rule]) || ACCESS.test(rule.ask) || asksForAccess(rule.ask)) return;
   const acts = OBJECTION.test(rule.ask) || rule.reading?.default?.waits === false ||
     (rule.hasDefault && !saysNoDefault(rule.defaultAction) && !ownDefault(rule)?.rests);
-  if (acts && !(Date.parse(rule.deadlineAt ?? '') <= question.now)) return;
-  const evidence = settlingWords(question, line, question.asked);
+  const evidence = settlingWords(question, line, question.asked, 'verified');
   if (evidence?.by !== 'agent') return;
   const { message, span } = question.sentences[line - 1];
   const words = message.text.slice(span.start, span.end);
-  // Never accept a shortened line if it might have omitted a condition.
-  if (words.length <= 1500 && !words.includes('[...]')) return withoutLinksAndKeys(words);
+  if (acts) {
+    const due = Date.parse(rule.deadlineAt ?? '');
+    if (!(due <= question.now && due < Date.parse(evidence.at ?? ''))) return;
+    for (const { by, at, text } of later) if (by === 'agent') {
+      for (const part of text.split('\n')) for (const { start, end } of sentencesOf(part)) {
+        const sentence = part.slice(start, end);
+        if (sharesWord(sentence, rule.ask + ' ' + rule.defaultAction) && Date.parse(parseDeadlineToIso(sentence, at ?? undefined) ?? '') > question.now) return;
+      }
+    }
+  }
+  return withoutLinksAndKeys(words);
 }
 const askFor = ({ what, to }: { what: keyof typeof BROUGHT_NAMES; to: string | null }): string => {
   if (what === 'link') return 'Give me the whole link.';

@@ -1,3 +1,4 @@
+import { SentText } from './words.js';
 import { expect, it } from 'vitest';
 import { decisions, settlementQuestion } from './settlement.js';
 
@@ -67,3 +68,17 @@ it.each([
   { pairs: [{ pair: 1, is: 'over' }, { pair: 1, is: 'open' }] },
   { pairs: [{ pair: 1, is: 'over' }, { pair: 2, is: 'perhaps' }] },
 ])('does not use ambiguous or partial results', (answer) => expect(decisions(answer, 2)).toEqual([]));
+
+it('uses a whole sentence and keeps a binding decision open beside a hard cut', () => {
+  const paid = 'I paid the bill.';
+  const text = paid + ' ' + 'Very long description '.repeat(100) + 'in the test shop only.';
+  const near = new SentText(text, [], 80);
+  expect(near.text.split('\n')[0]).toBe(paid);
+  expect(near.whole(near.sentences[0], true)).toBe(true);
+  const cut = new SentText(text, [], 900);
+  expect(cut.whole(cut.sentences[0])).toBe(true);
+  expect(cut.whole(cut.sentences[0], true)).toBe(false);
+  expect(cut.whole(cut.sentences[1])).toBe(false);
+  const full = new SentText(text, [], text.length);
+  expect(full.whole(full.sentences[1], true)).toBe(false);
+});

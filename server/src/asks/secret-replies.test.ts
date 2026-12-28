@@ -5,7 +5,7 @@ import { asksForAccess } from './reading.js';
 
 it.each([
   'Reply "ready" when you are at your desk. I need it to confirm the 09:00 release and to read the token counts and cost per draft.',
-  'Name a Codex login for the test cases.', 'I need a Codex login for the test cases.',
+  "Send Lee the login's picture.", 'Tell me when the token counts are back.',
   'Send me the list of people who can change the token counts.',
 ])('does not hide answers after %s', (line) => expect(asksForAccess(line)).toBe(false));
 

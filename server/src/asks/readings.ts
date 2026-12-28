@@ -31,7 +31,7 @@ export class AskReadings {
   private readonly notes = new Map<string, ReadingNote>();
 
   /** An empty quote means the plan found nothing. Keep only the quote, never the conversation. */
-  private readonly endings = new Map<string, string>();
+  private readonly endings = new Map<string, { quote: string; handed: boolean }>();
 
   constructor(private readonly db: DatabaseSync) {
     db.exec(`CREATE TABLE IF NOT EXISTS ask_endings (
@@ -41,8 +41,11 @@ export class AskReadings {
     if (!db.prepare("SELECT 1 FROM pragma_table_info('ask_endings') WHERE name = 'invalid'").get()) {
       db.exec('ALTER TABLE ask_endings ADD COLUMN invalid INTEGER NOT NULL DEFAULT 0');
     }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('ask_endings') WHERE name = 'handed'").get()) {
+      db.exec('ALTER TABLE ask_endings ADD COLUMN handed INTEGER NOT NULL DEFAULT 0');
+    }
     for (const row of db.prepare('SELECT * FROM ask_endings WHERE invalid = 0').all()) {
-      this.endings.set(JSON.stringify([row.thread_id, row.message_id, row.digest]), String(row.quote));
+      this.endings.set(JSON.stringify([row.thread_id, row.message_id, row.digest]), { quote: String(row.quote), handed: Boolean(row.handed) });
     }
     db.exec(`CREATE TABLE IF NOT EXISTS ask_readings (
       thread_id TEXT NOT NULL,
@@ -67,16 +70,18 @@ export class AskReadings {
     }
   }
 
-  ending = (threadId: string, id: string, digest: string) => this.endings.get(JSON.stringify([threadId, id, digest]));
+  discovery = (threadId: string, id: string, digest: string) => this.endings.get(JSON.stringify([threadId, id, digest]));
+
+  ending = (threadId: string, id: string, digest: string) => this.discovery(threadId, id, digest)?.quote;
 
   /** An invalid quote earns one retry, even if the server restarts before then. */
   firstInvalid(threadId: string, id: string, digest: string): boolean {
-    return this.db.prepare("INSERT OR IGNORE INTO ask_endings VALUES (?, ?, ?, '', ?, 1)").run(threadId, id, digest, Date.now()).changes === 1;
+    return this.db.prepare("INSERT OR IGNORE INTO ask_endings VALUES (?, ?, ?, '', ?, 1, 0)").run(threadId, id, digest, Date.now()).changes === 1;
   }
 
-  remember(threadId: string, id: string, digest: string, quote: string): void {
-    this.db.prepare('INSERT OR REPLACE INTO ask_endings VALUES (?, ?, ?, ?, ?, 0)').run(threadId, id, digest, quote, Date.now());
-    this.endings.set(JSON.stringify([threadId, id, digest]), quote);
+  remember(threadId: string, id: string, digest: string, quote: string, handed = false): void {
+    this.db.prepare('INSERT OR REPLACE INTO ask_endings VALUES (?, ?, ?, ?, ?, 0, ?)').run(threadId, id, digest, quote, Date.now(), Number(handed));
+    this.endings.set(JSON.stringify([threadId, id, digest]), { quote, handed });
   }
 
   private forgetEndings(where: string, ...args: (string | number)[]): void {

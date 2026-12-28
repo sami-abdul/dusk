@@ -1,8 +1,8 @@
 ## Why
-Scheduled checks can push the line that settled a question out of view. An unrelated request in a later message can keep the earlier card open.
+Scheduled checks can push the line that settled a question out of view. When that line also asks for something new, closing the earlier card can hide the new request.
 
 ## What Changes
-Give the reply and the agent's evidence room. Check the evidence separately for protected decisions. Fold settled rows and check new requests before closing the earlier card.
+Give the reply and the agent's evidence room. Check the evidence separately for protected decisions. Give a new request its own card before closing the earlier one.
 
 ## Capabilities
 ### Modified Capabilities

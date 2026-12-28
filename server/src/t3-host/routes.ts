@@ -1569,7 +1569,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     /** A person closed or opened cards by hand, so the asks of linked ones follow. */
     cardsMoved: () => aggregate.check(),
     /** Something besides T3 says now what counts in the thread with this key, so its asks are weighed again. */
-    heard: (threadKey: string) => aggregate.heard(threadKey),
+    heard: (threadKey: string, found?: { id: string; text: string }) => aggregate.heard(threadKey, found),
     /**
      * Sends what a person chose on the card of a question over the link to its machine, and returns what the agent got. It
      * fails with an `UnknownOutcome` when that may have arrived. After any other error nothing went out.

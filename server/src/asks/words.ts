@@ -53,13 +53,23 @@ function marksOf(text: string): Mark[] {
  */
 export class SentText {
   text = '';
+  private readonly cuts: number[] = [];
   private readonly from: number[] = [];
   private readonly to: number[] = [];
 
   constructor(readonly original: string, links: string[], limit: number, focus?: number) {
     const marks = marksOf(original);
     // A cut never goes through a key or an address, because no part of one would be known as such.
-    const cutAt = (place: number, side: 'start' | 'end') => marks.find((mark) => mark.start < place && place < mark.end)?.[side] ?? place;
+    const cutAt = (place: number, side: 'start' | 'end') => {
+      const at = marks.find((mark) => mark.start < place && place < mark.end)?.[side] ?? place;
+      if (!at || at === original.length) return at;
+      const [start, end] = this.line(at);
+      const edges = [start, ...sentencesOf(original.slice(start, end)).map((s) => start + (side === 'start' ? s.end : s.start)), end];
+      const edge = side === 'start' ? edges.findLast((n) => n <= at) : edges.find((n) => n >= at);
+      if (edge !== undefined && Math.abs(edge - at) <= 200) return edge;
+      this.cuts.push(at);
+      return at;
+    };
     if (focus !== undefined && original.length > limit) {
       const first = Math.max(0, Math.min(original.length - limit, focus - Math.floor(limit / 2)));
       const start = cutAt(first, 'end'), end = cutAt(first + limit, 'start');
@@ -74,6 +84,17 @@ export class SentText {
       if (index > 0) this.mark(CUT_MARK, keep[index - 1][1], start);
       this.part(start, end, marks.filter((mark) => mark.start >= start && mark.end <= end), links);
     });
+  }
+
+  private line(at: number) {
+    const end = this.original.indexOf('\n', at);
+    return [this.original.lastIndexOf('\n', at - 1) + 1, end < 0 ? this.original.length : end];
+  }
+
+  whole(span: Span, binding = false): boolean {
+    const [start, end] = this.line(span.start);
+    return !(binding && (span.end - span.start > 1500 || this.cuts.some((cut) => start <= cut && cut <= end))) &&
+      sentencesOf(this.original.slice(start, end)).some((s) => start + s.start === span.start && start + s.end === span.end);
   }
 
   private part(start: number, end: number, marks: Mark[], links: string[]) {

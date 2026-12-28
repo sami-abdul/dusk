@@ -123,6 +123,7 @@ export interface AskQuestion {
   now: number;
   answered: Set<number>;
   verified?: ReadonlyMap<number, number>;
+  past?: (message: SentMessage) => boolean;
   prompt: string;
   /** What went along of the conversation, the oldest first. */
   messages: SentMessage[];

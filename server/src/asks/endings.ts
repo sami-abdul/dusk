@@ -48,6 +48,7 @@ const RETRY = [2, 10, 30, 60];
 
 export interface EndingDeps {
   candidates(): Ending[];
+  found?(threadId: string, id: string, text: string): void;
   canRead(): boolean;
   mayRead(): (one: Ending) => boolean;
   read: ReadEnding;
@@ -60,17 +61,8 @@ export class Endings {
   private timer?: NodeJS.Timeout;
 
   constructor(private readonly store: Store, private readonly deps: EndingDeps,
-    private readonly takeTurn: (threadId: string) => boolean, private readonly signal: AbortSignal, private readonly checked?: () => void) {
+    private readonly takeTurn: (threadId: string) => boolean, private readonly signal: AbortSignal) {
     signal.addEventListener('abort', () => clearTimeout(this.timer), { once: true });
-  }
-
-  /** Only an eligible ending whose check or card is still to come holds an older card. */
-  pending(threadId: string, id: string, digest: string): boolean {
-    if (!this.deps.canRead()) return false;
-    const checked = this.store.asksRead.ending(threadId, id, digest);
-    if (checked !== undefined) return Boolean(checked);
-    return this.deps.candidates().some((one) => one.threadId === threadId && one.id === id &&
-      this.deps.mayRead()(one) && one.current());
   }
 
   look(): void {
@@ -109,6 +101,7 @@ export class Endings {
     this.store.setMeta(COUNTS, JSON.stringify([...times, Date.now()]));
     const answer = await this.deps.read(question.prompt, { key: 'ending\n' + key, workspace, groupId, signal: this.signal, stillWanted })
       .catch(() => ({ none: 'failed' as const }));
+    if (this.store.asksRead.ending(threadId, id, digest) !== undefined) return true;
     if (!stillWanted() || ('none' in answer && answer.none !== 'unusable')) return false;
     const parsed = endingValidator.safeParse('data' in answer ? answer.data : null);
     let quote = parsed.success ? question.verified(parsed.data.quote) : null;
@@ -118,7 +111,6 @@ export class Endings {
     }
     this.store.asksRead.remember(threadId, id, digest, quote);
     if (quote) one.found();
-    else this.checked?.();
     return true;
   }
 }

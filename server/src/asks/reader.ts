@@ -132,7 +132,7 @@ export class AskReader {
   constructor(private readonly deps: AskReaderDeps) {
     this.readings = deps.store.asksRead;
     this.askedAt = new Map(JSON.parse(deps.store.getMeta('plan_ask_turns') ?? '[]'));
-    if (deps.endings) this.endings = new Endings(deps.store, deps.endings, (id) => this.takeTurn(id), this.stop.signal, () => this.noticed());
+    if (deps.endings) this.endings = new Endings(deps.store, deps.endings, (id) => this.takeTurn(id), this.stop.signal);
     // The person can have looked at these before.
     for (const card of deps.store.listCards('open')) if (isReadable(card)) this.since.set(nameOf(card), 0);
   }
@@ -290,10 +290,11 @@ export class AskReader {
       (now.groupId ?? null) === (card.groupId ?? null) && !this.deps.isBusy(now) && this.deps.mayRead()(now);
   }
 
-  private takeTurn(threadId: string): boolean {
+  private takeTurn(threadId: string, checkOnly = false): boolean {
     const key = createHash('sha256').update(threadId).digest('hex');
     const lately = (this.askedAt.get(key) ?? []).filter((at) => Date.now() - at < 60 * MINUTE_MS);
     if (lately.length >= MOST_IN_HOUR) return false;
+    if (checkOnly) return true;
     this.askedAt.set(key, [...lately, Date.now()]);
     this.deps.store.setMeta('plan_ask_turns', JSON.stringify([...this.askedAt]));
     return true;
@@ -304,6 +305,7 @@ export class AskReader {
     if (!card || !isReadable(card)) return 'done';
     if (!this.isWanted(card)) return 'soon';
     const { threadId, askMessageId } = card;
+    if (!this.takeTurn(threadId, true)) return 'later';
     // What the agent asks from now on is news, also when it uses the same words.
     const readAt = new Date().toISOString();
     // A machine can be away, and T3 busy.
@@ -356,12 +358,15 @@ export class AskReader {
     if (this.stop.signal.aborted || ('none' in answer && answer.none === 'stopped')) return 'soon';
     if ('none' in answer && answer.none !== 'unusable') return 'later';
     if (!this.isWanted(card)) return 'soon';
+    const later = thread.messages.slice(thread.messages.findIndex((m) => m.id === askMessageId) + 1);
+    const lastReply = later.findLastIndex((m) => m.by === 'person');
+    question.past = ({ id, text }) => later.findIndex((m) => m.id === id) < lastReply || this.readings.ending(threadId, id, endingHash(text)) === '';
     const refused = this.readings.refused(threadId, askMessageId);
     if ('data' in answer && this.deps.verify) {
       const pairs = guesses.flatMap((rule, index) => {
         const said = answer.data.guesses.find(({ guess }) => guess === index + 1);
         if (said?.is !== 'settled' || question.answered.has(index)) return [];
-        const line = checkAgentLine(question, rule, said.line);
+        const line = checkAgentLine(question, rule, said.line, later);
         if (!line) return [];
         const request = short(withoutLinksAndKeys(parts[index].ask), MOST.guess);
         const key = endingHash(JSON.stringify([hashDecisionItem(rule), request, line]));
@@ -382,9 +387,17 @@ export class AskReader {
     }
     const reading = !('data' in answer) ? null : isInParts ? readParts(answer.data, question, guesses, own) : readAnswer(answer.data, question, guesses);
     const read = reading && 'items' in reading ? { marks: marksOf(found), ...(isAccess ? withoutPersonsWords(reading, question) : reading) } : null;
-    if (read) {
-      if (upTo !== askMessageId && read.askedIn.includes(upTo)) read.ending = { id: upTo, digest: endingHash(thread.messages.at(-1)!.text) };
-    }
+    if (read && this.deps.endings?.canRead()) read.askedIn.forEach((id, i) => {
+      if (id === askMessageId || read.ofRules.some((places) => places.includes(i)) || this.deps.store.getCardByAsk(threadId, id)) return;
+      const message = later.find((m) => m.id === id && m.by === 'agent');
+      const quote = read.items[i].reading!.quote;
+      if (!message || !quote || !message.text.includes(quote)) return;
+      const digest = endingHash(message.text);
+      const known = this.readings.discovery(threadId, id, digest);
+      if (known?.handed || known?.quote === '') return;
+      this.readings.remember(threadId, id, digest, known?.quote ?? quote, true);
+      this.deps.endings?.found?.(threadId, id, message.text);
+    });
     const by = 'data' in answer ? answer.by : '';
     // What the agent writes now is read once it stops, also when T3 then names no later time.
     this.readings.put({ threadId, askMessageId, asks, upTo, activity: thread.isCut ? null : activity?.at ?? '', readAt, by }, read, refused);
@@ -411,12 +424,6 @@ export class AskReader {
       isPutOff: (mark) => answers.isPutOff(card, mark),
       isKept: answers.keptBy(card) !== undefined,
       givesDay: (mark, messageId) => !isForOther(card, messageId) && !answers.tookBack(card, mark, messageId),
-      pending: (messageId) => {
-        if (reading.ending?.id !== messageId || !this.endings?.pending(card.threadId, messageId, reading.ending.digest)) return false;
-        // A newer run or a change of consent can end the wait without adding a card.
-        this.beside.delete(nameOf(filed));
-        return true;
-      },
       cardOf: (messageId) => store.getCardByAsk(card.threadId, messageId),
     });
     const { closes, folds, needsYou } = settles ? outcome : { closes: null, folds: [], needsYou: true };
@@ -482,5 +489,5 @@ function withoutPersonsWords(reading: ReadAsk, { messages }: AskQuestion): ReadA
 /** Why it closed, for the list of what is closed. */
 function noteOf({ by, isAskedAgain, isAnswered }: NonNullable<CardOutcome['closes']>): string {
   if (!by) return isAnswered ? 'all_decisions_answered' : isAskedAgain ? 'asked_again_later' : 'no_operator_action_needed';
-  return by.quote ? `${by.by === 'agent' ? 'agent_wrote: ' : ''}${short(by.quote, 140)}` : 'operator_confirmed';
+  return by.quote ? `${by.by === 'agent' ? 'agent_wrote: ' : ''}${by.quote}` : 'operator_confirmed';
 }

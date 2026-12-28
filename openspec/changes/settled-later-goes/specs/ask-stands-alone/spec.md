@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Each answer stays with its part
-A new reading SHALL keep answered rows settled. The plan SHALL see each row by its own words with the answer and time, or just the fact of an answer for access requests. Within 20,000 characters Dusk SHALL prefer the ask, replies with their run endings, then related messages and recent endings over progress. After the ask only related program messages may appear, at most 80 characters each. Before the ask the existing limits apply. The next three replies after a request for a secret SHALL stay out. A card about access alone SHALL keep ordinary replies. The request must name the secret within four words of asking for it. After the third reply, and when earlier messages are unavailable, only likely secrets SHALL be masked.
+A new reading SHALL keep answered rows settled. The plan SHALL see each row by its own words with the answer and time, or just the fact of an answer for access requests. Within 20,000 characters Dusk SHALL prefer the ask, replies with their run endings, then related messages and recent endings over progress. After the ask only related program messages may appear, at most 80 characters each. Before the ask the existing limits apply. The next three replies after a request for a secret SHALL stay out. A card about access alone SHALL keep ordinary replies. After the third reply, and when earlier messages are unavailable, only likely secrets SHALL be masked.
 
 #### Scenario: A later reading after many scheduled checks
 - **WHEN** an older open card gets its first reading after the update and the evidence lies between scheduled checks
@@ -11,7 +11,7 @@ A new reading SHALL keep answered rows settled. The plan SHALL see each row by i
 - **WHEN** the plan cites the agent for a binding action
 - **THEN** Dusk asks once more about those pairs together and accepts only an explicit verdict of over for each row
 - **AND** a refused pair stays refused, a missing answer leaves the row open, and the question counts towards the sixty an hour but no thread turn
-- **AND** access and pending automatic actions still need the person and a moved row stays
+- **AND** access still needs the person. Evidence for an automatic action must follow its deadline. A later sentence from the agent that shares a significant word with the request or default and names a future time leaves the decision with the person
 
 #### Scenario: The agent mentions the subject without confirming it
 - **WHEN** a later sentence asks about the same payment, sets a condition or says it has yet to happen
@@ -21,7 +21,13 @@ A new reading SHALL keep answered rows settled. The plan SHALL see each row by i
 - **WHEN** the plan reads a long question again and leaves it out
 - **THEN** Dusk matches the original question and keeps its answer, buttons and text to copy
 
+#### Scenario: A cut in a long message
+- **WHEN** a reading cites words that settled a row
+- **THEN** only a whole sentence of the original can count, and the card and activity show the same evidence
+- **AND** for a binding decision the sentence must fit in 1,500 characters and no cut may split a sentence on its line
+
 #### Scenario: A new question
-- **WHEN** the plan finds a different request in a later message
-- **THEN** only the latest eligible ending holds the old card until its check finds nothing or it has its own card. With no agreement, an older message or a message for another agent the old card closes
-- **AND** settled rows fold while the check waits
+- **WHEN** a reading finds a new request in a later agent message and no card waits for it or shows it
+- **THEN** the earlier card stays intact until the person writes again, the check finds nothing in those exact words or the request gets a card. An offer holds nothing
+- **AND** with consent to check missed questions, Dusk saves the quote for that message without asking again. Only a request handed over by message ID can stand beside the earlier card. Both can stay open through a restart
+- **AND** without consent the earlier card stays. A scheduled run changes nothing

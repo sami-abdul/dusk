@@ -37,8 +37,7 @@ export interface Around {
   isKept?: boolean;
   /** Whether a day that this message of the person names holds for the item with this mark. */
   givesDay?: (mark: string, messageId: string) => boolean;
-  /** Whether this is the newest eligible ending and its check or card is still to come. */
-  pending?: (messageId: string) => boolean;
+  /** The card of another message of its thread, where that has one. */
   cardOf?: (messageId: string) => OtherCard | null;
 }
 type OtherCard = Pick<InboxCard, 'status' | 'items' | 'summary' | 'recommendedDefault'>;
@@ -55,7 +54,7 @@ function shows(card: OtherCard | null, quote: string): card is OtherCard {
 }
 
 /** `reading` is by the places of the items of this card, as `lay` gives it. */
-export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => true, isPutOff = () => false, isKept = false, givesDay = () => true, pending = () => false, cardOf = () => null }: Around = {}): CardOutcome {
+export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => true, isPutOff = () => false, isKept = false, givesDay = () => true, cardOf = () => null }: Around = {}): CardOutcome {
   const progress = extractDecisionProgress(card);
   const asks = itemsOf(card);
   const hasItems = allItems(card).length > 0;
@@ -73,19 +72,13 @@ export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => tru
     reading.ofRules[index].every((place) => waitsStill(newerCard(place)) && shows(newerCard(place), reading.items[place].reading!.quote));
   const again = asks.filter(({ index }) => isOpen(index) && !over.some(({ rule }) => rule === index) && isAskedAgain(index));
   const waits = asks.filter(({ index }) => isOpen(index) && !over.some(({ rule }) => rule === index) && !again.some((one) => one.index === index));
-  // Only the newest eligible ending can still turn into a new card.
-  const isElsewhere = (place: number) => reading.askedIn[place] !== card.askMessageId &&
-    (Boolean(newerCard(place)) || !pending(reading.askedIn[place]));
+  // What the plan alone found in a later message waits too. This card does not show it, so it stays as it is, unless that message has a
+  // card of its own: one that waits stays for it, and on one that is over somebody dealt with it where that showed it.
+  const isElsewhere = (place: number) => waitsStill(newerCard(place)) || shows(newerCard(place), reading.items[place].reading!.quote);
   const others = reading.items.filter((_, place) => !reading.ofRules.some((places) => places.includes(place)) && !isElsewhere(place));
   const partsOf = (index: number) => reading.ofRules[index].map((place) => reading.items[place]);
   const isOffer = ({ reading: item }: NeedsOperatorItem) => item!.kind === 'offer';
   const words = over.flatMap(({ settledBy }) => settledBy ?? []).sort((a, b) => Date.parse(a.at ?? '') - Date.parse(b.at ?? ''));
-  // If the last row was folded while another message was checked, keep its evidence in Recent activity.
-  if (!words.length && !waits.length) {
-    for (const { rule, settledBy } of reading.gone) {
-      if (settledBy && progress.items[rule]?.said === settledBy.messageId) words.push(settledBy);
-    }
-  }
   // A run that failed is news also when it asks for nothing.
   const mayClose = !isKept && (card.kind !== 'failed_run' || words.length === over.length);
   // With an answer to all that is left, such as when the reading took back the last open item. Who opened that again wants to see it.
@@ -107,7 +100,7 @@ export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => tru
   return {
     closes, needed, undated,
     needsYou: card.kind === 'failed_run' || !others.every(isOffer) || waits.some(({ index }) => !partsOf(index).length || !partsOf(index).every(isOffer)),
-    folds: closes || !hasItems ? [] : over.flatMap(({ rule, settledBy }) => (settledBy ? [{ index: rule, by: settledBy }] : [])),
+    folds: closes || !(waits.length || isKept) || !hasItems ? [] : over.flatMap(({ rule, settledBy }) => (settledBy ? [{ index: rule, by: settledBy }] : [])),
   };
 }
 
