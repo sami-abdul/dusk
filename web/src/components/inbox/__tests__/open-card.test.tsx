@@ -10,7 +10,7 @@ import { CardDetail } from '@/components/inbox/CardDetail';
 import { InboxQueue } from '@/components/inbox/InboxQueue';
 import { NotSent } from '@/components/inbox/NotSent';
 import { listPlaces } from '@/components/inbox/queue-place';
-import { deleteUnsent, unsentOn } from '@/components/inbox/unsent';
+import { deleteUnsent, notSentOn, unsentOn } from '@/components/inbox/unsent';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
@@ -598,6 +598,21 @@ describe('a card that closes with something written for it', () => {
     expect(openCard()).toBe('e');
   });
 
+  it('stays there also when it is over where it came from, with nothing of it under "Not sent"', async () => {
+    await mount(five);
+    await press('c');
+    await write('c', 'Defer this');
+    await receive(closed('c', 'cleared_at_source'));
+    const { cards, scope } = notSent()!;
+    expect([openCard(), textOf('c'), notSentOn(cards, scope)]).toEqual(['c', 'Defer this', []]);
+    await press('d');
+    expect([openCard(), textOf('c'), notSentOn(cards, scope)]).toEqual(['d', 'Defer this', []]);
+    // The review is asked for anew.
+    await receive(five);
+    await press('c');
+    expect([openCard(), textOf('c')]).toEqual(['c', 'Defer this']);
+  });
+
   it('does not stay on a phone that shows the list, in another tab, or when the person closed it', async () => {
     large = false;
     await mount(five);
@@ -754,7 +769,7 @@ describe('a card that closes with something written for it', () => {
       shows(undefined, 'Blue, please', WS.shop),
       shows(undefined, 'Blue, please', null),
     ]).toEqual([true, false, true, false, false]);
-    // While any group is hidden, closed cards present in snapshot.cards still show, while all missing-from-snapshot entries stay hidden.
+    // While any group is hidden, closed cards of the page still show, while one that is gone may have stood in the hidden one.
     await act(async () => page.setWorkspace('all'));
     await act(async () => page.receive(closed('c'), Object.values(WS), [WS.shop]));
     expect([

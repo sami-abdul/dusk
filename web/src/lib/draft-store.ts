@@ -1,5 +1,6 @@
 import { approvalOf } from '@dusk/shared/t3-approvals';
 import type { CardQuestion } from '@dusk/shared/t3-asks';
+import { endsTyped, standsHere } from './closed-cards';
 import { holdsUnstored, readShared, share, sharedUnder, subscribeShared } from './every-window';
 import { groupByNow, readGroups, resolveFilter } from './groups';
 import { holdsFiles } from './outgoing';
@@ -445,16 +446,17 @@ export function cardsWithDrafts(prefix: string): string[] {
 
 /**
  * Whether a reload of the page would lose something, also for a card that is not on the screen. The text of a reply
- * box outlasts it.
+ * box outlasts it. Files that were attached for something that is over hold nothing up, unless its card is still open here.
  */
 export function hasUnsentComposerInput(): boolean {
-  if (memoryDrafts.size || stagedAttachmentsByCard.size || holdsUnstored() || holdsFiles()) return true;
+  const holds = (place: string) => !endsTyped(standsHere(cardOfPlace(place)));
+  if (memoryDrafts.size || [...stagedAttachmentsByCard.keys()].some(holds) || holdsUnstored() || holdsFiles()) return true;
   if (typeof window === 'undefined') return false;
   try {
     const storage = window.sessionStorage;
     for (let i = 0; i < storage.length; i++) {
       const key = storage.key(i);
-      if (key?.startsWith(DRAFT_PREFIX) || key?.startsWith(STAGED_PREFIX)) return true;
+      if (key?.startsWith(DRAFT_PREFIX) || (key?.startsWith(STAGED_PREFIX) && holds(key.slice(STAGED_PREFIX.length)))) return true;
     }
     return false;
   } catch {
