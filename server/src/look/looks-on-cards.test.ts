@@ -19,8 +19,12 @@ import { readThread, threadPlace } from './thread.js';
 /** What a card gets of a look: from the first reading that misses something to the text on the card. All of it is made up. */
 
 const open: { close: () => void }[] = [];
-beforeEach(() => setPersonTimeZone('Asia/Karachi'));
-afterEach(() => { vi.restoreAllMocks(); for (const one of open.splice(0).reverse()) one.close(); });
+beforeEach(() => {
+  setPersonTimeZone('Asia/Karachi');
+  // The time goes on only while a test waits, so however fast a machine is, all that was due has happened then.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+});
+afterEach(() => { vi.restoreAllMocks(); for (const one of open.splice(0).reverse()) one.close(); vi.useRealTimers(); });
 
 const ORDER = 'WEB-63: ask Kim what runs in production and on which terms.\nWEB-64: ask Kim to confirm today that the door needs a key.';
 const TEXT = 'Hi Kim, what runs in production, and on which terms? Can you confirm today that the door needs a key?';
@@ -46,7 +50,7 @@ const finds = (words: string, finished = false, last = words) => ({ prompt, answ
   const n = looked.flatMap(({ entries }) => entries).find(({ around }) => around.includes(words.slice(0, 20)))?.n;
   answer({ data: { ...NOTHING, look: [{ find: '', in: '', open: n ? [n] : [] }] }, by: 'Haiku' });
 };
-const wait = (ms = 60) => new Promise((done) => setTimeout(done, ms));
+const wait = (ms = 60) => vi.advanceTimersByTimeAsync(ms);
 
 /** The thread before the ask, by who wrote it, far longer ago than any reading goes back. */
 const BEFORE: [string, 'person' | 'agent', string][] = [['order', 'person', ORDER], ['moved', 'agent', 'I moved WEB-63 and WEB-64 to Tuesday 29 Dec.']];

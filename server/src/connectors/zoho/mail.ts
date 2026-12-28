@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { decodeHtmlEntities } from '../../collectors/comms.js';
-import { isAddress } from '../../comms/addresses.js';
+import { addressesIn, isAddress } from '../../comms/addresses.js';
 import { asRecord, callService, LIST_ANSWER, parseRecord, ServiceError, SMALL_ANSWER, statusProblem, type CallAnswer, type CallLimits } from '../sign-in/http.js';
 import type { OAuthDeps } from '../sign-in/oauth.js';
 
@@ -172,6 +172,28 @@ export async function readPage(
     });
   }
   return { mails, ids, odd };
+}
+
+/**
+ * Whether the person ever sent a mail to this address, in whatever folder it lies now. Null when the answer leaves that
+ * open. Zoho does not say that a search finds sent mail, so a "false" counts only once it has found one.
+ */
+export async function hasSentTo(
+  ask: ZohoAsk, mailbox: string, { sent, own }: { sent: string; own: ReadonlySet<string> }, address: string, before: number, signal?: AbortSignal
+): Promise<boolean | null> {
+  // Zoho reads a search as a small language, and these are its signs.
+  if (/[:"\s]/.test(address)) return null;
+  const query = new URLSearchParams({ searchKey: `to:${address}`, receivedTime: String(before), start: '1', limit: String(ZOHO_MOST) });
+  const list = z.array(z.unknown()).safeParse((await ask(`/${mailbox}/messages/search?${query.toString()}`, { signal })) ?? []);
+  if (!list.success) throw new ServiceError('unexpected');
+  const found = list.data.map((one) => {
+    const { folderId, fromAddress } = asRecord(one) ?? {};
+    return { folder: id.safeParse(folderId).data, from: typeof fromAddress === 'string' ? addressesIn(decodeHtmlEntities(fromAddress)) : [] };
+  });
+  if (found.some(({ folder, from }) => folder === sent || from.some((one) => own.has(one)))) return true;
+  // A mass mail is often addressed to its own sender. What anybody else sent there may stand for the person.
+  const saysNothing = found.every(({ folder, from }) => folder !== undefined && from.length > 0 && from.every((one) => one === address));
+  return saysNothing && found.length < ZOHO_MOST ? false : null;
 }
 
 const oneMail = (mailbox: string, folder: string, mail: string) => `/${mailbox}/folders/${folder}/messages/${mail}`;

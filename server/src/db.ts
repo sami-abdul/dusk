@@ -2358,6 +2358,14 @@ export class Store {
     }
   }
 
+  /** What the person moved to a day, by the fingerprints of its cards, also once the card is back from there. */
+  listMovedToADay(): Set<string> {
+    const rows = this.db.prepare(
+      `SELECT fingerprint FROM cards WHERE status = 'snoozed' OR (status = 'open' AND json_extract(metadata_json, '$.${BACK_AT}') IS NOT NULL)`
+    ).all() as { fingerprint: string }[];
+    return new Set(rows.map(({ fingerprint }) => fingerprint));
+  }
+
   /** When this inbox first ran with the rule that a DONE closes only what it answers. */
   doneRuleFrom(): number {
     if (!this.getMeta('done_rule_from')) this.setMeta('done_rule_from', new Date().toISOString());
@@ -4908,6 +4916,8 @@ export class Store {
           // They wrote again, so the answer from here is no longer the last word.
           answer: changed ? undefined : existing?.linkedReply?.answer,
           outgoing,
+          // Set as a mail comes in, and gone for good once it was judged.
+          unjudgedUntil: existing ? existing.linkedReply?.unjudgedUntil : item.linkedReply.unjudgedUntil,
         }) : null,
         item.askKey ?? null,
         item.sentText ?? existing?.sentText ?? null
@@ -5263,6 +5273,7 @@ export class Store {
         readAt: input.nowIso,
       });
       for (const id of input.rowIds) this.changedComms.add(id);
+      this.endWaitForPlan(input.rowIds);
 
       let cleared = 0;
       if (!input.reading.waits) {
@@ -5288,6 +5299,18 @@ export class Store {
       outcome = { applied: true, cleared };
     });
     return outcome;
+  }
+
+  /** These mails were judged, or no plan can judge them now, so nothing holds their cards any more. Returns whether anything did. */
+  endWaitForPlan(ids: readonly string[]): boolean {
+    const end = this.db.prepare(`UPDATE comms_items SET linked_reply_json = json_remove(linked_reply_json, '$.unjudgedUntil')
+      WHERE id = ? AND json_extract(linked_reply_json, '$.unjudgedUntil') IS NOT NULL`);
+    return ids.filter((id) => Number(end.run(id).changes) > 0).length > 0;
+  }
+
+  /** The mails whose cards still wait for the plan. */
+  listUnjudgedComms(): string[] {
+    return (this.db.prepare("SELECT id FROM comms_items WHERE json_extract(linked_reply_json, '$.unjudgedUntil') IS NOT NULL").all() as { id: string }[]).map(({ id }) => id);
   }
 
   updateCommsState(id: string, state: CommsItem['state'], options?: { sentText?: string | null }): CommsItem | null {
@@ -5586,7 +5609,8 @@ export class Store {
     return JSON.stringify([
       this.db.prepare('SELECT id, status, workspace, updated_at FROM cards WHERE fingerprint >= ? AND fingerprint < ? ORDER BY id').all(...range),
       this.db.prepare('SELECT id, status, updated_at FROM cards WHERE id IN (?, ?) ORDER BY id').all(...ids.slice(0, 2).map((id) => `auto-health:${id}`)),
-      this.db.prepare('SELECT id, state, workspace, event_key, updated_at FROM comms_items WHERE id >= ? AND id < ? ORDER BY id').all(...range),
+      // Whether the person ever wrote to a sender can come later than the mail, and asks the plan anew.
+      this.db.prepare("SELECT id, state, workspace, event_key, updated_at, json_extract(messages_json, '$[#-1].youWrote') AS wrote FROM comms_items WHERE id >= ? AND id < ? ORDER BY id").all(...range),
       this.db.prepare('SELECT id, state, summary FROM health_checks WHERE id IN (?, ?, ?) ORDER BY id').all(...ids),
       tracker ? this.db.prepare('SELECT * FROM tracker_items WHERE source = ? ORDER BY id').all(connectorId) : [],
       tracker ? this.db.prepare("SELECT id, status, updated_at FROM cards WHERE kind = 'tracker_triage' ORDER BY id").all() : [],

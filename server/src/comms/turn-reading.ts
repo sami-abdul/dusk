@@ -152,9 +152,12 @@ function findFirstOpenAfter(
  */
 export function checkOneChatReading(
   chat: PreparedTurnChat,
-  entry: TurnAnswerEntry,
+  answered: TurnAnswerEntry,
   opts: { batchSize?: number } = {}
 ): CheckedTurnReading {
+  // One that waits since a mail before these waits since the first of them.
+  const since = answered.since ? Math.max(1, answered.since - chat.earlierCount) : answered.since;
+  const entry = { ...answered, since };
   const isMadeUp = madeUpBeside(chat.sentText);
 
   // Keep tool and user identity decisions authoritative: never accept `youAuthors` on tool-authoritative
@@ -350,8 +353,9 @@ export function checkOneChatReading(
     if (chat.openEvidenceCut && chat.firstLookWaits) return keepWaiting('incomplete_evidence');
     // 3. In a multi-chat batch, never clear a chat with an open direct question without an isolated recheck.
     if ((opts.batchSize ?? 1) > 1 && chat.hasOpenDirectQuestion) return keepWaiting('batch_recheck', true);
-    // 4. Even alone, never clear a solitary unanswered direct question in a 1-on-1 non-Cc chat.
-    if (chat.isSolitaryDirectQuestion) return keepWaiting('direct_question');
+    // 4. Even alone, never clear a solitary unanswered direct question in a 1-on-1 non-Cc chat. Whoever sells something
+    //    to a stranger always asks one, so there the plan's answer counts.
+    if (chat.isSolitaryDirectQuestion && !chat.isFromStranger) return keepWaiting('direct_question');
 
     const whyCheck = checkedSentence(entry.why, isMadeUp);
     return {
