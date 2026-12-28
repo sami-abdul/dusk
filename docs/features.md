@@ -46,7 +46,7 @@ You can hide a card. The notice that follows offers to hide every later card of 
 
 One row for each person who writes to you, over all channels, with whose turn it is and since when. Next to the conversation a panel lists what waits on you, what you wait for, which calls took place and which work belongs to that person.
 
-Dusk reads the accounts you connect in **Settings**, such as Slack and Missive. On a Mac it also reads the chats that the WhatsApp app keeps there, and shows you the steps. You choose the chats. For the people in them, and for nobody else, Dusk looks up the name in WhatsApp's contacts. It reads your own number in WhatsApp's settings, to know when somebody mentions you. A name with `~` is the one that somebody gave themselves.
+Dusk reads the accounts you connect in **Settings**, such as Slack and Missive. On a Mac it also reads the chats that the WhatsApp app keeps there, and shows you the steps. You choose the chats. For the people in them, and for nobody else, Dusk looks up the name in WhatsApp's contacts. It reads your own number in WhatsApp's settings, to know when somebody mentions you. A name with `~` is the one that somebody gave themselves. When a request leaves out a text or a link, Dusk can also look for it in these chats and mails, and in your notes if this computer has them, back to the first message. You agree to that in **Settings**, and Dusk then says where it found it.
 
 In a WhatsApp group, a message that mentions somebody else is not your turn. A question that mentions you stays open until you answer it.
 

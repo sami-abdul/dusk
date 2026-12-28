@@ -9,7 +9,7 @@ import type { RuntimeConfig } from '../../types.js';
 import { WhatsAppIntake } from '../../whatsapp/intake.js';
 import { PlaceUnread } from '../places.js';
 import { cleanOf } from '../words.js';
-import { CARD, cardOf, never, openFirst, placeOf, whose } from './fixtures.js';
+import { CARD, cardOf, never, openFirst, placeOf, whose } from '../../__tests__/fixtures/chats.js';
 import { whatsappPlaces } from './whatsapp.js';
 
 const KIM = '15550100001@s.whatsapp.net';

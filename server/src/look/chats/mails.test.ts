@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PlaceUnread } from '../places.js';
-import { CARD, accountOf, cardOf, never, openFirst, placeOf, whose } from './fixtures.js';
+import { CARD, accountOf, cardOf, never, openFirst, placeOf, whose } from '../../__tests__/fixtures/chats.js';
 import { signsIn, withoutSignInLinks } from './links.js';
 import { partsOfMail, talkOfMails, textOfHtml } from './mail.js';
 import { missivePlaces } from './missive.js';

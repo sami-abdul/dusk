@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createVaultAdapter } from '../../adapters/vault.js';
 import type { RuntimeConfig } from '../../types.js';
-import { CARD, cardOf, never, openFirst, placeOf, whose } from './fixtures.js';
+import { CARD, cardOf, never, openFirst, placeOf, whose } from '../../__tests__/fixtures/chats.js';
 import { notePlaces } from './notes.js';
 
 let vaultDir: string;

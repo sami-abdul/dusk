@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanOf } from '../words.js';
-import { accountOf, CARD, cardOf, never, openFirst, placeOf, whose } from './fixtures.js';
+import { accountOf, CARD, cardOf, never, openFirst, placeOf, whose } from '../../__tests__/fixtures/chats.js';
 import { slackPlaces } from './slack.js';
 
 const TEXT = 'Hi Kim, what runs in production, and on which terms?';

@@ -1,8 +1,8 @@
 import type { LinkedHttpResponse } from '../../linked-accounts/types.js';
 import type { InboxCard } from '../../types.js';
-import { MOST_HITS, type LookPlace, type PlacesFor } from '../places.js';
-import type { Account } from './account.js';
-import { whoseIs, type WhoseIs } from './whose.js';
+import { MOST_HITS, type LookPlace, type PlacesFor } from '../../look/places.js';
+import type { Account } from '../../look/chats/account.js';
+import { whoseIs, type WhoseIs } from '../../look/chats/whose.js';
 
 /** What the tests of chats, mails and notes share. Every name and text in them is made up. */
 
