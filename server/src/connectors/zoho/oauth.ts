@@ -75,7 +75,7 @@ export const renewZohoSession = (deps: OAuthDeps, signIn: StoredSignIn, refreshT
 export async function endZohoSession({ fetch }: OAuthDeps, signIn: StoredSignIn, refreshToken: string | null | undefined): Promise<boolean> {
   if (!refreshToken || !signIn.revokeUrl) return false;
   try {
-    const { status } = await callService(fetch, signIn.revokeUrl, {
+    const { status, body } = await callService(fetch, signIn.revokeUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -84,7 +84,10 @@ export async function endZohoSession({ fetch }: OAuthDeps, signIn: StoredSignIn,
       body: new URLSearchParams({ token: refreshToken, token_type: 'refresh_token' }).toString(),
       limits: SMALL_ANSWER,
     });
-    // 400 says that there is no such session, as after the person ended it there.
+    // As everywhere at Zoho, a fault can come with the status 200.
+    const error = parseRecord(body)?.error;
+    // One about the client or too many requests ended nothing. Any other says that there is no such session.
+    if (typeof error === 'string' && /client|denied/i.test(error)) return false;
     return status === 200 || status === 400;
   } catch {
     return false;

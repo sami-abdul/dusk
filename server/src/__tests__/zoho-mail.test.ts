@@ -267,11 +267,27 @@ describe('What waits in a Zoho mailbox', () => {
     expect(item(mail)).toMatchObject({ fullText: 'The first lines.', linkedReply: { firstLines: true } });
   });
 
+  it('shows a mail that says all in its subject', async () => {
+    await connected();
+    const mail = zoho.mail({ subject: 'Can you call me at 5?', html: '<div><br></div>' });
+    await look();
+    expect(item(mail)).toMatchObject({ state: 'needs_reply', fullText: 'Can you call me at 5?' });
+  });
+
+  it('reads a very long line of addresses in no time', async () => {
+    await connected();
+    const mail = zoho.mail({ headers: { 'Reply-To': [`${"a'".repeat(100_000)} <team@studio.example>`] } });
+    const before = performance.now();
+    await look();
+    expect(performance.now() - before).toBeLessThan(1_500);
+    expect(item(mail).linkedReply?.recipient).toBe('team@studio.example');
+  });
+
   it('lets an earlier mail wait when the newest says nothing', async () => {
     await connected();
     zoho.mail({ subject: 'A question', thread: '822' });
     wait(MINUTE);
-    zoho.mail({ subject: 'A picture', thread: '822', html: '<div><img src="https://studio.example/a.png"></div>' });
+    zoho.mail({ subject: 'Re: A question', thread: '822', html: '<div><img src="https://studio.example/a.png"></div>' });
     await look();
     expect(waits()).toEqual(['A question']);
     expect(JSON.stringify(bench.store.listComms())).not.toContain('a.png');

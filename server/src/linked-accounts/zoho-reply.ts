@@ -10,7 +10,7 @@ import { alsoAnswered, relinked, unknown, type Answerable, type Refusal } from '
  */
 
 const nothingWent = (status: number, words: string): Refusal => ({ status, error: `${words} Nothing went out.` });
-const mayNotSend = nothingWent(403, 'This sign-in may not send mail, because its code was made without the right ZohoMail.messages.CREATE. Disconnect Zoho Mail in Settings, Tools, copy all the rights there and connect it again.');
+const mayNotSend = nothingWent(403, 'Zoho does not let this sign-in send mail. Most likely its code was made without the right ZohoMail.messages.CREATE. If so, disconnect Zoho Mail in Settings, Tools, copy all the rights there and connect it again.');
 const signedOut = nothingWent(409, 'Sign in to Zoho Mail again to reply.');
 
 const problemOf = (error: unknown) => {
@@ -32,7 +32,8 @@ export async function sendZohoReply(
     const first = await readPage(ask, notes.mailbox, notes.inbox, { limit: ZOHO_PAGE });
     // Zoho names the conversation of a mail only once it is answered, so the mail itself has to be found.
     const inbox = first.ids.includes(mail) ? { ...first, from: at, whole: true } : await readBack(ask, notes.mailbox, notes.inbox, first, at - 1);
-    const sent = await readPage(ask, notes.mailbox, notes.sent, { limit: ZOHO_PAGE });
+    // After a pause the answer can stand behind the newest ones, so this goes back to the last look.
+    const sent = await readBack(ask, notes.mailbox, notes.sent, await readPage(ask, notes.mailbox, notes.sent, { limit: ZOHO_PAGE }), notes.looked);
     const now = new Map<string, ZohoListed>(inbox.mails.map((one) => [one.id, one]));
     const threadOf = (row: StoredMail) => now.get(row.sourceMessageId ?? '')?.thread ?? row.conversationKey ?? '';
     const answered = answeredUntil(sent.mails, stored(), threadOf);

@@ -46,6 +46,26 @@ describe('A reply from a Zoho mailbox', () => {
     expect(zoho.replies).toMatchObject([{ toAddress: 'team@studio.example', fromAddress: 'studio@northwind.example' }]);
   });
 
+  it('goes to an address with an apostrophe in it as it is', async () => {
+    const mail = await ready({ from: "o'brien@studio.example", sender: "Pat O'Brien" });
+    await send(mail);
+    await until(mail, 'sent');
+    expect(zoho.replies).toMatchObject([{ toAddress: "o'brien@studio.example" }]);
+  });
+
+  it('does not go out when the answer in Zoho is no longer among the newest that were sent', async () => {
+    const mail = await ready();
+    zoho.answer(mail);
+    for (let index = 0; index < 35; index++) {
+      wait(1_000);
+      zoho.mail({ folder: '9000000002005', from: 'kim@northwind.example', subject: `Sent ${index}`, unread: false });
+    }
+    await send(mail);
+    await until(mail, 'back');
+    expect(outgoing(mail)?.why).toMatch(/answered or closed in Email meanwhile/);
+    expect(zoho.replies).toEqual([]);
+  });
+
   it('comes from the main address when Zoho does not send from the other one', async () => {
     const mail = await ready({ to: 'hello@northwind.example' });
     await send(mail);

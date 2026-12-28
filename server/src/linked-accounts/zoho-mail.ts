@@ -53,7 +53,13 @@ const TRIES = 2;
 export const FIRST_LINES_WORDS = 'Only the first lines of unread mails show, because reading more marks them as read in Zoho.';
 
 const rowId = (mailbox: string, mail: string) => `linked:${ZOHO_MAIL}:${mailbox}-${mail}`;
-const ADDRESS = /[^\s<>@,;:"'()]+@[^\s<>@,;:"'()]+\.[^\s<>@.,;:"'()]+/g;
+/**
+ * An apostrophe can stand inside the name, as in o'brien@studio.example, and around the whole as a quote. A sender
+ * decides how long such a text is, so each part has a bound.
+ */
+const ADDRESS = /(?<![^\s<>@,;:"'()])[^\s<>@,;:"'()][^\s<>@,;:"()]{0,250}@[^\s<>@,;:"'()]{1,250}\.[^\s<>@.,;:"'()]{1,63}/g;
+/** An empty mail with such a subject answers something, so what came before it decides. */
+const REPLY_SUBJECT = /^(?:re|aw|antw|sv|vs|r|rif|ref)\s?:/i;
 const addressesIn = (text: string) => (decodeHtmlEntities(text).match(ADDRESS) ?? []).map((address) => address.toLowerCase());
 const oneLine = (text: string) => decodeHtmlEntities(text).replace(/\s+/g, ' ').trim();
 const oldestOf = (page: ZohoPage) => page.mails.reduce((oldest, mail) => Math.min(oldest, mail.at), Infinity);
@@ -402,9 +408,10 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
 
   function itemOf(mail: ZohoListed, whole: string, headers: ReadonlyMap<string, string> | null, notes: ZohoNotes, firstLines: boolean): LinkedItem | null {
     const address = addressesIn(mail.from)[0];
-    // A mail without a text, such as a picture, asks nothing. What came before it decides.
-    if (!address || !whole.trim()) return null;
-    const text = readableText(whole);
+    // Some people write all they want to say into the subject.
+    const said = whole.trim() || !REPLY_SUBJECT.test(oneLine(mail.subject)) ? whole.trim() || oneLine(mail.subject) : '';
+    if (!address || !said) return null;
+    const text = readableText(said);
     const sender = senderOf(mail);
     const contact = sender.replace(/\s*<[^>]*>$/, '') || address;
     // The subject goes into the reply too, where it is one line of at most 300 characters.
@@ -424,7 +431,7 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
       preview: text.slice(0, 260), fullText: text,
       messages: [{
         id: mail.id, isOperator: false, sender, sentAt: at, text, external: true, ...(role ? { recipientRole: role } : {}),
-        ...(text === whole ? {} : { truncated: true }),
+        ...(text === said ? {} : { truncated: true }),
       }],
       sourceFile: null, threadId: null, threadLink: null, createdAt: at, updatedAt: at, lastInboundAt: at, lastActivityAt: at,
     };

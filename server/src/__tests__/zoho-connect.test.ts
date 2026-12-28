@@ -185,6 +185,13 @@ describe('The session', () => {
     await expectNoSecrets();
   });
 
+  it.each([200, 400])('is not called ended when Zoho refuses the client under the status %s', async (status) => {
+    await connected();
+    zoho.instead = ({ path }) => (path.endsWith('/revoke/token') ? { status, body: { error: 'invalid_client' } } : undefined);
+    const res = await bench.app.inject({ method: 'POST', url: '/api/connectors/zoho-mail/revoke' });
+    expect(res.body).toMatch(/Zoho did not say that it ended it/);
+  });
+
   it('is ended at Zoho by a Disconnect, and everything of it goes', async () => {
     await connected();
     zoho.mail();
