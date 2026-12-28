@@ -19,6 +19,7 @@ import { isInOnePiece, withReading } from './asks/on-card.js';
 import { ANSWER_SCHEMA, answerValidator as askValidator, asWritten, type ThreadMessage } from './asks/question.js';
 import { endingSchema, endingValidator, type ReadEnding } from './asks/endings.js';
 import { asksForAccessBefore } from './asks/reading.js';
+import { settlementSchema, settlementValidator } from './asks/settlement.js';
 import { AskReader, type ReadAskWithPlan } from './asks/reader.js';
 import { PlanAtOnce, type NotAsked } from './services/ask-at-once.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
@@ -935,6 +936,8 @@ export async function createApp(opts?: {
     mayRead: () => (planAtOnce ? automation.mayRead() : () => false),
     read: (question, about) => (opts?.readAsk ? opts.readAsk(question, about)
       : planAtOnce!.ask({ ...about, prompt: question.prompt, schema: ANSWER_SCHEMA, validator: askValidator, quick: true })),
+    verify: opts?.readAsk || !planAtOnce ? undefined : (prompt, about) =>
+      planAtOnce!.ask({ ...about, prompt, schema: settlementSchema, validator: settlementValidator, quick: true }),
     conversation: (threadId, askMessageId) => conversationToRead(threadId, askMessageId),
     // The link says at once what the history reader finds with its next pass.
     activity: (threadIds) => new Map([...store.threadActivity(threadIds), ...environments.activityOf(threadIds)]),

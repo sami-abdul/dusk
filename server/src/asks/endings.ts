@@ -60,8 +60,17 @@ export class Endings {
   private timer?: NodeJS.Timeout;
 
   constructor(private readonly store: Store, private readonly deps: EndingDeps,
-    private readonly takeTurn: (threadId: string) => boolean, private readonly signal: AbortSignal) {
+    private readonly takeTurn: (threadId: string) => boolean, private readonly signal: AbortSignal, private readonly checked?: () => void) {
     signal.addEventListener('abort', () => clearTimeout(this.timer), { once: true });
+  }
+
+  /** Only an eligible ending whose check or card is still to come holds an older card. */
+  pending(threadId: string, id: string, digest: string): boolean {
+    if (!this.deps.canRead()) return false;
+    const checked = this.store.asksRead.ending(threadId, id, digest);
+    if (checked !== undefined) return Boolean(checked);
+    return this.deps.candidates().some((one) => one.threadId === threadId && one.id === id &&
+      this.deps.mayRead()(one) && one.current());
   }
 
   look(): void {
@@ -109,6 +118,7 @@ export class Endings {
     }
     this.store.asksRead.remember(threadId, id, digest, quote);
     if (quote) one.found();
+    else this.checked?.();
     return true;
   }
 }

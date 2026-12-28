@@ -23,5 +23,5 @@ A new reading SHALL keep answered rows settled. The plan SHALL see each row by i
 
 #### Scenario: A new question
 - **WHEN** the plan finds a different request in a later message
-- **THEN** its own card or a completed check that found no question lets the older card close
+- **THEN** only the latest eligible ending holds the old card until its check finds nothing or it has its own card. With no agreement, an older message or a message for another agent the old card closes
 - **AND** settled rows fold while the check waits

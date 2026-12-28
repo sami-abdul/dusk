@@ -56,10 +56,18 @@ export class SentText {
   private readonly from: number[] = [];
   private readonly to: number[] = [];
 
-  constructor(readonly original: string, links: string[], limit: number) {
+  constructor(readonly original: string, links: string[], limit: number, focus?: number) {
     const marks = marksOf(original);
     // A cut never goes through a key or an address, because no part of one would be known as such.
     const cutAt = (place: number, side: 'start' | 'end') => marks.find((mark) => mark.start < place && place < mark.end)?.[side] ?? place;
+    if (focus !== undefined && original.length > limit) {
+      const first = Math.max(0, Math.min(original.length - limit, focus - Math.floor(limit / 2)));
+      const start = cutAt(first, 'end'), end = cutAt(first + limit, 'start');
+      if (start > 0) this.mark(CUT_MARK, 0, start);
+      if (end > start) this.part(start, end, marks.filter((m) => m.start >= start && m.end <= end), links);
+      if (end < original.length) this.mark(CUT_MARK, Math.max(start, end), original.length);
+      return;
+    }
     const keep = original.length <= limit ? [[0, original.length]]
       : [[0, cutAt(Math.ceil(limit * 0.6), 'start')], [cutAt(original.length - Math.floor(limit * 0.4), 'end'), original.length]];
     keep.forEach(([start, end], index) => {

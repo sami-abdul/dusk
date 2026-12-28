@@ -3,7 +3,7 @@ import {
   type AnswerEffect, type AskItem, type AskItemKind, type AskReading, type Brought, type Needed, type NeedsOperatorItem, type NextNeeded, type OfferedAnswer, type OfferedDefault,
   type Priority,
 } from '@dusk/shared/types';
-import { ownDefault, proposedDefaultAction, saysNoDefault } from '@dusk/shared/decision-policy';
+import { OBJECTION, ownDefault, proposedDefaultAction, saysNoDefault } from '@dusk/shared/decision-policy';
 import { hashDecisionItem, itemPrefix, sentWords } from '@dusk/shared/decisions';
 import { ASKS_LEAVE } from '../answers/numbered.js';
 import { asksForPassword } from '../answers/question.js';
@@ -56,6 +56,7 @@ export interface ReadAsk extends Pick<AskReading, 'title' | 'needsYou'> {
   /** The marks of these asks. A reading from before a card showed what was read has none, and was made with the items of the rules alone. */
   marks?: string[];
   gone: GoneAsk[];
+  ending?: { id: string; digest: string };
   finished: FinishedPiece | null;
   /** The next time that the agent needs the person for something that waits for nothing now. An item has its own `needed`. */
   next: NextNeeded | null;
@@ -400,7 +401,7 @@ class Reader {
     const binds = isAccess || isBinding(this.rules[rule]);
     // That the agent needs the person is its own word there, and no reading takes that back. What only another reading found is none of it.
     if (is === 'no ask') return binds || (isCalledFor && !this.rules[rule].mark) ? [] : [{ rule, settledBy: null }];
-    const settledBy = is === 'settled' && settlingWords(this.question, line, this.question.asked, binds);
+    const settledBy = is === 'settled' && settlingWords(this.question, line, this.question.asked, binds && this.question.verified?.get(rule) !== line);
     return settledBy ? [{ rule, settledBy }] : [];
   }
 
@@ -686,7 +687,21 @@ export function asksForAccess(text: string): boolean {
 export const asksForAccessBefore = (messages: readonly string[]): boolean => messages.some(asksForAccess);
 
 const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault || rule.deadlineAt) || isDecisionItemSensitive(rule) ||
-  asksForPassword([rule]) || ACCESS.test(rule.ask);
+  asksForPassword([rule]) || ACCESS.test(rule.ask) || /\b(?:pay|refund)\b/i.test(rule.ask) || OBJECTION.test(rule.ask) || rule.reading?.default?.waits === false;
+
+/** A quote by the agent needs a second reading for a binding row. Some rows always need the person. */
+export function checkAgentLine(question: AskQuestion, rule: NeedsOperatorItem, line: number) {
+  if (!isBinding(rule) || question.isAccess || asksForPassword([rule]) || ACCESS.test(rule.ask) || asksForAccess(rule.ask)) return;
+  const acts = OBJECTION.test(rule.ask) || rule.reading?.default?.waits === false ||
+    (rule.hasDefault && !saysNoDefault(rule.defaultAction) && !ownDefault(rule)?.rests);
+  if (acts && !(Date.parse(rule.deadlineAt ?? '') <= question.now)) return;
+  const evidence = settlingWords(question, line, question.asked);
+  if (evidence?.by !== 'agent') return;
+  const { message, span } = question.sentences[line - 1];
+  const words = message.text.slice(span.start, span.end);
+  // Never accept a shortened line if it might have omitted a condition.
+  if (words.length <= 1500 && !words.includes('[...]')) return withoutLinksAndKeys(words);
+}
 const askFor = ({ what, to }: { what: keyof typeof BROUGHT_NAMES; to: string | null }): string => {
   if (what === 'link') return 'Give me the whole link.';
   if (what === 'file') return 'Tell me where the file is, with its full path or a link.';

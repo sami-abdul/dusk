@@ -6,6 +6,7 @@ import { draftIdsOf } from '@dusk/shared/drafts';
 import { itemsOf } from '../answers/question.js';
 import type { AnswerReader } from '../answers/reader.js';
 import { BACK_AT, type Store } from '../db.js';
+import { withoutLinksAndKeys } from '../services/automation-llm.js';
 import type { AtOnceAnswer } from '../services/ask-at-once.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import { Endings, type EndingDeps } from './endings.js';
@@ -13,8 +14,9 @@ import { allItems, asksOf } from './laid.js';
 import { lay } from './on-card.js';
 import { outcomeOf, type CardOutcome } from './outcome.js';
 import { askQuestion, givesAccess, MOST, QUESTION_VERSION, type AskQuestion, type PlanAnswer, type ThreadMessage } from './question.js';
-import { readAnswer, readParts, type ReadAsk } from './reading.js';
-import type { AskReadings, ReadingNote } from './readings.js';
+import { checkAgentLine, readAnswer, readParts, type ReadAsk } from './reading.js';
+import { decisions, settlementQuestion } from './settlement.js';
+import { endingHash, type AskReadings, type ReadingNote } from './readings.js';
 import { loose, short } from './words.js';
 
 /** What says whose text goes out, and whether anybody still needs the answer. */
@@ -39,6 +41,7 @@ export interface AskReaderDeps {
   /** Which cards a plan may read about now. None of a group that the person hid. */
   mayRead: () => (card: InboxCard) => boolean;
   read: ReadAskWithPlan;
+  verify?: (prompt: string, about: AboutAsk) => Promise<AtOnceAnswer<unknown>>;
   /** The newest messages of a thread, together with the one that asks, the oldest first. `isCut`: without the one that the agent writes now. */
   conversation: (threadId: string, askMessageId: string) => Promise<{ messages: ThreadMessage[]; isRunning: boolean; isCut?: boolean }>;
   /** By the thread as a card names it, as far as anybody knows it. */
@@ -129,7 +132,7 @@ export class AskReader {
   constructor(private readonly deps: AskReaderDeps) {
     this.readings = deps.store.asksRead;
     this.askedAt = new Map(JSON.parse(deps.store.getMeta('plan_ask_turns') ?? '[]'));
-    if (deps.endings) this.endings = new Endings(deps.store, deps.endings, (id) => this.takeTurn(id), this.stop.signal);
+    if (deps.endings) this.endings = new Endings(deps.store, deps.endings, (id) => this.takeTurn(id), this.stop.signal, () => this.noticed());
     // The person can have looked at these before.
     for (const card of deps.store.listCards('open')) if (isReadable(card)) this.since.set(nameOf(card), 0);
   }
@@ -348,15 +351,43 @@ export class AskReader {
     if (!question) return 'later';
     if (!this.takeTurn(threadId)) return 'later';
     const { workspace, groupId = null } = card;
-    const answer = await this.deps.read(question, { key: `ask\n${nameOf(card)}`, workspace, groupId, signal: this.stop.signal, stillWanted: () => this.isWanted(card) });
+    const about = { key: `ask\n${nameOf(card)}`, workspace, groupId, signal: this.stop.signal, stillWanted: () => this.isWanted(card) };
+    const answer = await this.deps.read(question, about);
     if (this.stop.signal.aborted || ('none' in answer && answer.none === 'stopped')) return 'soon';
     if ('none' in answer && answer.none !== 'unusable') return 'later';
     if (!this.isWanted(card)) return 'soon';
+    const refused = this.readings.refused(threadId, askMessageId);
+    if ('data' in answer && this.deps.verify) {
+      const pairs = guesses.flatMap((rule, index) => {
+        const said = answer.data.guesses.find(({ guess }) => guess === index + 1);
+        if (said?.is !== 'settled' || question.answered.has(index)) return [];
+        const line = checkAgentLine(question, rule, said.line);
+        if (!line) return [];
+        const request = short(withoutLinksAndKeys(parts[index].ask), MOST.guess);
+        const key = endingHash(JSON.stringify([hashDecisionItem(rule), request, line]));
+        return refused.has(key) ? [] : [{ index, key, request, line, number: said.line }];
+      });
+      if (pairs.length) {
+        const prompt = settlementQuestion(question.messages[question.asked].sent.text, pairs);
+        const result = await this.deps.verify(prompt, { ...about, key: 'settle\n' + nameOf(card) }).catch(() => null);
+        if (this.stop.signal.aborted || !this.isWanted(card)) return 'soon';
+        const verdicts = decisions(result && 'data' in result ? result.data : null, pairs.length);
+        const verified = new Map<number, number>();
+        pairs.forEach(({ index, number, key }, i) => {
+          if (verdicts[i] === 'over') verified.set(index, number);
+          if (verdicts[i] === 'open') refused.add(key);
+        });
+        question.verified = verified;
+      }
+    }
     const reading = !('data' in answer) ? null : isInParts ? readParts(answer.data, question, guesses, own) : readAnswer(answer.data, question, guesses);
     const read = reading && 'items' in reading ? { marks: marksOf(found), ...(isAccess ? withoutPersonsWords(reading, question) : reading) } : null;
+    if (read) {
+      if (upTo !== askMessageId && read.askedIn.includes(upTo)) read.ending = { id: upTo, digest: endingHash(thread.messages.at(-1)!.text) };
+    }
     const by = 'data' in answer ? answer.by : '';
     // What the agent writes now is read once it stops, also when T3 then names no later time.
-    this.readings.put({ threadId, askMessageId, asks, upTo, activity: thread.isCut ? null : activity?.at ?? '', readAt, by }, read);
+    this.readings.put({ threadId, askMessageId, asks, upTo, activity: thread.isCut ? null : activity?.at ?? '', readAt, by }, read, refused);
     // What the agent writes just now can ask the same once more, or take back what it wrote before.
     if (read) this.write(card, read, { by, readAt }, !thread.isCut);
     return 'done';
@@ -380,6 +411,12 @@ export class AskReader {
       isPutOff: (mark) => answers.isPutOff(card, mark),
       isKept: answers.keptBy(card) !== undefined,
       givesDay: (mark, messageId) => !isForOther(card, messageId) && !answers.tookBack(card, mark, messageId),
+      pending: (messageId) => {
+        if (reading.ending?.id !== messageId || !this.endings?.pending(card.threadId, messageId, reading.ending.digest)) return false;
+        // A newer run or a change of consent can end the wait without adding a card.
+        this.beside.delete(nameOf(filed));
+        return true;
+      },
       cardOf: (messageId) => store.getCardByAsk(card.threadId, messageId),
     });
     const { closes, folds, needsYou } = settles ? outcome : { closes: null, folds: [], needsYou: true };

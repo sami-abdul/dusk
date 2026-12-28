@@ -55,6 +55,9 @@ export class AskReadings {
       reading_json TEXT,
       PRIMARY KEY (thread_id, ask_message_id)
     )`);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('ask_readings') WHERE name = 'refused'").get()) {
+      db.exec('ALTER TABLE ask_readings ADD COLUMN refused TEXT');
+    }
     for (const row of db.prepare(`SELECT thread_id, ask_message_id, asks, up_to, activity, read_at, by_plan, ${LOST_A_DAY} AS lost FROM ask_readings`).all() as Row[]) {
       this.notes.set(nameOf(row.thread_id, row.ask_message_id), {
         threadId: row.thread_id, askMessageId: row.ask_message_id, asks: row.asks, readAt: row.read_at, by: row.by_plan,
@@ -90,13 +93,20 @@ export class AskReadings {
     return row?.json ? JSON.parse(row.json) as ReadAsk : null;
   }
 
-  put(note: ReadingNote, reading: ReadAsk | null): void {
+  /** An unusable later reading must not erase a refusal. Store only hashes, never the text. */
+  refused(threadId: string, askMessageId: string): Set<string> {
+    const row = this.db.prepare('SELECT refused FROM ask_readings WHERE thread_id = ? AND ask_message_id = ?').get(threadId, askMessageId);
+    return new Set(row?.refused ? JSON.parse(String(row.refused)) : []);
+  }
+
+  put(note: ReadingNote, reading: ReadAsk | null, refused?: ReadonlySet<string>): void {
     const { threadId, askMessageId, asks, upTo, activity, readAt, by } = note;
-    this.db.prepare(`INSERT INTO ask_readings (thread_id, ask_message_id, asks, up_to, activity, read_at, by_plan, reading_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    this.db.prepare(`INSERT INTO ask_readings (thread_id, ask_message_id, asks, up_to, activity, read_at, by_plan, reading_json, refused)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (thread_id, ask_message_id) DO UPDATE SET asks = excluded.asks, up_to = excluded.up_to, activity = excluded.activity,
-        read_at = excluded.read_at, by_plan = excluded.by_plan, reading_json = excluded.reading_json`)
-      .run(threadId, askMessageId, asks, upTo, activity, readAt, by, reading && JSON.stringify(reading));
+        read_at = excluded.read_at, by_plan = excluded.by_plan, reading_json = excluded.reading_json,
+        refused = COALESCE(excluded.refused, ask_readings.refused)`)
+      .run(threadId, askMessageId, asks, upTo, activity, readAt, by, reading && JSON.stringify(reading), refused?.size ? JSON.stringify([...refused]) : null);
     this.notes.set(nameOf(threadId, askMessageId), note);
   }
 

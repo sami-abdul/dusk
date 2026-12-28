@@ -11,7 +11,7 @@ import { namedDay } from './needed.js';
 import { loose, SentText, short, type Span } from './words.js';
 
 /** Goes up with every change of the words or the shape below, so that an old reading is not taken for a new one. */
-export const QUESTION_VERSION = 6;
+export const QUESTION_VERSION = 7;
 
 /** A message of the thread, as T3 has it. `other`: another agent or a program wrote it, not the person. */
 export interface ThreadMessage { unknownPrevious?: boolean; askedForSecret?: boolean; runId?: string | null; id: string; by: 'agent' | 'person' | 'other'; text: string; at: string | null }
@@ -122,6 +122,7 @@ type Answers = Record<string, { text: string; answeredAt: string; said?: string 
 export interface AskQuestion {
   now: number;
   answered: Set<number>;
+  verified?: ReadonlyMap<number, number>;
   prompt: string;
   /** What went along of the conversation, the oldest first. */
   messages: SentMessage[];
@@ -211,7 +212,7 @@ export function askQuestion(
   const links: string[] = [];
   const kept = new Map<number, SentMessage>();
   let left = MOST.characters;
-  const keep = (index: number, limit: number) => {
+  const keep = (index: number, limit: number, focus?: number) => {
     const { [index]: message } = thread;
     // Tools can push a password request out of T3's history. Keep earlier bare replies out of both
     // the check of the ending and the reading of its card. Answers after the question still count.
@@ -219,7 +220,7 @@ export function askQuestion(
       ? '[redacted]' : withoutSecrets(message.text, isPasswordAsked[index], index < place);
     // Leave room for the omission mark. Redactions can be longer than the original.
     const before = links.length;
-    const sent = new SentText(text, links, index === place ? MOST.asked : text.length > limit ? limit - 7 : limit);
+    const sent = new SentText(text, links, index === place ? MOST.asked : text.length > limit ? limit - (focus === undefined ? 7 : 14) : limit, focus);
     if (sent.text.length > limit) {
       links.length = before;
       return;
@@ -229,13 +230,17 @@ export function askQuestion(
   };
   keep(place, left);
   if (!kept.has(place)) return null;
-  const selected = messagesForAsk(thread, place);
-  for (const index of selected) {
-    if (kept.size >= MOST.messages || left < MOST.least) break;
+  const selected = messagesForAsk(thread, place, guesses.map(({ ask }) => ask));
+  const fits = selected.length <= left;
+  for (const index of selected.order) {
+    if (index < place && kept.size >= MOST.messages) break;
     if (index === place || !thread[index].text.trim()) continue;
     const { by } = thread[index];
-    const limit = by === 'agent' ? MOST.agent : by === 'other' ? 200 : MOST.other;
-    keep(index, Math.min(left, limit));
+    const focus = !fits || by === 'other' ? selected.focus.get(index) : undefined;
+    const limit = index < place ? by === 'agent' ? MOST.agent : by === 'other' ? 200 : MOST.other
+      : by === 'other' ? 80 : fits ? left : focus !== undefined || by === 'person' ? 1500 : MOST.agent;
+    if (left < MOST.least && (!fits || index < place)) break;
+    keep(index, Math.min(left, limit), focus);
   }
   const order = [...kept.keys()].sort((a, b) => a - b);
   const messages = order.map((index) => kept.get(index)!);
