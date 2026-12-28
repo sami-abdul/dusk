@@ -101,7 +101,10 @@ export function createZohoAccount({ connectorStore, tokenStore, sessions, againM
     connectorStore.upsertConnector({ ...state, metadata: { ...state.metadata, zoho: after } });
   };
 
-  /** Until when Zoho wants to be left alone, whoever had asked. What runs by itself heeds it, and what the person presses is tried. */
+  /**
+   * Until when Zoho wants to be left alone, whoever had asked. What runs by itself heeds it, and what the person presses is tried.
+   * Of several pauses the longest one counts, and one that an account from before was told is not for this one.
+   */
   let rest: { generation: number; until: number } | null = null;
   const restMs = (generation: number): number => (rest?.generation === generation ? Math.max(0, rest.until - now()) : 0);
   const askAgain = (): void => { rest = null; };
@@ -111,7 +114,9 @@ export function createZohoAccount({ connectorStore, tokenStore, sessions, againM
     try {
       return await sessions.use(ZOHO_MAIL, generation, (token) => zohoAsk(deps, token.signIn.resource, token.accessToken)(path, options), options?.body !== undefined);
     } catch (error) {
-      if (error instanceof ServiceError && error.problem === 'busy') rest = { generation, until: now() + (error.waitMs ?? 0) };
+      if (error instanceof ServiceError && error.problem === 'busy' && generation === connectorStore.getGeneration(ZOHO_MAIL)) {
+        rest = { generation, until: now() + Math.max(restMs(generation), error.waitMs ?? 0) };
+      }
       throw error;
     }
   };

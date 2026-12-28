@@ -37,6 +37,58 @@ describe('A mailbox that wants to be left alone', () => {
     expect((await row()).intake).toMatchObject({ state: 'read' });
   });
 
+  it('is asked nothing more by a reading of the Inbox that is under way', async () => {
+    await connected();
+    zoho.requests.length = 0;
+    zoho.instead = async ({ path }) => {
+      if (path.endsWith('/folders')) return tooMany;
+      // The look hears it while the Inbox waits for its first list.
+      if (path.endsWith('/messages/view')) await ask();
+      return undefined;
+    };
+    await look();
+    expect(zoho.requests.map(({ path }) => path.split('/').at(-1))).toEqual(['view', 'folders']);
+    expect(readsInbox()).toBe(false);
+  });
+
+  it('is left alone for the longest pause that it asked for', async () => {
+    await connected();
+    // Both questions are out before the first answer comes.
+    let [count, open] = [0, () => {}];
+    const both = new Promise<void>((resolve) => { open = resolve; });
+    zoho.instead = async () => {
+      const isFirst = ++count === 1;
+      if (count === 2) open();
+      await both;
+      if (!isFirst) await new Promise((resolve) => { setTimeout(resolve, 20); });
+      return isFirst ? tooMany : { status: 429 };
+    };
+    await Promise.all([ask(), ask()]);
+    zoho.instead = undefined;
+    wait(2 * MINUTE);
+    expect(await ask()).toMatchObject({ status: 429, retryAfterMs: 480_000 });
+  });
+
+  it('keeps its pause when an answer for the sign-in before it comes late', async () => {
+    await connected();
+    let [answer, isOut] = [() => {}, () => {}];
+    const [late, out] = [new Promise<void>((resolve) => { answer = resolve; }), new Promise<void>((resolve) => { isOut = resolve; })];
+    zoho.instead = async () => {
+      isOut();
+      await late;
+      return { status: 429 };
+    };
+    const before = ask().catch(() => null);
+    await out;
+    zoho.instead = undefined;
+    await connect();
+    zoho.instead = () => tooMany;
+    await ask();
+    answer();
+    await before;
+    expect(await ask()).toMatchObject({ status: 429, retryAfterMs: 600_000 });
+  });
+
   it('is asked when the person wants it read now, and after a new sign-in', async () => {
     await paused('look');
     await bench.sync.checkAgain('linked:zoho-mail');

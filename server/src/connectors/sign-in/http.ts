@@ -145,10 +145,10 @@ export function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
-/** A JSON object, or null for anything else. */
-export function parseRecord(body: string): Record<string, unknown> | null {
+/** A JSON object, or null for anything else. `revive` is what JSON.parse takes. */
+export function parseRecord(body: string, revive?: Parameters<typeof JSON.parse>[1]): Record<string, unknown> | null {
   try {
-    return asRecord(JSON.parse(body));
+    return asRecord(JSON.parse(body, revive));
   } catch {
     return null;
   }

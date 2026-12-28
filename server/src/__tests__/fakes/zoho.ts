@@ -220,7 +220,7 @@ export class FakeZoho {
 
   private row(mail: FakeMail, hasTo: boolean): Record<string, unknown> {
     return {
-      messageId: mail.id, folderId: mail.folder, ...(mail.thread ? { threadId: mail.thread, threadCount: '2' } : {}), receivedTime: String(mail.at), sentDateInGMT: String(mail.at),
+      messageId: mail.id, folderId: mail.folder, ...(mail.thread ? { threadId: mail.thread, threadCount: String(this.mails.filter(({ thread }) => thread === mail.thread).length) } : {}), receivedTime: String(mail.at), sentDateInGMT: String(mail.at),
       fromAddress: mail.from, sender: mail.sender, ...(hasTo ? { toAddress: mail.to.replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;') } : {}), ccAddress: mail.cc || 'Not Provided',
       subject: mail.subject, summary: mail.html.replace(/<[^>]*>/g, ' ').trim().slice(0, 100), status: mail.unread ? '0' : '1', ...mail.odd,
     };

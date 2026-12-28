@@ -16,6 +16,9 @@ const ago = (minutes: number) => Date.now() - minutes * MINUTE;
 /** An opened mail between the person, who has an address at Studio here, and Lee of Northwind. */
 const mail = (over: Parameters<typeof zoho.mail>[0] = {}) => zoho.mail({ from: 'lee@northwind.example', sender: 'Lee Novak', to: '"Robin Vale"<robin@studio.example>', subject: 'The shop', text: TEXT, unread: false, at: ago(HOUR / MINUTE), ...over });
 const sent = (over: Parameters<typeof zoho.mail>[0] = {}) => mail({ folder: SENT, from: 'robin@studio.example', sender: 'Robin Vale', to: '"Lee Novak"<lee@northwind.example>', ...over });
+const isDetails = ({ path }: ZohoRequest) => path.endsWith('/details');
+/** Zoho's own answer to this, with other data in it. */
+const answered = (data: unknown) => ({ body: { status: { code: 200, description: 'success' }, data } });
 const isText = ({ path }: ZohoRequest) => path.endsWith('/content');
 const isSearch = ({ path }: ZohoRequest) => path.endsWith('/messages/search');
 const isTalk = ({ query }: ZohoRequest) => query.has('threadId');
@@ -107,6 +110,7 @@ describe('Whose a Zoho mail is', () => {
   it.each([
     ['its sender', { from: 'ada@contoso.example' }], ['a recipient', { to: '"Birch, Ada"<ada@contoso.example>,"Robin Vale"<robin@studio.example>' }],
     ['a copy', { cc: 'ada@contoso.example' }], ['the name of a recipient', { cc: '"Ada (Contoso)"<ada@gmail.com>' }], ['its subject', { subject: 'Contoso' }],
+    ['an address behind the words that Zoho has for nobody', { cc: '"Not Provided" <ada@contoso.example>' }],
   ])('shows no mail that %s gives to another client, and reads no text of it', async (_what, over) => {
     await mailbox();
     for (const isListed of [false, true]) {
@@ -125,6 +129,39 @@ describe('Whose a Zoho mail is', () => {
     mail({ thread: TALK });
     mail({ thread: TALK, text: 'Fine.', cc: 'ada@contoso.example', at: ago(1) });
     expect([await search('production'), await search('production', cardOf('contoso'))]).toEqual([[], []]);
+  });
+
+  it('looks at the conversation anew before a text is used, also when it was read a moment ago', async () => {
+    await mailbox();
+    const first = mail({ thread: TALK, at: ago(9) });
+    const alone = mail({ subject: 'Alone' });
+    const here = place();
+    expect((await here.search('production', never)).hits).toHaveLength(2);
+    // Somebody answers each of them, with Contoso in copy.
+    mail({ thread: TALK, text: 'Fine.', cc: 'ada@contoso.example', at: ago(0) });
+    alone.thread = '8000000000002';
+    mail({ thread: alone.thread, text: 'Fine.', cc: 'ada@contoso.example', at: ago(0) });
+    expect([await here.open(`${TALK}\n${first.id}`, never), await here.open(`${alone.id}\n${alone.id}`, never)]).toEqual([[], []]);
+    expect((await here.search('production', never)).hits).toEqual([]);
+  });
+
+  it('reads no text when a mail came into the conversation while others were read', async () => {
+    await mailbox();
+    const all = [4, 3, 2, 1].map((n) => mail({ thread: TALK, at: ago(n * 10) }));
+    zoho.afterRead = (one) => { if (one === all[0]) mail({ thread: TALK, text: 'Fine.', cc: 'ada@contoso.example', at: ago(0) }); };
+    expect(await fails(search('production'))).toBeInstanceOf(PlaceUnread);
+    expect(texts(all[3])).toBe(0);
+  });
+
+  it('knows the conversation of a mail by an ID with more digits than a number holds', async () => {
+    await mailbox();
+    const thread = '1709876190693100009';
+    mail({ thread, text: 'Fine.', cc: 'ada@contoso.example', at: ago(90) });
+    mail({ thread });
+    zoho.instead = (request) => (isSearch(request) ? { body: `{"status":{"code":200},"data":[${zoho.mails.map(({ id, folder }) => `{"messageId":"${id}","folderId":"${folder}","threadId":${thread},"subject":"The shop","status":"read"}`).join()}]}` } : undefined);
+    expect(await search('production')).toEqual([]);
+    zoho.mails[0].cc = '';
+    expect(await search('production')).not.toEqual([]);
   });
 
   it('counts a mail as not read when nobody can say who got it', async () => {
@@ -176,6 +213,39 @@ describe('What stays out of a look at Zoho', () => {
     expect(JSON.stringify(await search('harbour lamp'))).toContain('harbour');
   });
 
+  it('keeps back an answer when Zoho counts more mails than it lists', async () => {
+    await mailbox();
+    const asked = sent({ thread: TALK, text: QUESTION });
+    mail(answer());
+    zoho.instead = (request) => {
+      if (!isTalk(request)) return undefined;
+      const { data } = (zoho as unknown as { reply(one: ZohoRequest): { body: { data: { messageId: string }[] } } }).reply(request).body;
+      return answered(data.filter(({ messageId }) => messageId !== asked.id));
+    };
+    expect(await place().search('harbour lamp', never)).toMatchObject({ hits: [], incomplete: 'the older messages' });
+  });
+
+  it('shows of an unread mail no word that can be a password, and nothing of one that answers a mail in no list', async () => {
+    await mailbox();
+    const one = mail({ text: 'For production it is harbour-7-lamp', quote: `<blockquote>${QUESTION}</blockquote>`, unread: true });
+    expect((await openFirst(place(), 'production'))[0].text).toMatch(/^For production it is \S*redacted\S*$/);
+    one.subject = 'Re: The shop';
+    one.html = '<div>It runs in production.</div>';
+    expect(await search('production')).toEqual([]);
+    // With the mail that it answers it shows.
+    one.thread = TALK;
+    sent({ thread: TALK, text: 'Where does it run?', at: ago(90) });
+    expect((await search('production')).map(({ around }) => around)).toEqual(['It runs in production.']);
+  });
+
+  it('takes the first lines of a sent mail for nobody\'s words, since they can be a quote', async () => {
+    await mailbox();
+    const one = sent({ unread: true });
+    expect(await search('production')).toMatchObject([{ by: 'other', who: null }]);
+    one.unread = false;
+    expect(await search('production')).toMatchObject([{ by: 'person' }]);
+  });
+
   it('shows neither a one-time code nor a link that signs somebody in', async () => {
     await mailbox();
     mail({ subject: 'Your one-time code', text: 'For production: 482913' });
@@ -222,6 +292,29 @@ describe('A look and unread mails', () => {
     expect(other.unread).toBe(true);
   });
 
+  it('looks at the mark once more right before each text', async () => {
+    await mailbox();
+    zoho.marks = true;
+    const alone = mail({ text: LONG });
+    const all = [4, 3, 2, 1].map((n) => mail({ thread: TALK, text: LONG, at: ago(n * 10) }));
+    // The person marks both as unread while the first text is read.
+    zoho.afterRead = (one) => { if (one === all[0]) all[3].unread = true; };
+    zoho.instead = (request) => { if (isDetails(request) && request.path.includes(alone.id)) alone.unread = true; return undefined; };
+    expect(await search('production')).toHaveLength(5);
+    expect([texts(all[0]), ...[alone, all[3]].flatMap((one) => [one.unread, texts(one)])]).toEqual([1, true, 0, true, 0]);
+  });
+
+  it('opens nothing by a list of unread mails that lacks one', async () => {
+    await mailbox();
+    const [opened, unread] = [mail({ thread: TALK, at: ago(90) }), mail({ thread: TALK, unread: true })];
+    zoho.instead = (request) => (request.query.get('status') === 'unread' ? answered([]) : undefined);
+    await search('production');
+    expect([texts(opened), texts(unread)]).toEqual([0, 0]);
+    zoho.instead = undefined;
+    await search('production');
+    expect([texts(opened), texts(unread)]).toEqual([1, 0]);
+  });
+
   it('believes that a mail is opened only when both lists of Zoho say so', async () => {
     await mailbox();
     const one = mail({ thread: TALK, text: LONG, unread: true, odd: { status: '1' } });
@@ -239,7 +332,10 @@ describe('When Zoho answers in another way', () => {
     ['an error with the status 200 for a text', (request) => (isText(request) ? fault : undefined)],
     ['no list', (request) => (isSearch(request) ? { body: { status: { code: 200, description: 'success' }, data: {} } } : undefined)],
     ['a mail without an ID', (request) => (isSearch(request) ? { body: { status: { code: 200, description: 'success' }, data: [{ folderId: SENT }] } } : undefined)],
-    ['an ID that lost its last digits', (request) => (isSearch(request) ? { body: '{"status":{"code":200},"data":[{"messageId":1709876190693100009,"folderId":"9000000002001"}]}' } : undefined)],
+    ['an ID that lost its last digits', (request) => (isSearch(request) ? { body: '{"status":{"code":200},"data":[{"messageId":1.7098761906931e18,"folderId":"9000000002001"}]}' } : undefined)],
+    ['an error beside an empty list', (request) => (isSearch(request) ? { body: { status: { code: 200, description: 'success' }, error: 'TRY_LATER', data: [] } } : undefined)],
+    ['a failure with an empty list', (request) => (isSearch(request) ? { body: { status: { code: 200, description: 'Failure' }, data: [] } } : undefined)],
+    ['drafts without an ID', ({ path }) => (path.endsWith('/folders') ? answered([{ folderId: TRASH, folderType: 'Trash' }, { folderId: SPAM, folderType: 'Spam' }, { folderType: 'Drafts' }]) : undefined)],
     ['an error for a conversation', (request) => (isTalk(request) ? fault : undefined)],
     ['no answer', (request) => (isSearch(request) ? { breaks: true } : undefined)],
   ])('counts %s as a failed read', async (_what, instead) => {
@@ -249,6 +345,26 @@ describe('When Zoho answers in another way', () => {
     expect(await fails(search('production'))).toBeInstanceOf(PlaceUnread);
     zoho.instead = undefined;
     expect(await search('production')).toHaveLength(1);
+  });
+
+  it('takes no text that belongs to another mail, and says what is missing', async () => {
+    await mailbox();
+    const one = mail();
+    zoho.instead = (request) => (isText(request) ? answered({ messageId: 1_700_000_000_999, content: 'Secret plans for production.' }) : undefined);
+    const here = place();
+    const NOT_GIVEN = 'the rest of a mail that Zoho did not hand out';
+    expect(await openFirst(here, 'production')).toMatchObject([{ text: TEXT, incomplete: NOT_GIVEN }]);
+    // The same for one that is gone when it is opened.
+    zoho.mails = [];
+    expect(await here.open(`${one.id}\n${one.id}`, never)).toMatchObject([{ text: TEXT, incomplete: NOT_GIVEN }]);
+  });
+
+  it('reads a mail whose details name no conversation, as on the page of Zoho', async () => {
+    await mailbox();
+    const one = mail({ thread: TALK });
+    zoho.instead = (request) => (isDetails(request) ? answered({ messageId: one.id, folderId: one.folder, status: '1', toAddress: one.to, ccAddress: 'Not Provided' }) : undefined);
+    expect(await search('production')).toHaveLength(1);
+    expect(texts(one)).toBe(1);
   });
 
   it('counts a conversation as not read whose list does not hold the mail that was found, or that has more than 300', async () => {

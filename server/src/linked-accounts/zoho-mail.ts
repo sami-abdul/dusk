@@ -153,14 +153,17 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
   const look = async (generation: number, signal?: AbortSignal): Promise<LinkedReadResult> => {
     const notes = deps.zoho.notes();
     if (!notes) throw new ServiceError('gone');
-    // A look for something else may have heard that Zoho wants to be left alone.
-    const restMs = deps.zoho.restMs(generation);
-    if (restMs > 0) throw new ServiceError('busy', restMs);
     if (memory?.generation !== generation) {
       memory = { generation, known: new Map(), failures: new Map(), sent: new Map(), sentFrom: Infinity, newestSent: null, sentAgainAt: 0, deepAt: 0 };
     }
     const mind = memory;
-    const ask = deps.zoho.ask(generation);
+    const askZoho = deps.zoho.ask(generation);
+    // Before each question, since a look for something else may have heard meanwhile that Zoho wants to be left alone.
+    const ask: ZohoAsk = async (path, options) => {
+      const restMs = deps.zoho.restMs(generation);
+      if (restMs > 0) throw new ServiceError('busy', restMs);
+      return askZoho(path, options);
+    };
     const { mailbox, inbox: inboxFolder, sent: sentFolder } = notes;
     const own = new Set(notes.own);
     const isOwn = (mail: ZohoListed) => addressesIn(mail.from).some((address) => own.has(address));
