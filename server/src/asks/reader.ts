@@ -385,25 +385,43 @@ export class AskReader {
         question.verified = verified;
       }
     }
-    const reading = !('data' in answer) ? null : isInParts ? readParts(answer.data, question, guesses, own) : readAnswer(answer.data, question, guesses);
-    const read = reading && 'items' in reading ? { marks: marksOf(found), ...(isAccess ? withoutPersonsWords(reading, question) : reading) } : null;
-    if (read && this.deps.endings?.canRead()) read.askedIn.forEach((id, i) => {
-      if (id === askMessageId || read.ofRules.some((places) => places.includes(i)) || this.deps.store.getCardByAsk(threadId, id)) return;
-      const message = later.find((m) => m.id === id && m.by === 'agent');
-      const quote = read.items[i].reading!.quote;
-      if (!message || !quote || !message.text.includes(quote)) return;
-      const digest = endingHash(message.text);
-      const known = this.readings.discovery(threadId, id, digest);
-      if (known?.handed || known?.quote === '') return;
-      this.readings.remember(threadId, id, digest, known?.quote ?? quote, true);
-      this.deps.endings?.found?.(threadId, id, message.text);
-    });
+    const interpret = () => {
+      const reading = !('data' in answer) ? null : isInParts ? readParts(answer.data, question, guesses, own) : readAnswer(answer.data, question, guesses);
+      return reading && 'items' in reading ? { marks: marksOf(found), ...(isAccess ? withoutPersonsWords(reading, question) : reading) } : null;
+    };
+    let read = interpret();
+    let retry = false;
+    if (read && this.endings && this.deps.endings?.canRead()) {
+      const { askedIn, ofRules } = read;
+      const ids = new Set(askedIn.filter((_, i) => !ofRules.some((places) => places.includes(i))));
+      let checks = 0;
+      for (const message of later.toReversed()) {
+        const { id, text } = message;
+        if (message.by !== 'agent' || !ids.has(id) || this.deps.store.getCardByAsk(threadId, id)) continue;
+        const digest = endingHash(text);
+        if (!this.readings.discovery(threadId, id, digest) && checks++ < 2) {
+          await this.endings.check({ threadId, id, digest, workspace, groupId, at: Date.parse(message.at ?? ''),
+            current: about.stillWanted, contains: (quote) => text.includes(quote), found: () => {},
+            conversation: async () => thread.messages.slice(0, thread.messages.indexOf(message) + 1) }, true);
+          if (this.stop.signal.aborted || !this.isWanted(card)) return 'soon';
+          if (this.deps.store.getCardByAsk(threadId, id)) continue;
+        }
+        const known = this.readings.discovery(threadId, id, digest);
+        if (!known) retry = this.deps.endings.canRead();
+        else if (known.quote && !known.handed && this.deps.endings.canRead()) {
+          this.readings.remember(threadId, id, digest, known.quote, true);
+          this.deps.endings.found?.(threadId, id, text);
+        }
+      }
+      // An empty quote now excludes the point through question.past.
+      if (checks) read = interpret();
+    }
     const by = 'data' in answer ? answer.by : '';
-    // What the agent writes now is read once it stops, also when T3 then names no later time.
-    this.readings.put({ threadId, askMessageId, asks, upTo, activity: thread.isCut ? null : activity?.at ?? '', readAt, by }, read, refused);
+    // Keep the buttons even when a check failed. An empty cursor lets the same conversation be read after the pause.
+    this.readings.put({ threadId, askMessageId, asks, upTo: retry ? '' : upTo, activity: thread.isCut || retry ? null : activity?.at ?? '', readAt, by }, read, refused);
     // What the agent writes just now can ask the same once more, or take back what it wrote before.
     if (read) this.write(card, read, { by, readAt }, !thread.isCut);
-    return 'done';
+    return retry ? 'later' : 'done';
   }
 
   // ---- What it does to the card ----

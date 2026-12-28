@@ -1477,8 +1477,8 @@ describe('when another message settles a dated request', () => {
 
 it.each(['person', 'none', 'disabled', 'schedule', 'offer', 'restart', 'failed', 'reopened'])('keeps a later point until accounted for, %s', async (kind) => {
   const found = vi.fn();
-  const box = inbox({ endings: { canRead: () => kind !== 'disabled', mayRead: () => () => true, candidates: () => [], read: vi.fn(), found } });
   const text = 'Dark or light green?';
+  const box = inbox({ endings: { canRead: () => kind !== 'disabled', mayRead: () => () => true, candidates: () => [], read: async () => ({ data: { quote: text }, by: 'plan' }), found } });
   const key = ['shop', 'message-2', endingHash(text)] as const;
   if (kind === 'none') box.store.asksRead.remember(...key, '');
   const card = await shop(box, [['person', 'Both are done.'], text, [kind === 'person' ? 'person' : 'other', 'Check it.']],
@@ -1570,3 +1570,45 @@ it.each(['The door code.', 'The PIN of the till.', 'The six-digit code from your
     expect(verify).toHaveBeenCalledTimes(isPrivate ? 0 : 1);
     expect(box.asked[0].question.prompt + JSON.stringify(verify.mock.calls)).not.toContain('cedar');
   });
+
+it.each(['failed', 'invalid', 'full', 'off'])('keeps the buttons and backs off when the ending check is %s', async (kind) => {
+  const text = 'Only the owner can unlock the shelf.';
+  let ready = false;
+  const read = vi.fn(async () => ready ? { data: { quote: '' }, by: 'plan' } : kind === 'invalid'
+    ? { data: { quote: 'Not in that message.' }, by: 'plan' } : { none: 'failed' as const, why: 'busy' });
+  const box = inbox({ endings: { canRead: () => kind !== 'off', mayRead: () => () => true, candidates: () => [], read } });
+  const start = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  try {
+    if (kind === 'full') box.store.setMeta('plan_checked_endings', JSON.stringify(Array(12).fill(start)));
+    const card = await shop(box, [text]);
+    await box.says((at) => [
+      item(at('Which colour'), { guesses: [1], ask: 'Which colour?', answers: [{ says: 'green', effect: 'here' }, { says: 'blue', effect: 'here' }] }),
+      item(at(text), { kind: 'do', ask: 'Unlock the shelf.' }),
+    ]);
+    expect(withReading(box.now(card)).items[0].reading?.answers.map((a) => a.says)).toEqual(['green', 'blue']);
+    expect(box.store.asksRead.ending('shop', 'message-1', endingHash(text))).toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(['off', 'full'].includes(kind) ? 0 : 1);
+    ready = true;
+    box.store.setMeta('plan_checked_endings', '[]');
+    clock.mockReturnValue(start + 119_999);
+    await box.look();
+    expect(box.asked).toHaveLength(1);
+    clock.mockReturnValue(start + 120_000);
+    await box.look();
+    expect(box.asked).toHaveLength(kind === 'off' ? 1 : 2);
+    if (kind === 'off') return;
+    await box.says((at) => [item(at(text), { kind: 'do' })]);
+    expect(box.store.asksRead.ending('shop', 'message-1', endingHash(text))).toBe('');
+  } finally { clock.mockRestore(); }
+});
+
+it('checks at most two later messages, newest first, stopping each conversation there', async () => {
+  const rows = ['The owner must call.', 'The gate is locked.', 'The order needs a clerk.'];
+  const read = vi.fn(async (_prompt: string) => ({ data: { quote: '' }, by: 'plan' }));
+  const box = inbox({ endings: { canRead: () => true, mayRead: () => () => true, candidates: () => [], read } });
+  const card = await shop(box, ['Both are done.', ...rows]);
+  await box.says((at) => ({ ...BOTH(at), items: rows.map((row) => item(at(row), { ask: row })) }));
+  expect(read.mock.calls.map(([prompt]) => JSON.parse(prompt.split('\n').at(-1)!).at(-1).text)).toEqual(rows.slice(1).reverse());
+  expect(box.now(card).status).toBe('open');
+});

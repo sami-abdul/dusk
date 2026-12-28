@@ -29,5 +29,9 @@ A new reading SHALL keep answered rows settled. The plan SHALL see each row by i
 #### Scenario: A new question
 - **WHEN** a reading finds a new request in a later agent message and no card waits for it or shows it
 - **THEN** the earlier card stays intact until the person writes again, the check finds nothing in those exact words or the request gets a card. An offer holds nothing
-- **AND** with consent to check missed questions, Dusk saves the quote for that message without asking again. Only a request handed over by message ID can stand beside the earlier card. Both can stay open through a restart
-- **AND** without consent the earlier card stays. A scheduled run changes nothing
+- **AND** with consent to check missed questions, Dusk checks at most two messages per reading, newest first. Only the ending check can supply a verified quote. Readings of the same ending share the check and its cost. Only a request handed over by message ID can stand beside the earlier card. Both can stay open through a restart
+- **AND** without consent the earlier card stays and no retry runs. A scheduled run changes nothing
+
+#### Scenario: The check cannot answer
+- **WHEN** the check has no room, fails or returns words outside the message
+- **THEN** Dusk saves the reading and shows its buttons, dates and texts. It keeps the card open, saves no verdict and retries after the usual pause
