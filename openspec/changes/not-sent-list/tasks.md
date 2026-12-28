@@ -6,4 +6,4 @@
 
 ## 2. Checks
 - [x] 2.1 Test each kind of end with typed words and with a message that stopped, a card on screen, a card that left the page's list, one that opened again, and an unknown reason.
-- [ ] 2.2 Before and after pictures from made-up data.
+- [x] 2.2 Before and after pictures from made-up data.
