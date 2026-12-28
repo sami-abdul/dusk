@@ -46,7 +46,7 @@ The result of a look SHALL stay with the item. Dusk SHALL look again only when a
 - **THEN** no second look begins, and the card still shows what the first one found
 
 ### Requirement: Passwords Stay Out Of A Look
-A reply of the person to a message in which the agent asks for a password, a key, a code or a sign-in SHALL go to no plan, at any age. Dusk SHALL go by all that the agent wrote since the person's message before that reply. Where it cannot read that, all that looks like a password, a key or a code in the reply SHALL stay out. One-time codes SHALL stay out wherever they stand. A thread that the person excluded SHALL never be searched.
+After a message in which the agent asks for a password, a key, a code or a sign-in, the next three replies SHALL go to no plan, at any age and also when the agent writes between them. A short reply on a linked T3 that has too few letters to find such a message by SHALL stay out too. Where Dusk cannot read what stood before a reply, all that looks like a password, a key or a code in the reply SHALL stay out. One-time codes SHALL stay out wherever they stand. A thread that the person excluded SHALL never be searched.
 
 #### Scenario: An old password
 - **WHEN** a search finds the reply "It is harbour-7-lamp." below the question for a password

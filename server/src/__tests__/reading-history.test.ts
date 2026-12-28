@@ -1,4 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
+import { asksForAccessBefore } from '../asks/reading.js';
 import { askQuestion } from '../asks/question.js';
 import { loadConfig } from '../config.js';
 import { getThreadTimelineMessagesWithMeta, messagesForReading } from '../collectors/t3.js';
@@ -65,11 +66,25 @@ it.each([report, 'What is the password of the shop?'].map((text, index) => ({ te
     })) }),
   });
   for (const { messages: lines } of [page!, await linked.forReading(24, 'ask')]) {
-    expect(lines.map(({ id }) => id)).toContain('request');
+    if (lines === page!.messages) expect(lines.map(({ id }) => id)).not.toContain('request');
     const question = askQuestion(lines.map(({ id, role, text, createdAt }) => ({
-      id, at: createdAt, text, by: role === 'assistant' ? 'agent' : id.startsWith('scheduled-') ? 'other' : 'person',
+      id, at: createdAt, text, askedForSecret: lines === page!.messages && asksForAccessBefore(page!.earlier.get(id) ?? []), by: role === 'assistant' ? 'agent' : id.startsWith('scheduled-') ? 'other' : 'person',
     })), 'ask')!;
     expect(question.messages.find(({ id }) => id === 'last')?.text).toBe(access ? '[redacted]' : answer);
     expect(question.messages.find(({ id }) => id === 'first')?.text).toBe('Green for the menu.');
   }
+});
+
+it('keeps a reply when 150 earlier agent messages have turn items', async () => {
+  const local = ownHistory();
+  const messages = [
+    said('ask', 'assistant', 'Which colour?', 0),
+    ...Array.from({ length: 150 }, (_, i) => said('update-' + i, 'assistant', 'Still checking.', i + 1)),
+    { ...said('reply', 'user', 'Use the green one.', 151), runId: 'choice' },
+    { ...said('end', 'assistant', 'I used green.', 152), runId: 'choice' },
+  ];
+  local.hold(listed('price', 'Colour'), messages, [{ id: 'choice', userMessageId: 'reply', status: 'completed', startedAt: at(151), completedAt: at(152) }]);
+  const page = await messagesForReading({ ...loadConfig(), ...local.config }, 'price', 'ask', 24);
+  expect(page?.messages.map(({ id }) => id)).toContain('reply');
+  expect(page?.messages.at(-1)?.id).toBe('end');
 });

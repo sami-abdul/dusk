@@ -474,12 +474,13 @@ const allKept = ({ store }: Inbox) => JSON.stringify([store.db.prepare('SELECT *
 it.each<[what: string, card: Partial<InboxCard>, said: string]>([
   ['an access is asked for', { kind: 'auth_grant' }, 'It is harbour-7-lamp.'],
   ['an ask wants a password', { items: [rule('What is the password of the till?'), TWO[1]] }, 'Sure, take harbour-7-lamp for both.'],
-])('keeps no word of the person when %s', async (_what, given, said) => {
+])('keeps private words out when %s', async (_what, given, said) => {
   const box = inbox();
   const card = await shop(box, [['person', `${said} See https://harbour.example/enter`], ['person', 'I need until Tuesday, take harbour-7-lamp meanwhile.']], given);
   const { question } = box.asked[0];
-  expect(question.prompt).not.toMatch(/harbour|I need until|Sure, take/);
-  expect(question.messages.filter(({ by }) => by === 'person').map(({ text }) => text)).toEqual(['[redacted]', '[redacted]']);
+  expect(question.prompt).not.toMatch(/harbour|Sure, take/);
+  if (given.kind === 'auth_grant') expect(question.prompt).toContain('I need until Tuesday, take [redacted] meanwhile.');
+  else expect(question.messages.filter(({ by }) => by === 'person').map(({ text }) => text)).toEqual(['[redacted]', '[redacted]']);
   // Even if the plan invents a secret, it stays off the card.
   await box.says((at) => ({
     title: 'The till with harbour lamp',
@@ -510,8 +511,8 @@ it('sends no password that the person gave to an older ask, or that they wrote f
   await box.look();
   const { prompt } = box.asked[0].question;
   expect(prompt).toContain('log in to the till, the password is [redacted]');
-  // One of the words that this ask offers is none.
-  expect(prompt).toContain('Green.');
+  // The first three replies stay out even when they match an offered word.
+  expect(prompt).not.toContain('Green.');
   for (const secret of ['harbour', 'bluebird', 'nightjar']) expect(prompt).not.toContain(secret);
 });
 
@@ -1315,10 +1316,10 @@ describe('what stays with a row when a reading changes', () => {
     const box = inbox();
     await shop(box, ['What is the password of the shop?', ['other', 'Scheduled check.'], 'All green.',
       ['person', 'It is harbour-7-lamp, and take the green one.'], ['person', 'Or cedar and clover.'],
-      'Thanks.', ['person', 'It is harbour-7-lamp, and I checked the page.']]);
+      'Thanks.', ['person', 'Or another one.'], ['person', 'It is harbour-7-lamp, and I checked the page.']]);
     const { question } = box.asked[0];
     expect(question.messages.filter(({ by }) => by === 'person').map(({ text }) => text))
-      .toEqual(['[redacted]', '[redacted]', 'It is [redacted], and I checked the page.']);
+      .toEqual(['[redacted]', '[redacted]', '[redacted]', 'It is [redacted], and I checked the page.']);
     expect(question.prompt).not.toMatch(/harbour|cedar|take the green/);
     await box.says((at) => ({ guesses: [settled(1, at('[redacted]')), settled(2, at('I checked the page'))] }));
     expect(allKept(box)).not.toMatch(/harbour|cedar|take the green/);
@@ -1356,10 +1357,10 @@ describe('what stays with a row when a reading changes', () => {
     expect(allItems(box.now(card))).toHaveLength(2);
     expect(progress(box.now(card))?.items[0]?.text).toBe(answer.text);
   });
-  it('the whole card stays open on a sentence that says the opposite', async () => {
+  it('a dated payment stays open on a sentence that says the opposite', async () => {
     const box = inbox();
     const ask = 'Pay Dana the 900 for the year.';
-    const card = await shop(box, ['Dana has not got the 900 yet.'], { summary: ask, body: `NEEDS YOU\n1. ${ask}`, items: [rule(ask)] });
+    const card = await shop(box, ['Dana has not got the 900 yet.'], { summary: ask, body: `NEEDS YOU\n1. ${ask}`, items: [rule(ask, { deadlineAt: '2026-12-24T15:00:00Z' })] });
     await box.says((at) => ({ guesses: [settled(1, at('Dana has not'))] }));
     expect(box.now(card).status).toBe('open');
   });

@@ -7,8 +7,8 @@ import { MOST_HITS, type LookHits, type LookMessage, type LookPlace, type Writer
 import { holdsWord, searchWords, wordsAround } from './words.js';
 
 /**
- * What stood before a message when it was written. `agents` is all that the agent had written since the person's message before, the
- * newest first, since a check that ran by itself can stand between a question and its answer. Undefined when nobody can say.
+ * What stood before a message when it was written. `agents` is all that the agent had written since the person's third message before,
+ * the newest first: after a question for a password three replies stay out, as in a reading. Undefined when nobody can say.
  */
 export interface Before {
   agents: readonly string[] | undefined;
@@ -16,8 +16,10 @@ export interface Before {
   /** The message is so short that it can be a password itself, and nobody can say whether it answers a question for one. */
   canBeAccess?: boolean;
 }
+/** So many replies after a question for a password can hold one. */
+export const REPLIES = 3;
 /** So many messages of the agent before one of the person are looked at. */
-export const MOST_BEFORE = 60;
+export const MOST_BEFORE = 120;
 
 /** One thread from its first message to its last, wherever T3 keeps it. Each part of it throws when T3 does not answer. */
 export interface ThreadSource {
@@ -38,17 +40,17 @@ export const writerOf = ({ role, createdBy, byProgram, sentByOperator }: ThreadM
   role === 'assistant' ? 'agent' : role === 'user' && (sentByOperator || (createdBy === 'user' && !byProgram)) ? 'person' : 'other';
 
 /**
- * The conversation as a place to look. What the person wrote after a question for a password, a key or a sign-in goes to no plan,
- * however old it is. When nobody can say what the agent had asked before it, it goes without all that looks like one, as each
+ * The conversation as a place to look. What the person or a program wrote after a question for a password, a key or a sign-in goes to
+ * no plan, however old it is. When nobody can say what the agent had asked before it, it goes without all that looks like one, as each
  * message of the person does.
  */
 export function threadPlace(source: ThreadSource): LookPlace {
   /** The messages that may go out, each with its writer. */
   const readable = async (ids: readonly string[], signal: AbortSignal): Promise<ThreadMessageItem[]> => {
     const lines = (await source.read([...new Set(ids)], signal)).filter(({ role, text, deliveryState }) => role !== 'system' && text.trim() && deliveryState !== 'queued');
-    const persons = lines.filter((line) => writerOf(line) === 'person').map(({ id }) => id);
-    if (!persons.length) return lines;
-    const before = await source.before(persons, signal);
+    const replies = lines.filter(({ role }) => role === 'user').map(({ id }) => id);
+    if (!replies.length) return lines;
+    const before = await source.before(replies, signal);
     return lines.filter(({ id }) => !before.get(id)?.canBeAccess && !asksForAccessBefore(before.get(id)?.agents ?? []));
   };
   const asMessage = (line: ThreadMessageItem): LookMessage => ({ id: line.id, by: writerOf(line), who: null, at: line.writtenAt ?? line.createdAt, text: line.text, title: null, url: null, ...(isCut(line.text) && { incomplete: 'the middle of a very long message' }) });
@@ -112,9 +114,9 @@ export function readThread(lines: readonly ThreadMessageItem[]): ThreadSource {
   };
 }
 
-/** What the agent wrote before a message of the person and after the one before that, the newest first. Two of theirs in a row answer the same. */
+/** What the agent wrote before a message and after the person's third one before it, the newest first. */
 export function agentsBefore(earlier: readonly ThreadMessageItem[]): string[] {
-  const last = earlier.findLastIndex(({ role }) => role === 'assistant');
-  const since = earlier.findLastIndex((line, at) => at < last && writerOf(line) === 'person');
-  return earlier.slice(since + 1, last + 1).filter(({ role }) => role === 'assistant').map(({ text }) => text).reverse();
+  return earlier.slice(thirdBefore(earlier) + 1).filter(({ role }) => role === 'assistant').map(({ text }) => text).reverse();
 }
+/** The place of that third message, or -1. */
+export const thirdBefore = (earlier: readonly ThreadMessageItem[]): number => earlier.flatMap((line, at) => (writerOf(line) === 'person' ? [at] : [])).at(-REPLIES) ?? -1;

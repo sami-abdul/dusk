@@ -4036,21 +4036,19 @@ const HELD_BATCH_LIMIT = 250;
 const HELD_MAX_PAGES = 20;
 const HELD_MSG_CHUNK = 100;
 
-/** Read the recent conversation plus the person's replies to this ask. Keep the preceding agent message
- * for access checks and the last message of each reply's run, even after many scheduled checks. */
+/** Read the recent conversation plus the person's replies to this ask. Keep the last message
+ * of each reply's run, even after many scheduled checks. */
 export async function messagesForReading(config: RuntimeConfig, threadId: string, askId: string, recent: number) {
   if (!isValidThreadId(threadId) || !isMessageId(askId) || !Number.isSafeInteger(recent) || recent <= 0) return null;
   const thread = sqlId(threadId);
   const ask = sqlId(askId);
-  // Keep all agent messages between the previous person and the replies, including scheduled checks.
-  // A long gap should never crowd out the replies themselves.
-  const maxEarlier = 128;
-  const rows = await runT3Sql<{ message_id: string; gap: number }>(config, `WITH words AS (
-      SELECT message_id, created_at, role, json_extract(payload_json, '$.runId') AS run,
-        role = 'user' AND json_extract(payload_json, '$.createdBy') = 'user'
+  const person = `role = 'user' AND json_extract(payload_json, '$.createdBy') = 'user'
           AND message_id NOT LIKE 'scheduled-task-message:%' AND COALESCE(json_extract(payload_json, '$.scheduledTaskId'),
             json_extract(payload_json, '$.senderThreadId'), json_extract(payload_json, '$.linkedSender'),
-            json_extract(payload_json, '$.idleCompaction')) IS NULL AS person
+            json_extract(payload_json, '$.idleCompaction')) IS NULL`;
+  const rows = await runT3Sql<{ message_id: string; person: number }>(config, `WITH words AS (
+      SELECT message_id, created_at, role, json_extract(payload_json, '$.runId') AS run,
+        ${person} AS person
       FROM orchestration_v2_projection_messages WHERE thread_id = ${thread}
     ), replies AS (
       SELECT * FROM words WHERE person AND created_at >= (SELECT created_at FROM words WHERE message_id = ${ask})
@@ -4058,28 +4056,44 @@ export async function messagesForReading(config: RuntimeConfig, threadId: string
     ), chosen AS (
       SELECT message_id FROM (SELECT message_id FROM words ORDER BY created_at DESC, message_id DESC LIMIT ${recent})
       UNION SELECT message_id FROM replies
-      UNION SELECT (SELECT message_id FROM words WHERE role = 'assistant' AND created_at < r.created_at
-        ORDER BY created_at DESC, message_id DESC LIMIT 1) FROM replies r
       UNION SELECT (SELECT message_id FROM words WHERE role = 'assistant' AND run = r.run
         ORDER BY created_at DESC, message_id DESC LIMIT 1) FROM replies r
       UNION SELECT ${ask} AS message_id
-    ), earlier AS (
-      SELECT message_id FROM words WHERE role = 'assistant'
-        AND created_at <= (SELECT MAX(created_at) FROM replies)
-        AND created_at >= COALESCE((SELECT MAX(created_at) FROM words
-          WHERE person AND created_at < (SELECT MIN(created_at) FROM replies)), '')
-      ORDER BY created_at DESC, message_id DESC LIMIT ${maxEarlier + 1}
     )
-    SELECT message_id, person AND (SELECT COUNT(*) FROM earlier) > ${maxEarlier} AS gap FROM words
-    WHERE message_id IN (SELECT message_id FROM chosen UNION SELECT message_id FROM earlier)`, recent + maxEarlier + 64, ['message_id', 'gap']);
-  const unknownPrevious = new Set(rows.rows.filter(({ gap }) => Number(gap)).map(({ message_id }) => message_id));
+    SELECT message_id, person FROM words WHERE message_id IN (SELECT message_id FROM chosen)
+    ORDER BY created_at, message_id`, recent + 41, ['message_id', 'person']);
+  const earlier = new Map<string, string[]>();
+  const unknownPrevious = new Set<string>();
   const ids = rows.rows.flatMap(({ message_id }) => message_id && isMessageId(message_id) ? [sqlId(message_id)] : []);
   if (!ids.length) {
     const page = await getThreadTimelineMessagesWithMeta(config, threadId, recent);
-    return page && { ...page, unknownPrevious: new Set(page.messages.filter(({ role }) => role === 'user').map(({ id }) => id)) };
+    return page && { ...page, earlier, unknownPrevious: new Set(page.messages.filter(({ role }) => role === 'user').map(({ id }) => id)) };
+  }
+  // Earlier agent words are only for checking access requests. They need neither runs nor turn items.
+  const replies = rows.rows.filter(({ person }) => Number(person)).map(({ message_id }) => sqlId(message_id));
+  if (replies.length) {
+    const history = await runT3Sql<{ message_id: string; text: string | null }>(config, `SELECT message_id,
+        CASE WHEN role = 'assistant' THEN COALESCE(json_extract(payload_json, '$.text'), '') END AS text
+      FROM orchestration_v2_projection_messages WHERE thread_id = ${thread}
+        AND (role = 'assistant' OR message_id IN (${replies.join(',')}))
+        AND created_at >= COALESCE((SELECT created_at FROM orchestration_v2_projection_messages
+          WHERE thread_id = ${thread} AND ${person} AND created_at < (SELECT created_at FROM orchestration_v2_projection_messages
+            WHERE thread_id = ${thread} AND message_id = ${replies[0]})
+          ORDER BY created_at DESC, message_id DESC LIMIT 1 OFFSET 2), '')
+        AND created_at <= (SELECT created_at FROM orchestration_v2_projection_messages
+          WHERE thread_id = ${thread} AND message_id = ${replies.at(-1)})
+      ORDER BY created_at DESC, message_id DESC LIMIT 256`, 256, ['message_id', 'text']);
+    let before: string[] | undefined;
+    for (const { message_id, text } of history.rows) {
+      if (text == null) earlier.set(message_id, before = []);
+      else before?.push(text);
+    }
+    for (const { message_id, person } of rows.rows) {
+      if (Number(person) && (!earlier.has(message_id) || (history.rows.length === 256 && earlier.get(message_id) === before))) unknownPrevious.add(message_id);
+    }
   }
   const batch = await readTimelineBatch(config, threadId, ids.length, undefined, undefined, false, ids.join(','));
-  return batch && { messages: batch.messages.reverse(), activeRun: batch.activeRun, partial: batch.partial, unknownPrevious };
+  return batch && { messages: batch.messages.reverse(), activeRun: batch.activeRun, partial: batch.partial, earlier, unknownPrevious };
 }
 
 /** Those of these messages that the timeline of a thread shows, however old they are. Null when that cannot be read. */
@@ -4094,6 +4108,7 @@ async function readTimelineBatch(
   config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string, includeHeld = false, only?: string
 ) {
   const fetchLimit = safeLimit + 16;
+  const metadataLimit = Math.max(120, fetchLimit);
   const escaped = threadId.replace(/'/g, "''");
   const time = beforeIso && Number.isFinite(Date.parse(beforeIso)) ? beforeIso.replaceAll("'", "''") : null;
   const escapedBeforeId = beforeId ? beforeId.replaceAll("'", "''") : null;
@@ -4194,9 +4209,9 @@ async function readTimelineBatch(
           AND (run_id IN (SELECT json_extract(payload_json, '$.runId') ${rows})
             OR json_extract(payload_json, '$.userMessageId') IN (SELECT message_id ${rows}))
         ORDER BY requested_at DESC
-        LIMIT 120
+        LIMIT ${metadataLimit}
       )`,
-      130 + fetchLimit, RUN_COLUMNS
+      10 + metadataLimit + fetchLimit, RUN_COLUMNS
     ),
     runT3Sql<RawTurnItemMetaRow>(
       config,
@@ -4206,8 +4221,8 @@ async function readTimelineBatch(
         AND type IN ('user_message', 'assistant_message')
         AND (json_extract(payload_json, '$.messageId') IN (SELECT message_id ${rows})
           OR turn_item_id IN (SELECT message_id ${rows}))
-      LIMIT 120`,
-      120, STEP_COLUMNS
+      LIMIT ${metadataLimit}`,
+      metadataLimit, STEP_COLUMNS
     ),
     runT3Sql<{ present?: number }>(
       config,

@@ -18,6 +18,7 @@ import { allItems, laidOn, whatSays } from './asks/laid.js';
 import { isInOnePiece, withReading } from './asks/on-card.js';
 import { ANSWER_SCHEMA, answerValidator as askValidator, asWritten, type ThreadMessage } from './asks/question.js';
 import { endingSchema, endingValidator, type ReadEnding } from './asks/endings.js';
+import { asksForAccessBefore } from './asks/reading.js';
 import { AskReader, type ReadAskWithPlan } from './asks/reader.js';
 import { agreedPlaces, type PlacesFor } from './look/places.js';
 import { linkedThread } from './look/linked-thread.js';
@@ -5083,7 +5084,7 @@ export async function createApp(opts?: {
     }
     return {
       messages: written.map(({ id, runId, role, createdBy, byProgram, sentByOperator, text, createdAt, writtenAt }): ThreadMessage => ({
-        id, runId, unknownPrevious: unknownPrevious.has(id),
+        id, runId, unknownPrevious: unknownPrevious.has(id), askedForSecret: asksForAccessBefore(local?.earlier.get(id) ?? []),
         by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other',
         text,
         at: role === 'user' && unknownWritten?.has(id) ? (receiptAtById.get(id) ?? null) : (writtenAt ?? createdAt),
