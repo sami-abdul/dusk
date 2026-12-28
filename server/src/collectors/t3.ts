@@ -4073,7 +4073,7 @@ export async function messagesForReading(config: RuntimeConfig, threadId: string
   let partial = false;
   do {
     // Messages, two run lists, turn items and eleven fixed rows fit in one 1,000-row read.
-    const page = await readTimelineBatch(config, threadId, 247, cursor?.created_at, cursor?.message_id, false, true);
+    const page = await readTimelineBatch(config, threadId, 247, cursor?.created_at, cursor?.message_id, false, { wholePage: true });
     if (!page) return null;
     if (!cursor) activeRun = page.activeRun;
     partial ||= page.partial;
@@ -4126,12 +4126,13 @@ export async function messagesForReading(config: RuntimeConfig, threadId: string
 export async function messagesOfThread(config: RuntimeConfig, threadId: string, ids: readonly string[]): Promise<ThreadMessageItem[] | null> {
   const only = ids.flatMap((id) => (isMessageId(id) ? [sqlId(id)] : []));
   if (!isValidThreadId(threadId) || !only.length) return [];
-  const batch = await readTimelineBatch(config, threadId, only.length, undefined, undefined, false, only.join(','));
+  const batch = await readTimelineBatch(config, threadId, only.length, undefined, undefined, false, { only: only.join(',') });
   return batch && !batch.partial ? batch.messages : null;
 }
 
 async function readTimelineBatch(
-  config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string, includeHeld = false, wholePage = false
+  config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string, includeHeld = false,
+  { only, wholePage }: { only?: string; wholePage?: boolean } = {}
 ) {
   const fetchLimit = wholePage ? safeLimit : safeLimit + 16;
   const metadataLimit = Math.max(120, fetchLimit);
@@ -4144,7 +4145,7 @@ async function readTimelineBatch(
   const rows = `FROM orchestration_v2_projection_messages
       WHERE thread_id = '${escaped}'
         AND COALESCE(TRIM(json_extract(payload_json, '$.text')), '') != ''
-        ${beforeClause}
+        ${beforeClause} ${only ? `AND message_id IN (${only})` : ''}
       ORDER BY created_at DESC, message_id DESC
       LIMIT ${fetchLimit}`;
   const selectMsgColumns = `SELECT
