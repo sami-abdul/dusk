@@ -217,13 +217,16 @@ describe('What waits in a Zoho mailbox', () => {
       wait(1_000);
       zoho.mail({ folder: '9000000002005', from: 'kim@northwind.example', subject: `Sent ${index}`, unread: false });
     }
-    await happens();
+    zoho.mail({ subject: 'Newer' });
     await look();
-    await look(HOUR);
-    expect(waits()).toEqual([]);
+    await happens();
+    for (const ms of [MINUTE, MINUTE, HOUR]) {
+      await look(ms);
+      expect(waits()).toEqual(['Newer']);
+    }
     zoho.mail({ subject: 'Once more', thread: mail.thread });
     await look();
-    expect(waits()).toEqual(['Once more']);
+    expect(waits()).toEqual(['Once more', 'Newer']);
   });
 
   it('shows a mail again that comes back into the Inbox and has no answer', async () => {
