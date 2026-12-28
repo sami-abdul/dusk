@@ -360,17 +360,21 @@ export class AskReader {
     if (!this.isWanted(card)) return 'soon';
     const later = thread.messages.slice(thread.messages.findIndex((m) => m.id === askMessageId) + 1);
     const lastReply = later.findLastIndex((m) => m.by === 'person');
-    question.past = ({ id, text }) => later.findIndex((m) => m.id === id) < lastReply || this.readings.ending(threadId, id, endingHash(text)) === '';
+    question.past = ({ id, text }) => {
+      if (later.findIndex((m) => m.id === id) < lastReply) return true;
+      const check = this.readings.discovery(threadId, id, endingHash(text));
+      return check?.quote === '' && !check.unusable;
+    };
     const refused = this.readings.refused(threadId, askMessageId);
     if ('data' in answer && this.deps.verify) {
       const pairs = guesses.flatMap((rule, index) => {
         const said = answer.data.guesses.find(({ guess }) => guess === index + 1);
         if (said?.is !== 'settled' || question.answered.has(index)) return [];
-        const line = checkAgentLine(question, rule, said.line, later);
-        if (!line) return [];
+        const evidence = checkAgentLine(question, rule, said.line);
+        if (!evidence) return [];
         const request = short(withoutLinksAndKeys(parts[index].ask), MOST.guess);
-        const key = endingHash(JSON.stringify([hashDecisionItem(rule), request, line]));
-        return refused.has(key) ? [] : [{ index, key, request, line, number: said.line }];
+        const key = endingHash(JSON.stringify([hashDecisionItem(rule), request, evidence.line, evidence.around]));
+        return refused.has(key) ? [] : [{ index, key, request, ...evidence, number: said.line }];
       });
       if (pairs.length) {
         const prompt = settlementQuestion(question.messages[question.asked].sent.text, pairs);

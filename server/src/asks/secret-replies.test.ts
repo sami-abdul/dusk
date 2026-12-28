@@ -19,6 +19,6 @@ it.each(['fourth', 'missing', 'sign-in'])('keeps ordinary words with %s context'
   const thread = conversation(...before, ['person', reply]);
   thread.at(-1)!.unknownPrevious = source === 'missing';
   const q = askQuestion(thread, thread[0].id, [], { isAccess: source === 'sign-in' })!;
-  expect(q.messages.at(-1)!.text).toBe(reply.replace('harbour-7-lamp', '[redacted]'));
+  expect(q.messages.at(-1)!.text).toBe('1. Sent with changes. 2. Sent.\n[redacted]:\n[redacted]\nWEB-12345\nTake [redacted].');
   expect(q.prompt).not.toMatch(/cedar|clover/);
 });

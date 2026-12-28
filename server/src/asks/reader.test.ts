@@ -1514,7 +1514,7 @@ it.each(['names it', 'says it waits'])('keeps the original row if the plan %s', 
   expect(progress(box.now(card))?.items[0]).toBeUndefined();
 });
 
-it.each(['sign-in', 'pending default', 'moved default', 'early default', 'program'])('does not verify an agent line for %s', async (kind) => {
+it.each(['sign-in', 'pending default', 'moved default', 'early default', 'elapsed default', 'program'])('does not verify an agent line for %s', async (kind) => {
   const verify = vi.fn(async () => ({ data: { pairs: [{ pair: 1, is: 'over' }] }, by: 'plan' }));
   const box = inbox({ verify });
   const ask = kind === 'sign-in' ? 'Sign in to the shop.' : 'Publish the shop page.';
@@ -1611,4 +1611,60 @@ it('checks at most two later messages, newest first, stopping each conversation 
   await box.says((at) => ({ ...BOTH(at), items: rows.map((row) => item(at(row), { ask: row })) }));
   expect(read.mock.calls.map(([prompt]) => JSON.parse(prompt.split('\n').at(-1)!).at(-1).text)).toEqual(rows.slice(1).reverse());
   expect(box.now(card).status).toBe('open');
+});
+
+it('keeps a later request after two unusable checks until a person answers', async () => {
+  const text = 'Only the owner can unlock the shelf.';
+  const read = vi.fn(async () => ({ data: { quote: 'Words from another message.' }, by: 'plan' }));
+  const found = vi.fn();
+  const box = inbox({ endings: { canRead: () => true, mayRead: () => () => true, candidates: () => [], read, found } });
+  const start = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  const answer = () => box.says((at) => ({ ...BOTH(at), items: [item(at(text), { kind: 'do' })] }));
+  try {
+    const card = await shop(box, [['person', 'Both are done.'], text]);
+    await answer();
+    clock.mockReturnValue(start + 120_000);
+    await box.look();
+    await answer();
+    expect(new AskReadings(box.store.db).discovery('shop', 'message-2', endingHash(text))).toMatchObject({ unusable: true });
+    clock.mockReturnValue(start + 3_600_000);
+    await box.look();
+    expect(box.asked).toHaveLength(2);
+    expect(box.now(card).status).toBe('open');
+    expect(box.store.listCards('open')).toHaveLength(1);
+    expect(found).not.toHaveBeenCalled();
+    box.thread('shop', [ASK, ['person', 'Both are done.'], text, ['person', 'Unlocked.']]);
+    await box.look();
+    await answer();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(box.now(card).status).toBe('done');
+  } finally { clock.mockRestore(); }
+});
+
+it.each([
+  ['I paid the bill', '\n', 'in the test shop only.', 'at the bank.'],
+  ['I paid bill no.', ' ', '12 in a test only.', '12 at the bank.'],
+  ['I paid approx.', ' ', '20 in a test only.', '20 at the bank.'],
+  ['I paid the bill, i.e.', ' ', '20 in a test only.', '20 at the bank.'],
+])('checks the context of the cited occurrence of "%s" and revisits a refusal if it changes', async (line, gap, first, second) => {
+  const ask = 'Pay the bill.';
+  const key = 'k'.repeat(48);
+  const report = (suffix: string) => [line, 'Earlier attempt.', 'Old news. '.repeat(50), key, 'Next attempt.',
+    line + gap + suffix, 'More news. '.repeat(23), key, 'More news. '.repeat(25)].join('\n');
+  const verify = vi.fn(async (_prompt: string) => ({ data: { pairs: [{ pair: 1, is: 'open' }] }, by: 'plan' }));
+  const box = inbox({ verify });
+  const card = await shop(box, [report(first)], { summary: ask, body: ask, items: [rule(ask)] });
+  const answer = () => box.says((at) => ({ guesses: [settled(1, at('Next attempt.', line).slice(-1))] }));
+  await answer();
+  const { around } = JSON.parse(verify.mock.calls[0][0].split('\n').at(-1)!).pairs[0];
+  expect(around).toContain('[redacted]\nNext attempt.\n' + line + gap + first);
+  expect(around).not.toContain(key.slice(0, 8));
+  expect(around).not.toContain('Earlier attempt.');
+  expect(around).toHaveLength(600 + line.length);
+  expect(box.now(card).status).toBe('open');
+  box.thread('shop', [ask, report(second), 'All quiet.']);
+  await box.look();
+  await answer();
+  expect(verify).toHaveBeenCalledTimes(2);
 });

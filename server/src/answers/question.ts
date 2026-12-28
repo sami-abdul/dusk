@@ -433,7 +433,7 @@ const ordinary = (word: string) => ORDINARY.test(word.replace(/^[("'\[]+|[)"'\].
 /** The person's words with `[redacted]` for each password, code and key in them. All else stays letter by letter, the links too. */
 export function withoutSecrets(text: string, isPasswordAsked: boolean, hideBare = false): string {
   const mark = '[redacted]';
-  const safe = safeWords(text, hideBare && !isPasswordAsked).replaceAll(LEFT_OUT, mark).replaceAll('[code]', mark);
+  const safe = safeWords(text, isPasswordAsked || hideBare).replaceAll(LEFT_OUT, mark).replaceAll('[code]', mark);
   // Each word of the text has one there.
   const words = safe.split(/\s+/);
   let at = 0;

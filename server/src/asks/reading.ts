@@ -7,14 +7,14 @@ import { OBJECTION, ownDefault, proposedDefaultAction, saysNoDefault } from '@du
 import { hashDecisionItem, itemPrefix, sentWords } from '@dusk/shared/decisions';
 import { ASKS_LEAVE } from '../answers/numbered.js';
 import { asksForPassword } from '../answers/question.js';
-import { extractDeadlineLabel, parseDeadlineToIso } from '../collectors/deadlines.js';
+import { extractDeadlineLabel } from '../collectors/deadlines.js';
 import { personToday } from '../person-time.js';
 import { withoutLinksAndKeys } from '../services/automation-llm.js';
 import { asksOnceMore, isDecisionItemSensitive } from '../services/decisions.js';
 import { FIGURE, figureNames, sharesWord } from './agents-words.js';
 import { passage, theirParts, wordToHear } from './cited.js';
 import { deadlineOf, firstMoment, neededBy, type GivenNeed } from './needed.js';
-import type { AskQuestion, PlanAnswer, Sentence, SentMessage, ThreadMessage } from './question.js';
+import type { AskQuestion, PlanAnswer, Sentence, SentMessage } from './question.js';
 import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, plainWords, sentencesOf, short, touches, type Span } from './words.js';
 
 /**
@@ -695,25 +695,17 @@ const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault 
   asksForPassword([rule]) || ACCESS.test(rule.ask) || /\b(?:pay|refund)\b/i.test(rule.ask) || OBJECTION.test(rule.ask) || rule.reading?.default?.waits === false;
 
 /** A quote by the agent needs a second reading for a binding row. Some rows always need the person. */
-export function checkAgentLine(question: AskQuestion, rule: NeedsOperatorItem, line: number, later: readonly ThreadMessage[] = question.messages.slice(question.asked + 1)) {
+export function checkAgentLine(question: AskQuestion, rule: NeedsOperatorItem, number: number) {
   if (!isBinding(rule) || question.isAccess || asksForPassword([rule]) || ACCESS.test(rule.ask) || asksForAccess(rule.ask)) return;
   const acts = OBJECTION.test(rule.ask) || rule.reading?.default?.waits === false ||
     (rule.hasDefault && !saysNoDefault(rule.defaultAction) && !ownDefault(rule)?.rests);
-  const evidence = settlingWords(question, line, question.asked, 'verified');
-  if (evidence?.by !== 'agent') return;
-  const { message, span } = question.sentences[line - 1];
-  const words = message.text.slice(span.start, span.end);
-  if (acts) {
-    const due = Date.parse(rule.deadlineAt ?? '');
-    if (!(due <= question.now && due < Date.parse(evidence.at ?? ''))) return;
-    for (const { by, at, text } of later) if (by === 'agent') {
-      for (const part of text.split('\n')) for (const { start, end } of sentencesOf(part)) {
-        const sentence = part.slice(start, end);
-        if (sharesWord(sentence, rule.ask + ' ' + rule.defaultAction) && Date.parse(parseDeadlineToIso(sentence, at ?? undefined) ?? '') > question.now) return;
-      }
-    }
-  }
-  return withoutLinksAndKeys(words);
+  if (acts || settlingWords(question, number, question.asked, 'verified')?.by !== 'agent') return;
+  const { message: { text }, span } = question.sentences[number - 1];
+  // A line can occur twice. Use its actual position and mask each side before cutting it.
+  const line = withoutLinksAndKeys(text.slice(span.start, span.end));
+  const before = withoutLinksAndKeys(text.slice(0, span.start)).slice(-300);
+  const after = withoutLinksAndKeys(text.slice(span.end)).slice(0, 300);
+  return { line, around: before + line + after };
 }
 const askFor = ({ what, to }: { what: keyof typeof BROUGHT_NAMES; to: string | null }): string => {
   if (what === 'link') return 'Give me the whole link.';

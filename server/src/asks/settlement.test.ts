@@ -50,7 +50,7 @@ const OVER: [string, string][] = [[T, 'None. Lee owns the credit.'],
   ['Merge the header change?', 'The header change is merged.']];
 
 it('keeps each verdict with its own request when a line settles only one of several', () => {
-  const pairs = [...OPEN, ...OVER].map(([request, line]) => ({ request, line }));
+  const pairs = [...OPEN, ...OVER].map(([request, line]) => ({ request, line, around: line }));
   expect([OPEN.length, OVER.length]).toEqual([30, 15]);
   const prompt = settlementQuestion('First message. '.repeat(80), pairs);
   const sent = JSON.parse(prompt.split('\n').at(-1)!);

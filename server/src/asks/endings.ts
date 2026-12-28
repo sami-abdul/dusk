@@ -57,7 +57,7 @@ export interface EndingDeps {
 /** Background checks run one at a time and share their result with card readings. The limit counts failed attempts too, and survives a restart. */
 export class Endings {
   private readonly again = new Map<string, { at: number; tries: number }>();
-  private readonly going = new Map<string, { one: Ending; fromCard: boolean; answer: Promise<boolean>; card: PromiseWithResolvers<boolean> }>();
+  private readonly going = new Map<string, { one: Ending; answer: Promise<boolean>; card: PromiseWithResolvers<boolean> }>();
   private checking = false;
   private timer?: NodeJS.Timeout;
 
@@ -105,9 +105,9 @@ export class Endings {
     let job = this.going.get(key);
     if (!job) {
       const answer = this.ask(one, key).catch(() => false).finally(() => this.going.delete(key));
-      job = { one, answer, fromCard, card: Promise.withResolvers<boolean>() };
+      job = { one, answer, card: Promise.withResolvers<boolean>() };
       this.going.set(key, job);
-    } else if (fromCard) job.fromCard = true;
+    }
     return fromCard ? Promise.race([job.answer, job.card.promise]) : job.answer;
   }
 
@@ -125,11 +125,9 @@ export class Endings {
     if (this.store.asksRead.ending(threadId, id, digest) !== undefined) return true;
     if (!stillWanted() || ('none' in answer && answer.none !== 'unusable')) return false;
     const parsed = endingValidator.safeParse('data' in answer ? answer.data : null);
-    let quote = parsed.success ? question.verified(parsed.data.quote) : null;
-    if (quote === null || !one.contains(quote)) {
-      if (this.going.get(key)?.fromCard || this.store.asksRead.firstInvalid(threadId, id, digest)) return false;
-      quote = '';
-    }
+    const words = parsed.success ? question.verified(parsed.data.quote) : null;
+    const quote = words !== null && one.contains(words) ? words : null;
+    if (quote === null && this.store.asksRead.firstInvalid(threadId, id, digest)) return false;
     this.store.asksRead.remember(threadId, id, digest, quote);
     if (quote) one.found();
     return true;

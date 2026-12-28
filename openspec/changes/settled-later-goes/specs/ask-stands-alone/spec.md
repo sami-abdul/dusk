@@ -11,7 +11,12 @@ A new reading SHALL keep answered rows settled. The plan SHALL see each row by i
 - **WHEN** the plan cites the agent for a binding action
 - **THEN** Dusk asks once more about those pairs together and accepts only an explicit verdict of over for each row
 - **AND** a refused pair stays refused, a missing answer leaves the row open, and the question counts towards the sixty an hour but no thread turn
-- **AND** access still needs the person. Evidence for an automatic action must follow its deadline. A later sentence from the agent that shares a significant word with the request or default and names a future time leaves the decision with the person
+- **AND** only the person can settle an access request or an action the agent takes by default, even after its deadline
+
+#### Scenario: The cited line has a qualification
+- **WHEN** Dusk checks the agent’s evidence
+- **THEN** it includes up to 300 characters on each side of the line in that message, masking links and keys before cutting the text
+- **AND** those words can invalidate the evidence but cannot prove completion. A change to them lets the plan reconsider an earlier refusal
 
 #### Scenario: The agent mentions the subject without confirming it
 - **WHEN** a later sentence asks about the same payment, sets a condition or says it has yet to happen
@@ -33,5 +38,10 @@ A new reading SHALL keep answered rows settled. The plan SHALL see each row by i
 - **AND** without consent the earlier card stays and no retry runs. A scheduled run changes nothing
 
 #### Scenario: The check cannot answer
-- **WHEN** the check has no room, fails or returns words outside the message
+- **WHEN** the check has no room, fails or returns an unusable answer for the first time
 - **THEN** Dusk saves the reading and shows its buttons, dates and texts. It keeps the card open, saves no verdict and retries after the usual pause
+
+#### Scenario: Two unusable answers
+- **WHEN** the ending check twice gives no usable answer about a message
+- **THEN** the old card stays open with its buttons, no new card appears and checking stops for that version of the message, even across a restart
+- **AND** only an explicit empty quote means the check found nothing
