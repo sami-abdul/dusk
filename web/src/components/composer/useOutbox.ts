@@ -246,9 +246,13 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
       return;
     }
     // From the last one to the first, so that in the box they stand in their order.
-    const back = taken.map((message) => (boxCounts ? besideBox(message, decision.draft, card) : { message, older: undefined }));
-    decision.replaceDraft(back.reduceRight((draft, { message }) => withMessage(draft, message, card), decision.draft));
-    const older = notIn([decision.draft.note], back.flatMap(({ message, older }) => [message.replaced, older]));
+    let older: string | undefined;
+    // A notice can bring one back after the card was closed and opened again, so what counts is what stands in the box now.
+    decision.replaceDraft((now) => {
+      const back = taken.map((message) => (boxCounts ? besideBox(message, now, card) : { message, older: undefined }));
+      older = notIn([now.note], back.flatMap((one) => [one.message.replaced, one.older]));
+      return back.reduceRight((draft, { message }) => withMessage(draft, message, card), now);
+    });
     if (older) cardToast.info('Your newer answer stays in the box', { ...cardToastRef(card), ...offersCopy(older, cardToastRef(card)) });
     // Files for another ask come back with the line that says to look at them.
     box.addFiles(files, taken.every((message) => isForThisAsk(message, card)) ? undefined : '');

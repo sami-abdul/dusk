@@ -766,6 +766,63 @@ describe('Send, after words of the person were refused', () => {
     expect(await sendAll()).toBe(true);
     expect(outgoing().map(saidIn)).toEqual([['0: Monday']]);
   });
+
+  it('keeps what was typed after the card was closed and opened again, when the notice brings one back', async () => {
+    await show(linked());
+    await type(0, 'Friday');
+    await write('Ask Dana first.');
+    await sendAll();
+    await refuse();
+    await type(0, 'Monday');
+    expect(await sendAll()).toBe(false);
+    await act(async () => root.render(null));
+    await show(linked());
+    await type(2, 'I tell them');
+    await bringBack();
+    expect([outgoing(), box()]).toEqual([[], { note: 'Ask Dana first.', choices: [[0, 'override', 'Monday'], [2, 'override', 'I tell them']] }]);
+  });
+
+  it('loses no short note that is only a piece of another word in the new one', async () => {
+    await show(linked());
+    await type(0, 'Friday');
+    await write('No');
+    await sendAll();
+    await refuse();
+    await type(0, 'Monday');
+    await write('Nothing else.');
+    expect([await sendAll(), outgoing().length]).toEqual([false, 1]);
+  });
+
+  it('takes the newest of the earlier ones out first, so that another window never sends the one that waited behind', async () => {
+    await show(linked());
+    await type(0, 'Friday');
+    await sendAll();
+    await refuse();
+    await type(1, 'Blue');
+    await sendAll();
+    const [stopped, waiting] = outgoing().map(({ id }) => id);
+    const left: string[] = [];
+    const { localStorage } = window;
+    const remove = localStorage.removeItem.bind(localStorage);
+    vi.spyOn(localStorage, 'removeItem').mockImplementation((key) => { left.push(key); remove(key); });
+    await type(0, 'Monday');
+    await type(1, 'Red');
+    expect(await sendAll()).toBe(true);
+    expect(left.filter((key) => [stopped, waiting].some((id) => key.includes(id))).map((key) => (key.includes(waiting) ? 'waiting' : 'stopped'))).toEqual(['waiting', 'stopped']);
+  });
+
+  it('never calls a button sent for a part of a question whose whole answer is on its way', async () => {
+    const [EPIC, FRAME] = ['A date for the epic', 'a date for the frame'];
+    const part = (ask: string, quote: string) => ({ ...item(ask, ''), reading: { kind: 'ask', quote, open: true, answers: [], number: 1, default: null, brings: [], missing: null, about: '' } }) as never;
+    let now = 10_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => (now += LOOK_MS));
+    await show(linked({ items: [item(`${EPIC}, and ${FRAME}.`, '')] }));
+    await type(0, 'Both on Friday');
+    expect(await sendAll()).toBe(true);
+    await show(linked({ items: [part('Which date gets the epic?', EPIC), part('Which date gets the frame?', FRAME)] }));
+    expect(await on(() => pane.sendAtOnce([{ index: 1, choice: 'hold', until: null }]))).toBe('Not sent');
+    expect([outgoing().length, warned()[0]]).toEqual([1, 'Nothing was sent']);
+  });
 });
 
 describe('Edit of a message', () => {

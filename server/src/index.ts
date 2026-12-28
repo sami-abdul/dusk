@@ -1477,7 +1477,9 @@ export async function createApp(opts?: {
     const says = whatSays(bodyText);
     const asked = allItems(card);
     const gone = bodyText === card.body ? undefined : opts.read?.find((index) => !says(asked[index]));
-    if (bodyText !== card.body && opts.names?.some((one) => !says(one))) {
+    // An answer names the words of a link without its address.
+    const saysNamed = whatSays(stripMaskedMarkdownLinks(bodyText));
+    if (bodyText !== card.body && opts.names?.some((one) => !saysNamed(one))) {
       reply.code(409).send({ error: 'The agent changed its questions meanwhile. Look at them again before you send.', dispatchFailedBeforeDelivery: true });
       return true;
     }

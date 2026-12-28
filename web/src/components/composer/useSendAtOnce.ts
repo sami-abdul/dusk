@@ -144,7 +144,9 @@ export function useSendAtOnce(
     const unconfirmed = earlier.findLast(({ stands }) => stands === 'Not confirmed');
     if (unconfirmed) return warn(unconfirmed);
     const onItsWay = earlier.findLast(({ stands }) => !stands);
-    if (onItsWay) return withBox ? warn(onItsWay) : undefined;
+    // A second press on the same question is no new answer. One on a question that a plan cut out of it since is, and it did not go out.
+    const again = (one: DecisionSelection) => onItsWay!.answers!.some((sent) => sent.index === one.index && sent.expectedQuote === one.expectedQuote);
+    if (onItsWay) return withBox || !selections.some(again) ? warn(onItsWay) : undefined;
     if (last && !withBox && dirty) return warn(last, 'Your earlier message and what stands in the box go out together.');
 
     const same = !withBox && earlier.length === 1 && said(last!.answers!) === said(selections) && given(last!.answers!) === given(selections);
@@ -156,7 +158,7 @@ export function useSendAtOnce(
       const box = withBox ? reply : { note: '', files: [], lane: null };
       const holdsMore = earlier.find(({ id, drop, about, note, files, lane }) =>
         !drop || about.some((index) => !wanted.has(index) && answered[index] === undefined && card.items[index]) ||
-        (note?.trim() && !box.note.includes(note.trim())) || (lane && box.lane !== lane) ||
+        notIn([box.note], [note]) || (lane && box.lane !== lane) ||
         (files > 0 && !(filesOf(id).length > 0 && filesOf(id).every((file) => box.files.some((one) => fileKey(one) === fileKey(file))))));
       if (holdsMore) return warn(holdsMore);
       notOut.current = null;
@@ -170,7 +172,8 @@ export function useSendAtOnce(
         if (!mine) return true;
         const replaced = notIn([...selections.map(({ overrideText }) => overrideText), box.note], older);
         if (replaced) change(mine.id, (one) => ({ ...one, replaced }));
-        for (const { drop } of earlier) drop!();
+        // The newest first, so another window never sees one without the stopped one that holds it back.
+        for (const { drop } of [...earlier].reverse()) drop!();
         return true;
       });
       if (!isOut) return heldBack();

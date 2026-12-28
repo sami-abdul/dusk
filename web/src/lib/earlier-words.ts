@@ -21,7 +21,8 @@ export function aboutNow({ index, expectedQuote, expectedAsk }: DecisionSelectio
 
 /** Those of the older texts, oldest first, that none of the newer ones has. */
 export function notIn(newer: readonly (string | undefined)[], older: readonly (string | undefined)[]): string | undefined {
-  const has = (one: string, text: string) => one.includes(text) || (plain(text).trim() !== '' && plain(one).includes(plain(text)));
+  // Whole words only: a "No" is not in "Not now". What has no letters is compared as it stands.
+  const has = (one: string, text: string) => (plain(text).trim() ? plain(one).includes(plain(text)) : one.includes(text));
   const left = older.flatMap((text) => (text?.trim() && !newer.some((one) => one && has(one, text.trim())) ? [text.trim()] : []));
   return [...new Set(left)].join('\n\n') || undefined;
 }
