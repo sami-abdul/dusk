@@ -618,6 +618,30 @@ describe('what "Not sent" lists of a closed card', () => {
     expect(hasUnsentComposerInput()).toBe(true);
   });
 
+  it('holds it back with a file on a card that opened again after what it held was gone', async () => {
+    await show(typed, open);
+    await write(typed, 'Defer this');
+    await show(closed(typed, 'cleared_at_source'), open);
+    await on(() => deleteUnsent('typed'));
+    await show(typed, open);
+    // No newer list of cards comes between this and the look.
+    await on(() => setStagedCardAttachments('typed', { ask: null, files: [new File([''], 'plan.pdf')], uploads: {}, lane: null }));
+    expect(hasUnsentComposerInput()).toBe(true);
+  });
+
+  it('is not held back by the note of an end that the browser has no room for', async () => {
+    await show(typed, open);
+    await write(typed, 'Defer this');
+    const set = window.localStorage.setItem.bind(window.localStorage);
+    const full = vi.spyOn(window.localStorage, 'setItem').mockImplementation((key, value) => {
+      if (key.startsWith('ci.over.')) throw new Error('full');
+      set(key, value);
+    });
+    await show(closed(typed, 'cleared_at_source'), open);
+    full.mockRestore();
+    expect([hasUnsentComposerInput(), listed()]).toEqual([false, []]);
+  });
+
   it('holds it back with the files of a message as long as the list has that message', async () => {
     await show(sent, open);
     await stop(mail(sent, 'See the file', {}, [new File([''], 'plan.pdf')]));

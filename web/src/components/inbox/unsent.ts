@@ -25,7 +25,7 @@ import { asOne, share } from '@/lib/every-window';
 import { isFinishedCard } from '@/lib/finished-card';
 import { groupByNow, readGroups } from '@/lib/groups';
 import { change, filesOf, isHeld, outgoing, putBack, subscribeOutgoing, take, underWay, type Outgoing } from '@/lib/outgoing';
-import { longOver, noteOver, overAs, type Over } from '@/lib/over-cards';
+import { longOver, notedOver, noteOver, overAs, type Over } from '@/lib/over-cards';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 import { nextAskOf } from './card-actions';
 
@@ -231,6 +231,8 @@ export function syncUnsentGroups(cards: readonly InboxCard[]): void {
   const held = new Set([
     ...cardsWithDrafts(''),
     ...outgoing().map(({ cardId }) => cardId),
+    // A card that holds nothing can open again too, and a file attached there then has to hold a new version of the page back.
+    ...notedOver(),
   ]);
   if (held.size === 0) return;
   const byId = new Map(cards.map((card) => [card.id, card]));

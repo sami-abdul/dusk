@@ -1,5 +1,5 @@
 import type { Ending } from './closed-reason';
-import { readShared, share, sharedUnder } from './every-window';
+import { isUnstored, readShared, share, sharedUnder } from './every-window';
 
 /**
  * How closed cards ended that hold something unsent. The page keeps the newest closed cards alone, and what had left
@@ -30,7 +30,12 @@ export function noteOver(cardId: string, over: Over | null, closedAt?: number): 
   const kept = parse(readShared(PREFIX + cardId));
   if ((kept?.over ?? null) === over && (!kept || closedAt === undefined || kept.closedAt === closedAt)) return;
   share(PREFIX + cardId, over && JSON.stringify({ over, closedAt: closedAt ?? Date.now() } satisfies Kept));
+  // Where the browser has no room for it, it goes, because what only the page has would keep a new version from loading.
+  if (isUnstored(PREFIX + cardId)) share(PREFIX + cardId, null);
 }
+
+/** The cards that the browser keeps an end of, also those that hold nothing any more. */
+export const notedOver = (): string[] => [...sharedUnder(PREFIX).keys()];
 
 /** The cards that closed so long ago that Dusk has deleted them, unless it lists them still. */
 export const longOver = (nowMs: number): { id: string; over: Over }[] =>
