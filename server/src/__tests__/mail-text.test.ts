@@ -38,6 +38,11 @@ describe('The text of a mail', () => {
     expect(read(text)).toBe(text);
   });
 
+  it('keeps what a form on a website says below its sender and date', () => {
+    const text = 'New enquiry\nFrom: Dana Reyes\nDate: 21 December 2026\nMessage: Could you call me on Thursday?';
+    expect(read(text, 'New enquiry')).toBe(text);
+  });
+
   it('has no script, style, comment, title or picture', () => {
     const html = '<html><head><title>Mail</title><style>p{color:red}</style></head><body><!--[if mso]><p>For Outlook</p><![endif]--><script>steal()</script><p>Hello <img src="https://studio.example/pixel.gif" alt=""></p></body></html>';
     expect(read(html)).toBe('Hello');

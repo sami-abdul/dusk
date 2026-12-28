@@ -66,6 +66,24 @@ describe('A reply from a Zoho mailbox', () => {
     expect(zoho.replies).toEqual([]);
   });
 
+  it('does not go out when the list of sent mail changed while it was read', async () => {
+    const mail = await ready();
+    zoho.answer(mail);
+    const others = Array.from({ length: 35 }, (_, index) => {
+      wait(1_000);
+      return zoho.mail({ folder: '9000000002005', from: 'kim@northwind.example', subject: `Sent ${index}`, unread: false });
+    });
+    // The last mail of the first page is deleted before the next page is asked for.
+    zoho.instead = ({ query }) => {
+      if (query.get('folderId') === '9000000002005' && query.get('start') !== '1') zoho.mails = zoho.mails.filter((one) => one !== others[5]);
+      return undefined;
+    };
+    await send(mail);
+    await until(mail, 'back');
+    expect(outgoing(mail)?.why).toMatch(/changed while it was read.*Nothing went out/);
+    expect(zoho.replies).toEqual([]);
+  });
+
   it('comes from the main address when Zoho does not send from the other one', async () => {
     const mail = await ready({ to: 'hello@northwind.example' });
     await send(mail);

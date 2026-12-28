@@ -66,6 +66,19 @@ describe('Connecting a Zoho mailbox', () => {
     expect((await connect()).status).toBe(200);
   });
 
+  it('keeps a mail that comes in between the two lists it reads first', async () => {
+    zoho.mail({ subject: 'Opened before', at: Date.now() - HOUR, unread: false });
+    await start();
+    let lists = 0;
+    zoho.instead = ({ path }) => {
+      if (path.endsWith('/messages/view') && ++lists === 2) zoho.mail({ subject: 'In between' });
+      return undefined;
+    };
+    expect((await connect()).status).toBe(200);
+    await bench.sync.accountChanged('zoho-mail');
+    expect(waits()).toEqual(['In between']);
+  });
+
   it('connects without the right to reply, as reading works', async () => {
     await start();
     expect((await connect(zoho.form(RIGHTS.slice(0, 3)))).status).toBe(200);

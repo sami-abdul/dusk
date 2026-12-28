@@ -46,7 +46,8 @@ const MOST_PAGES = 10;
 const DAY_MS = 24 * 60 * 60_000;
 /** How far the clock of Zoho and this one may differ. */
 const CLOCK_SLACK_MS = 2 * 60_000;
-const MOST_KNOWN = 600;
+/** As many as one look can list. With fewer, a long Inbox would push out what was just read, and it would be read again and again. */
+const MOST_KNOWN = MOST_PAGES * ZOHO_MOST + ZOHO_PAGE;
 /** Mails that Zoho did not hand out twice show with their first lines. */
 const TRIES = 2;
 

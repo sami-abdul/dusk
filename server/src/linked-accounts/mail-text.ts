@@ -22,11 +22,12 @@ function without(html: string, opening: RegExp, closing: RegExp): string {
 /** Outlook puts the mail it answers below one of these, with nothing around it. */
 const OUTLOOK_QUOTE = /<(?:div|hr)\b[^<>]{0,400}\bid=["']?(?:x_)*(?:appendonsend|divRplyFwdMsg)\b/i;
 /**
- * What mail programs write above such a mail as text: its sender, on the next line its time, and then one more with a
- * name and a colon, such as its subject. A person can write the first two themself, about a journey for example.
+ * What mail programs write above such a mail as text: its sender, on the next line its time, and then whom it went to or
+ * its subject. A person can write the first two themself, about a journey for example, and so can a form on a website.
  */
 const HEADER_BLOCK = new RegExp(String.raw`^\*?(?:From|Von|De|Da|Van|Från|Fra)\s?:\*?\s.{1,300}\n+\*?` +
-  String.raw`(?:Sent|Date|Gesendet|Datum|Enviado(?: el)?|Fecha|Envoyé|Inviato|Data|Verzonden|Skickat|Sendt)\s?:.{0,300}\n+\*?[^\s:][^\n:]{0,20}:`, 'im');
+  String.raw`(?:Sent|Date|Gesendet|Datum|Enviado(?: el)?|Fecha|Envoyé|Inviato|Data|Verzonden|Skickat|Sendt)\s?:.{0,300}\n+\*?` +
+  String.raw`(?:To|Cc|Bcc|Reply-To|Subject|Importance|An|Betreff|Para|Asunto|À|A|Objet|Oggetto|Assunto|Aan|Onderwerp|Till|Ämne|Til|Emne|Kopie)\s?:`, 'im');
 const ORIGINAL = /^\s?-{3,}\s?(?:Original Message|Ursprüngliche Nachricht|Mensaje original|Message d'origine|Messaggio originale|Oorspronkelijk bericht)\s?-{3,}/im;
 /** The line above a quoted mail that says who wrote it and when. In any language, Gmail's names the address. It ends in a colon, Zoho's in dashes. */
 const ATTRIBUTION = new RegExp(String.raw`^(?=.*\d)(?:-{2,}\s?)?(?:.{0,300}<[^\s<>@]{1,100}@[^\s<>]{1,200}>.{0,60}|` +

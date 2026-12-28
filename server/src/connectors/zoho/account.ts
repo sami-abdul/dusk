@@ -137,9 +137,9 @@ export function createZohoAccount({ connectorStore, tokenStore, sessions, againM
     if (!mailbox) throw new ZohoRefusal(409, 'This Zoho account has no mailbox of its own. Sign in to the console with the account you read your mail with, and make a code there.');
     const folders = await again(() => readFolders(call, mailbox.id));
     const list = (unread: boolean) => again(() => readPage(call, mailbox.id, folders.inbox, { limit: ZOHO_PAGE, unread }));
-    // The unread ones first: a mail that comes in between is newer than all of them and counts anyway.
-    const unread = await list(true);
-    return { mailbox, folders, unread, inbox: await list(false) };
+    // The unread ones second: a mail that comes in between is newer than all of the first list, so it counts anyway.
+    const inbox = await list(false);
+    return { mailbox, folders, inbox, unread: await list(true) };
   }
 
   /** Exchanges the code and stores the mailbox. `mayStillSave` throws when the account changed meanwhile. */

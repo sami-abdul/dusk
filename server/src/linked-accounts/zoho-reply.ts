@@ -39,6 +39,8 @@ export async function sendZohoReply(
     const answered = answeredUntil(sent.mails, stored(), threadOf);
     const hasLeft = inbox.whole && at > inbox.from && !now.has(mail) && !inbox.odd.includes(mail) && !inbox.odd.includes(null);
     if (hasLeft || at <= (answered.get(threadOf(item)) ?? 0)) return alsoAnswered(item.channel);
+    // An answer from Zoho may stand in the part that did not come.
+    if (!sent.whole || !inbox.whole) return nothingWent(502, 'The mailbox changed while it was read. Try again.');
     if (firstLines) {
       // Its headers were not read, because that could have marked it as read.
       const address = answerAddress(recipient, await readHeaders(ask, notes.mailbox, notes.inbox, mail), notes.own);

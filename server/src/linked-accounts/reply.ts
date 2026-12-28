@@ -115,6 +115,9 @@ export function createReplyDelivery(
         const refusal = await sendZohoReply(runtime.zoho, item, () => store.listLinkedMails(id), html);
         if (!refusal) store.transaction(arrived);
         return refusal;
+      } catch {
+        // As below: it may have gone out.
+        return unknown;
       } finally {
         pending.delete(item.id);
       }
