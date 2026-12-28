@@ -32,7 +32,7 @@ import {
   type OwnDefault,
   type ReplyLine,
 } from '@dusk/shared';
-import { plainWords } from '@dusk/shared/markdown';
+import { phrasesOf, plainWords } from '@dusk/shared/markdown';
 
 /** What the server recorded for an item the operator already answered. */
 export interface StoredAnswer {
@@ -846,6 +846,8 @@ export interface SharedDefault {
   words: string;
   /** It is chosen for all that it answers now. */
   picked: boolean;
+  /** Where it is chosen for some of them only: which ones, as in "question 1". */
+  pickedFor: string | null;
 }
 
 /** The press that takes the default of a row, also where only the person can say that it is fine. */
@@ -854,6 +856,13 @@ export const approvesDefault = (row: Pick<RowModel, 'presses'>): Press | undefin
 
 /** The default of a row as the agent wrote it, or `''`. */
 const defaultWords = (row: RowModel): string => (approvesDefault(row) ? row.reading?.default?.does ?? rowDefaultAction(row) : '');
+
+/** What makes two defaults the same one. The same words with a link to somewhere else are another default. */
+const sharedKey = (words: string): string => {
+  const phrases = phrasesOf(words);
+  const key = defaultKey(phrases.map(({ text }) => text).join(''));
+  return key && [key, ...phrases.flatMap(({ href }) => href ?? [])].join(' ');
+};
 
 /** "question 1", "questions 1 and 3", or their first words where a number names no question or another one too. */
 function questionNames(some: RowModel[], inView: RowModel[]): string {
@@ -874,7 +883,7 @@ export function sharedDefaults(
 ): { shared: SharedDefault[]; sameAs: ReadonlyMap<number, string> } {
   const groups = new Map<string, RowModel[]>();
   for (const row of placed) {
-    const key = defaultKey(plainWords(defaultWords(row)));
+    const key = sharedKey(defaultWords(row));
     if (key) groups.set(key, [...(groups.get(key) ?? []), row]);
   }
   const shared: SharedDefault[] = [];
@@ -895,13 +904,16 @@ export function sharedDefaults(
       return !isRowDraftStale(row, entry, draft.reopened.includes(row.index)) && (!holdsWork(entry) || isChosen(row));
     });
     const named = takes.length > 0 ? takes : shows;
+    const chosen = takes.filter(isChosen);
+    const picked = takes.length > 0 && chosen.length === takes.length;
     // "Both" of one list says nothing clear while questions of the other one are in view too.
     const isAll = named.length > 1 && named.length === placed.length && inView.every(({ index }) => placed.some((row) => row.index === index));
     shared.push({
       key, rows: shows, takes,
       lead: `Default for ${!isAll ? questionNames(named, inView) : named.length === 2 ? 'both' : `all ${named.length}`}:`,
       words: defaultWords(shows[0]),
-      picked: takes.length > 0 && takes.every(isChosen),
+      picked,
+      pickedFor: picked || chosen.length === 0 ? null : questionNames(chosen, inView),
     });
   }
   return { shared, sameAs };

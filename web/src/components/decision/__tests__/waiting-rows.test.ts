@@ -36,7 +36,7 @@ describe('the rows that the words of the person change', () => {
   let root: Root;
   const panel = { current: Object.assign(new EventTarget(), {
     matches: () => false, querySelector: (what: string) => ((what === 'textarea:focus' && typing) || (what === ':focus-visible' && picked) ? {}
-      : shared.some((index) => what === `[data-shared-default][data-for~="${index}"]`) ? { matches: () => false, querySelector: () => ({}) } : null),
+      : (what === '[data-shared-default]:focus-within' && shared.length > 0) || shared.some((index) => what === `[data-shared-default][data-for~="${index}"]`) ? { matches: () => false, querySelector: () => ({}) } : null),
   }) as unknown as HTMLElement };
   function Panel({ now, kept }: { now: ReturnType<typeof rows>; kept?: InboxCard['keptBy'] }) {
     waiting = useWaitingRows('card-1', now, panel, kept);
@@ -75,6 +75,16 @@ describe('the rows that the words of the person change', () => {
     shared = [];
     await receive(rows({ 0: words, 2: words }));
     expect([...waiting.settled]).toEqual([]);
+  });
+
+  it('open again only once the keyboard has left a default that others share', async () => {
+    await receive(rows({ 2: words }));
+    shared = [0, 1];
+    await receive(rows());
+    expect([...waiting.opened.keys()]).toEqual([2]);
+    shared = [];
+    await receive(rows());
+    expect([...waiting.opened.keys()]).toEqual([]);
   });
 
   it('wait for as long as somebody types in any of them, also in one below', async () => {

@@ -74,7 +74,9 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
   const isHeld = () => hand.current !== null && (hand.current.here() || isTyping(panel.current) || hasOpenMenu(panel.current));
   const fold = () => {
     const held = isHeld();
-    const isFree = ({ index }: RowModel) => !held && !isPicked(rowOf(index)) && !isPicked(sharedBy(index));
+    // One that opens again can join the questions of such a default, which then moves below it and loses the keyboard.
+    const atShared = isPicked(panel.current?.querySelector('[data-shared-default]:focus-within') ?? null);
+    const isFree = (row: RowModel) => !held && !isPicked(rowOf(row.index)) && !isPicked(sharedBy(row.index)) && !(atShared && opened.includes(row));
     const due = rows.filter((row) => {
       const before = days.get(row.index);
       const rowUndo = undone.current.get(row.index);

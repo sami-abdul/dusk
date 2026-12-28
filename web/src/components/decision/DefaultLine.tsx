@@ -24,7 +24,7 @@ export interface DefaultLineProps {
 }
 
 /** A default that several questions share, once, below the last of them: which ones it is for, its words, and one button for all of them. */
-export function DefaultLine({ shared: { key, rows, takes, lead, words, picked }, atOnce, roomy, disabled, going, stands, reads, onTake }: DefaultLineProps) {
+export function DefaultLine({ shared: { key, rows, takes, lead, words, picked, pickedFor }, atOnce, roomy, disabled, going, stands, reads, onTake }: DefaultLineProps) {
   const id = useId();
   const presses = takes.map((row) => approvesDefault(row)!);
   const once = HEAVIEST.map((reason) => presses.find((press) => press.once === reason)).find(Boolean);
@@ -54,6 +54,7 @@ export function DefaultLine({ shared: { key, rows, takes, lead, words, picked },
             {choiceLabel('default', rows[0])}
           </RowButton>
         )}
+        {pickedFor && !reads && <span data-picked-for className={cn('px-1.5', note)}>Chosen for {pickedFor}.</span>}
         {stands && (
           <span role="status" data-answer-stands className={cn('px-1.5 font-medium', note, stands === 'Sent' ? 'text-[var(--ok-ink)]' : stands !== 'Waiting' && 'text-[var(--u-urgent-ink)]')}>
             {stands}
@@ -61,7 +62,7 @@ export function DefaultLine({ shared: { key, rows, takes, lead, words, picked },
         )}
       </div>
       {/* The words of the agent stand right above, and those of a single question would leave out the others */}
-      {picked && once && <OnceMore once={once.once!} says={once.says} rides="" roomy={roomy} />}
+      {(picked || pickedFor) && once && <OnceMore once={once.once!} says={once.says} rides="" roomy={roomy} />}
       {steps.length > 0 && (
         <p className={cn('mt-1.5', note)}>
           “{choiceLabel('default', rows[0])}” only says that the plan is fine. {steps.length === rows.length ? 'The questions stay open until you did your steps.' : 'A step of yours stays open until you did it.'}

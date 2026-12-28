@@ -142,6 +142,18 @@ describe('a default that several questions share', () => {
     for (const row of rows()) expect((await mount(() => <DecisionRow {...row} />)).markup()).not.toMatch(/data-once|I send both offers|Approve default/);
   });
 
+  it('still says why it asks once more where it is chosen for one of them only', async () => {
+    const outside = { defaultAction: 'I send both offers to the client.', reversible: false };
+    const { take, state, chosen, lines } = await questions([ruled('The poster offer?', 1, outside), ruled('The flyer offer?', 2, outside)]);
+    await take();
+    await change(() => state().setChoice(1, 'override'));
+    await change(() => state().setChoice(1, 'override'));
+    expect([chosen(), lines()[0].shared.picked]).toEqual([[[0, 'approve']], false]);
+    const shown = (await mount(() => <DefaultLine {...lines()[0]} />)).markup();
+    expect(shown).toContain('Chosen for question 1.');
+    expect(shown).toContain('This may reach people outside, or cannot be taken back.');
+  });
+
   it('only chooses while something stands in the reply box', async () => {
     const { take, sent, chosen, all } = await questions([ruled('The poster?', 1), ruled('The flyer?', 2)], { hasNote: true });
     expect(all()).toEqual([]);
@@ -180,6 +192,12 @@ describe('defaults that no other question shares', () => {
   it('stand with their questions', async () => {
     const { lines, rows, all } = await questions([ruled('The poster?', 1), ruled('The flyer?', 2, { defaultAction: 'Print it on Monday.' })]);
     expect([lines(), rows().map(({ row, defaultIs }) => [defaultIs, row.presses[0].label]), all()]).toEqual([[], [[undefined, 'Approve default'], [undefined, 'Approve default']], ['data-approve-defaults']]);
+  });
+
+  it('stand with their questions also where the same words link to different places', async () => {
+    const merge = (at: number) => ({ defaultAction: `I merge [this one](https://example.com/pull/${at}).` });
+    expect((await questions([ruled('The poster?', 1, merge(1)), ruled('The flyer?', 2, merge(2))])).lines()).toEqual([]);
+    expect((await questions([ruled('The poster?', 1, merge(1)), ruled('The flyer?', 2, merge(1))])).lines()).toHaveLength(1);
   });
 
   it('go back to the question once the other one is answered', async () => {
