@@ -8,6 +8,7 @@ import { asksNothing } from '@/lib/card-request';
 import type { InboxCard } from '@/lib/types';
 import { allOf, type CardPart, type CardRow } from '@/lib/urgency';
 import {
+  asReadSince,
   applyReviewLatestToDraft,
   buildRowModels,
   buildSelections,
@@ -177,7 +178,7 @@ export function useDecisionDraft(card: CardRow | null) {
     const currentSourceHash = currentRow?.sourceHash;
     setDraft((before) => {
       const current = withoutAgain(before);
-      const row = current.rows[String(index)] ?? EMPTY_ROW;
+      const row = asReadSince(currentRow, current.rows[String(index)]) ?? EMPTY_ROW;
       const isSame = choice !== 'hold' && row.choice === choice && row.offered === (answer as Press | undefined)?.offered;
       const next = isSame ? null : choice;
       const isReopened = current.reopened.includes(index);
@@ -241,7 +242,7 @@ export function useDecisionDraft(card: CardRow | null) {
     const currentSourceHash = currentRow?.sourceHash;
     setDraft((before) => {
       const current = withoutAgain(before);
-      const row = current.rows[String(index)] ?? EMPTY_ROW;
+      const row = asReadSince(currentRow, current.rows[String(index)]) ?? EMPTY_ROW;
       const isReopened = current.reopened.includes(index);
       const hadLegacyDraft = isReopened || holdsWork(row);
       const baseAnsweredAt =
