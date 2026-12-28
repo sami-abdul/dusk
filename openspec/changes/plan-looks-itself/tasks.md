@@ -19,3 +19,4 @@
 - [x] 4.5 Let the newest look count, and leave the other items of the card alone
 - [x] 4.6 Say "not there" only when all of it was looked for
 - [x] 4.7 Six rules after the second outside reader: items that want a secret, lines that name one, finds after newer entries, mails without a subject, greetings by first name, and no "tan"
+- [x] 4.8 The last small rules: more heads of mails, finds before a later entry, titles in greetings, and long lines of quotations

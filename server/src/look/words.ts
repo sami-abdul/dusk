@@ -50,10 +50,10 @@ export const strictly = (text: string): string => withoutSecrets(text, true).rep
 function byPerson(text: string): string {
   let isBelow = false;
   return text.split('\n').map((line) => {
-    if (!line.trim()) return line;
-    const names = namesSecret(line);
+    const hasWords = /[\p{L}\p{N}]/u.test(line) && !/^[>\s]*(?:```|~~~)\s*[\w-]*\s*$/.test(line);
+    const names = hasWords && namesSecret(line);
     const isStrict = names || isBelow;
-    isBelow = names;
+    if (hasWords) isBelow = names;
     return isStrict ? strictly(line) : line;
   }).join('\n');
 }
