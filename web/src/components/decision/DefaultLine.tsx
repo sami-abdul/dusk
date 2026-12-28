@@ -14,7 +14,7 @@ export interface DefaultLineProps {
   onTake: () => void;
 }
 
-/** A default that several questions share, once, below the last of them: which ones it is for, its words, and one button for all of them. */
+/** A default that several questions share, once, above the first of them: which ones it is for, its words, and one button for all of them. */
 export function DefaultLine({ shared: { rows, takes, lead, isPicked, chosen }, roomy, disabled, reads, onTake }: DefaultLineProps) {
   const id = useId();
   const [row] = rows;

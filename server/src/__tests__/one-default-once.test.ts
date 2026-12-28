@@ -1,5 +1,6 @@
 import { itemPrefix } from '@dusk/shared/decisions';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { allItems } from '../asks/laid.js';
 import { lay, withReading } from '../asks/on-card.js';
 import { outcomeOf } from '../asks/outcome.js';
 import { askQuestion, type PlanAnswer } from '../asks/question.js';
@@ -50,6 +51,17 @@ const naming = (...named: (string | null)[]) => (at: At): Item[] => named.map((w
   ask: ['Which colour for the sky?', 'Which size for the door?'][index], guesses: [index + 1], words: true, default: words ? [{ lines: at(words), effect: 'here' }] : [],
 }));
 
+/** The card once these questions have an answer by hand and the plan read it again, with what the last reading said of each, as the reader hands it on. */
+function again(card: InboxCard, answered: number[], says: (at: At) => Item[]): InboxCard {
+  const rules = allItems(card).map(({ after: behind, ...one }) => (behind === undefined ? one : { ...one, hasDefault: undefined, defaultAction: '' }));
+  const answers = Object.fromEntries(answered.map((place) => [place, { choice: 'override', text: 'the 3rd', answeredAt: '2026-12-24T16:00:00.000Z', itemHash: hashDecisionItem(allItems(card)[place]), itemNumber: 1 }]));
+  const question = askQuestion(conversation(card.body), 'message-0', rules.map(({ ask, reading }) => ({ ask: reading?.quote ?? ask })), { answers })!;
+  const reading = readAnswer(answerTo(question, says), question, rules);
+  if ('wrong' in reading) throw new Error(reading.wrong);
+  const filed = { ...card, metadata: { ...card.metadata, answeredDecisions: { askMessageId: 'message-0', revisions: {}, items: answers } } } as InboxCard;
+  return { ...filed, metadata: { ...filed.metadata, askReading: lay(filed, { ...reading, marks: rules.map((one) => one.mark ?? hashDecisionItem(one)) }, { by: 'a plan', at: '2026-12-24T17:00:00.000Z' }).askReading } };
+}
+
 describe('a default below several questions', () => {
   it('is only for those that the plan names it for, and for all where it names it for none', () => {
     expect(does(read(cardOf(BODY), three(0, 1)).items)).toEqual([DATES, DATES, null]);
@@ -84,6 +96,36 @@ describe('a default below several questions', () => {
       expect(new Set(sources(one, other)).size).toBe(2);
     }
     expect(sources('I use [it](https://example.com/[masked:high-entropy]).', 'I use it.')[0]).toBeUndefined();
+  });
+
+  it.each([['names them again', [0, 1, 2]], ['leaves them out', [2]]])('comes back on no other question once those that have it are answered and the plan %s', (_, only) => {
+    const card = cardOf(`NEEDS YOU\nNeeds operator:\n1. Which date for the poster?\n2. Which date for the flyer?\n3. Which question goes to Dana?\nDefault: ${DATES}`);
+    const says = (named: number[], some = [0, 1, 2]) => (at: At): Item[] => some.map((index) => item(at(['Which date for the poster', 'Which date for the flyer', 'Which question'][index]),
+      { ask: 'What now?', guesses: [index + 1], words: true, default: named.includes(index) ? [{ lines: at('both dates'), effect: 'here' }] : [] }));
+    const shown = (given: InboxCard) => withReading(given).items.map(({ reading }) => (reading ? reading.default !== null : true));
+    const first = after(card, says([0, 1]));
+    expect(shown(again(first, [0, 1], says([0, 1], only)))).toEqual([true, true, false]);
+    // The plan can still say that it is for that one now.
+    expect(shown(again(first, [0, 1], says([2], only)))).toEqual([true, true, true]);
+    // One of them waits, and the plan names it for none any more.
+    expect(shown(again(first, [0], says([], [1, 2])))).toEqual([true, true, true]);
+    // The plan never named it for some alone.
+    expect(shown(again(after(card, says([])), [0, 1], says([], only)))).toEqual([true, true, true]);
+    // The newest reading takes it from one that it says nothing about.
+    expect(shown(again(first, [], says([0], [0, 2])))).toEqual([true, false, false]);
+  });
+
+  it('stays with the open one of two questions that the plan made out of one', () => {
+    const first = after(cardOf(BODY), three(0, 1));
+    expect(does(allItems(first))).toEqual([DATES, null, DATES]);
+    for (const answered of [[0], [2], [0, 2]]) expect(does(allItems(again(first, answered, three(0, 1))))).toEqual([DATES, null, DATES]);
+    expect(does(allItems(again(first, [0], (at) => three()(at).slice(1))))[2]).toBe(DATES);
+  });
+
+  it('keeps the time of the whole on a question that has a piece of it', () => {
+    const times = (body: string, ...named: (string | null)[]) => read(two(body), naming(...named)).items.map(({ deadlineAt }) => Boolean(deadlineAt));
+    for (const by of ['18:00 PKT', 'Friday']) expect(times(`Without an answer by ${by} I take blue. I delete the old door files.`, 'Without an answer', 'I delete')).toEqual([true, true]);
+    expect(times('I take blue at 18:00 PKT.', 'I take blue', null)).toEqual([true, false]);
   });
 
   it('goes by the newest reading, with its time, beside a question that has another one', () => {

@@ -844,7 +844,7 @@ export function applyReviewLatestToDraft(
 
 // ---- A default that several questions share ----
 
-/** A default that stands once below the questions that it is for, in place of on each of them. */
+/** A default that stands once above the questions that it is for, in place of on each of them. */
 export interface SharedDefault {
   key: string;
   rows: RowModel[];
@@ -883,7 +883,7 @@ export function sharedDefaults(placed: RowModel[], inView: RowModel[], draft: De
   });
 }
 
-/** A row whose default stands below it, for several questions. It has no words and no button for that. */
+/** A row whose default stands above it, for several questions. It has no words and no button for that. */
 export const withoutDefault = (row: RowModel): RowModel => ({
   ...row, hasDefault: false, defaultAction: '', own: null, note: null, proposal: 'none', presses: row.presses.filter((press) => press !== approvesDefault(row)),
   ...(row.reading && { reading: { ...row.reading, default: null } }),

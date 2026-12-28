@@ -56,10 +56,10 @@ afterEach(async () => {
 });
 
 describe('a default that several questions share', () => {
-  it.each([[2, 'both'], [3, 'all 3'], [8, 'all 8']])('stands once for %i questions, behind the last one, and one press chooses it for each', async (count, which) => {
+  it.each([[2, 'both'], [3, 'all 3'], [8, 'all 8']])('stands once for %i questions, before the first one, and one press chooses it for each', async (count, which) => {
     const { leads, order, rows, panel, take, sent, chosen } = await questions(Array.from({ length: count }, (_, at) => ruled(`Question ${at + 1}?`, at + 1)));
-    expect([leads(), order(), hasAttr(panel.view(), 'data-approve-defaults')]).toEqual([[`Default for ${which}:`], [...Array(count).keys(), 'line'], true]);
-    for (const { row, isDefaultBelow } of rows()) expect([isDefaultBelow, row.presses]).toEqual([true, []]);
+    expect([leads(), order(), hasAttr(panel.view(), 'data-approve-defaults')]).toEqual([[`Default for ${which}:`], ['line', ...Array(count).keys()], true]);
+    for (const { row, isDefaultAbove } of rows()) expect([isDefaultAbove, row.presses]).toEqual([true, []]);
     await take();
     expect([sent.mock.calls, chosen()]).toEqual([[], rows().map((_, at) => [at, 'default'])]);
     await take();
@@ -69,7 +69,7 @@ describe('a default that several questions share', () => {
   it('is not for the question that the plan names none for, which stays open', async () => {
     const items = [read('Which date for the poster?', 1, says(STAYS)), read('Which date for the flyer?', 1, says(STAYS), { sharesNumber: true }), read('Send Dana the questions.', 2, null)];
     const { leads, order, rows, take, chosen } = await questions(items);
-    expect([leads(), order(), rows().map(({ isDefaultBelow }) => isDefaultBelow)]).toEqual([['Default for question 1:'], [0, 1, 'line', 2], [true, true, false]]);
+    expect([leads(), order(), rows().map(({ isDefaultAbove }) => isDefaultAbove)]).toEqual([['Default for question 1:'], ['line', 0, 1, 2], [true, true, false]]);
     await take();
     expect(chosen()).toEqual([[0, 'offered'], [1, 'offered']]);
   });
@@ -141,6 +141,6 @@ describe('a default stands with its question', () => {
     ['where the other question is from an earlier message', [poster, { ...flyer, askedBefore: { messageId: 'msg_0', at: null } }]],
   ])('%s', async (_, items) => {
     const { lines, rows } = await questions(items);
-    expect([lines(), rows().every(({ row, isDefaultBelow }) => !isDefaultBelow && row.presses[0].label === 'Approve default')]).toEqual([[], true]);
+    expect([lines(), rows().every(({ row, isDefaultAbove }) => !isDefaultAbove && row.presses[0].label === 'Approve default')]).toEqual([[], true]);
   });
 });

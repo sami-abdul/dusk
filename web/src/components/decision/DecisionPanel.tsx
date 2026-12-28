@@ -121,7 +121,7 @@ function ReadingAloud({ reading, count }: { reading: boolean; count: string }) {
  * The agent's open questions, one row each, docked above the composer. Each can be answered without the others and
  * without any other message. With one question a press on an answer sends it, unless it reaches somebody or cannot be
  * taken back: then a strip shows what goes out and asks once more. With several a press chooses, and Send takes all
- * chosen answers along in one message. A default that several questions share stands once below them. "Approve all defaults" sends when every open question has a default that can
+ * chosen answers along in one message. A default that several questions share stands once above them. "Approve all defaults" sends when every open question has a default that can
  * be undone, or by which nothing happens, and else it chooses those.
  */
 export function DecisionPanel({
@@ -435,14 +435,14 @@ export function DecisionPanel({
     </>
   );
 
-  /** The rows of a list, each shared default behind the last question that it is for. */
+  /** The rows of a list, each shared default before the first question that it is for. */
   const drawnList = (list: RowModel[], defaults: SharedDefault[]) => list.flatMap((row) => [
-    drawn(row, defaults.some((one) => one.rows.some(({ index }) => index === row.index))),
-    ...defaults.filter((one) => one.rows.at(-1)!.index === row.index)
+    ...defaults.filter((one) => one.rows[0].index === row.index)
       .map((one) => <DefaultLine key={one.key} shared={one} roomy={phone} disabled={disabled || busy} reads={reads} onTake={() => chooseShared(one)} />),
+    drawn(row, defaults.some((one) => one.rows.some(({ index }) => index === row.index))),
   ]);
 
-  const drawn = (row: RowModel, isDefaultBelow: boolean) => {
+  const drawn = (row: RowModel, isDefaultAbove: boolean) => {
     const entry = draft.rows[String(row.index)] ?? EMPTY_ROW;
     const staleReason = rowDraftStaleReason(row, draft.rows[String(row.index)], draft.reopened.includes(row.index));
     const fresh = !composerDirty && staleReason === null && entry.choice === null && entry.text.trim() === '';
@@ -459,8 +459,8 @@ export function DecisionPanel({
           if (el) rowRefs.current.set(row.index, el);
           else rowRefs.current.delete(row.index);
         }}
-        row={isDefaultBelow ? withoutDefault(shown) : shown}
-        isDefaultBelow={isDefaultBelow}
+        row={isDefaultAbove ? withoutDefault(shown) : shown}
+        isDefaultAbove={isDefaultAbove}
         draft={entry}
         pending={settling || (!still && isPending(row, draft))}
         waiting={settling}
