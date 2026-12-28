@@ -436,3 +436,15 @@ describe('Missive in a look', () => {
     expect(opened.at(-1)).toMatchObject({ text: 'Production note 52', incomplete: 'older messages of this conversation' });
   });
 });
+
+it.each([
+  ['Outlook', outlookPlaces, graph([{ id: 'm1', conversation: 'a', text: TEXT, at: '2026-02-11T09:30:00Z' }])],
+  ['Missive', (...[account, whoseIs]: Parameters<typeof missivePlaces>) => missivePlaces(account, whoseIs, 0), missive([{ id: 'a', messages: [{ id: 'm1', text: TEXT }] }])],
+])('may show nothing that it found once the account is disconnected: %s', async (_, places, account) => {
+  let now: typeof account | null = account;
+  const place = placeOf(places(() => now, whose));
+  const { hits: [{ key }] } = await place.search('production', never);
+  expect(place.mayShow!(key)).toBe(true);
+  now = null;
+  expect(place.mayShow!(key)).toBe(false);
+});
