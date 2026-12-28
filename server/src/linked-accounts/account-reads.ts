@@ -259,7 +259,9 @@ export class AccountReads {
     for (const [id, card] of this.heldCards) {
       const item = store.getCommsById(id);
       const waits = item?.state === 'needs_reply';
-      if (waits && Date.parse(item.linkedReply?.unjudgedUntil ?? '') > Date.now()) continue;
+      // A wait that ends later than it can comes from a clock that was set back, and is over.
+      const leftMs = Date.parse(item?.linkedReply?.unjudgedUntil ?? '') - Date.now();
+      if (waits && leftMs > 0 && leftMs <= JUDGE_MS) continue;
       this.heldCards.delete(id);
       // An archived message, or a reply sent during the read, stays closed.
       if (waits) ready.push({ ...card, workspace: item.workspace });

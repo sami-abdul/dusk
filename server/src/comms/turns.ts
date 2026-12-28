@@ -398,11 +398,20 @@ export class CommsTurns {
       .map((entry) => entry.name);
     const team = this.deps.config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [];
 
+    const moved = this.deps.store.listMovedToADay();
+    /** The mails whose place a newer one took, by conversation. */
+    const replaced = new Map<string, CommsItem[]>();
     const buckets = new Map<string, { rows: CommsItem[]; isGroup: boolean; subject: string | null }>();
     const hiddenChatKeys = new Set<string>();
 
     for (const item of items) {
-      if (!isTurnEligibleRow(item)) continue;
+      if (!isTurnEligibleRow(item)) {
+        if (item.linkedReply && item.direction === 'inbound' && normalizeChannelGroup(item.channel) === 'Email') {
+          const { chatKey } = readCommsRow(item);
+          replaced.set(chatKey, [...(replaced.get(chatKey) ?? []), item]);
+        }
+        continue;
+      }
       const row = readCommsRow(item);
       if (row.kind !== 'chat') continue;
       if (!this.deps.mayRead({ workspace: item.workspace, groupId: item.groupId })) {
@@ -425,6 +434,8 @@ export class CommsTurns {
       // Clear-only: only currently waiting chats (stored `needs_reply`, no pending outgoing reply) are eligible.
       if (!rows.some((r) => r.direction === 'inbound' && r.state === 'needs_reply')) continue;
       if (rows.some((r) => hasPendingOutgoingReply(r))) continue;
+      // The person moved this mail to a day. That holds until another one comes in the conversation.
+      if (rows.some((r) => r.linkedReply && r.state === 'needs_reply' && normalizeChannelGroup(r.channel) === 'Email' && moved.has(r.id))) continue;
 
       rows.sort((a, b) => {
         const ta = Math.max(parseTime(a.lastActivityAt), parseTime(a.lastInboundAt), parseTime(a.updatedAt));
@@ -488,6 +499,8 @@ export class CommsTurns {
           deniedOwnNames,
           toolAuthoritative,
           newestAtMs,
+          replaced: (replaced.get(chatKey) ?? []).flatMap((item) => mergeChatMessages([item]).filter((m) => !m.isOperator)
+            .map((message) => ({ message, waited: item.state === 'waiting' }))),
           firstLookOpenIds,
           firstLookWaits,
           firstLookReason: firstLook.waitReason,

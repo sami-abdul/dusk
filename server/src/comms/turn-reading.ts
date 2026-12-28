@@ -152,9 +152,12 @@ function findFirstOpenAfter(
  */
 export function checkOneChatReading(
   chat: PreparedTurnChat,
-  entry: TurnAnswerEntry,
+  answered: TurnAnswerEntry,
   opts: { batchSize?: number } = {}
 ): CheckedTurnReading {
+  // One that waits since a mail before these waits since the first of them.
+  const since = answered.since ? Math.max(1, answered.since - chat.earlierCount) : answered.since;
+  const entry = { ...answered, since };
   const isMadeUp = madeUpBeside(chat.sentText);
 
   // Keep tool and user identity decisions authoritative: never accept `youAuthors` on tool-authoritative

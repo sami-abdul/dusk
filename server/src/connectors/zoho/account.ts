@@ -1,6 +1,7 @@
 import { BRAND } from '@dusk/shared/brand';
 import { isZohoRegion, ZOHO_RIGHTS, type ZohoRegion } from '@dusk/shared';
 import { ApiKeyInputError, type ApiKeyValues } from '../api-keys.js';
+import { atMost } from '../../at-most.js';
 import { pauseLeftMs, ServiceError } from '../sign-in/http.js';
 import type { OAuthDeps } from '../sign-in/oauth.js';
 import type { SignInSessions, SignInToken } from '../sign-in/sessions.js';
@@ -48,6 +49,8 @@ export class ZohoRefusal extends Error {
 const NEW_CODE = 'Then make a new code.';
 /** A code cannot be used again, so the first reads after it are tried a few times. */
 const TRIES = 3;
+/** How many things Zoho is asked for at the same time, by the Inbox and by a look together. */
+const AT_THE_SAME_TIME = 3;
 
 function exchangeWords(error: unknown, region: ZohoRegion): string {
   switch (error instanceof ServiceError ? error.problem : null) {
@@ -111,8 +114,21 @@ export function createZohoAccount({ connectorStore, tokenStore, sessions, againM
   const restMs = (generation: number): number => (rest?.generation === generation ? pauseLeftMs(rest.until, now()) : 0);
   const askAgain = (): void => { rest = null; };
 
-  /** Calls the mailbox of this account with its session. What sends something is called once, whatever comes back. */
-  const ask = (generation: number): ZohoAsk => async (path, options) => {
+  const inTurn = atMost(AT_THE_SAME_TIME);
+  /**
+   * Calls the mailbox of this account with its session. What sends something is called once, whatever comes back, and at once.
+   * Everything that is read shares its turns, whoever asks.
+   */
+  const ask = (generation: number): ZohoAsk => (path, options) => {
+    if (options?.body !== undefined) return call(generation, path, options);
+    const before = rest;
+    return inTurn(() => {
+      // Zoho asked to wait while this one waited for its turn.
+      if (rest !== before && restMs(generation) > 0) throw new ServiceError('busy', restMs(generation));
+      return call(generation, path, options);
+    });
+  };
+  const call = async (generation: number, ...[path, options]: Parameters<ZohoAsk>): Promise<unknown> => {
     try {
       return await sessions.use(ZOHO_MAIL, generation, (token) => zohoAsk(deps, token.signIn.resource, token.accessToken)(path, options), options?.body !== undefined);
     } catch (error) {

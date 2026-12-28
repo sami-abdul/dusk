@@ -10,3 +10,8 @@
 ## 3. The card
 - [x] 3.1 Mark a new mail as not judged, and make its card in one place.
 - [x] 3.2 Test no plan, a plan that fails, a slow one, a restart, 30 mails at once and two cards from before.
+
+## 4. Repairs after the outside reading
+- [x] 4.1 A stranger's follow-up is read with the mails before it.
+- [x] 4.2 "Never" only when nothing speaks against it, and asked anew for each mail.
+- [x] 4.3 A mail that was moved to a day stays moved. A held card outlives a restart and a clock that was set back.

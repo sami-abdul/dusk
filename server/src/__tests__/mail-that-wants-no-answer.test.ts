@@ -106,7 +106,7 @@ describe('A mail that wants no answer', () => {
     expect(logged.join('\n')).not.toMatch(/\.example/);
   });
 
-  it('asks Zoho once for each sender, and proves first that its search finds sent mail', async () => {
+  it('asks Zoho once for each new mail, and proves first that its search finds sent mail', async () => {
     const good = plan();
     wroteOnce('lee@novakpractice.example');
     await connected({ readTurns: good.readTurns });
@@ -117,7 +117,7 @@ describe('A mail that wants no answer', () => {
     zoho.mail({ from: 'tessa@brandt-bakeries.example', sender: 'Tessa Brandt' });
     await look();
     await look();
-    expect(searches()).toBe(3);
+    expect(searches()).toBe(4);
   });
 
   it.each([
@@ -152,6 +152,28 @@ describe('A mail that wants no answer', () => {
     await settle();
     expect(good.asked.at(-1)![0].you_wrote_to_them).toBe(false);
     expect([inComms(mail), cards()]).toEqual(['waiting', []]);
+  });
+
+  it('asks Zoho no more at the same time when a look for missing words reads too, and both wait when it asks to', async () => {
+    await connected();
+    for (let index = 0; index < 8; index++) seller({ from: `milo${index}@datafleet-desk.example`, at: Date.now() - index * MINUTE });
+    let [running, most] = [0, 0];
+    zoho.instead = async () => {
+      most = Math.max(most, ++running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running--;
+      return undefined;
+    };
+    const reading = bench.sync['linkedAccounts']!.reading('zoho-mail')!;
+    const ask = () => reading.ask('folders', AbortSignal.timeout(5_000));
+    const [answers] = await Promise.all([Promise.all(Array.from({ length: 12 }, ask)), look()]);
+    expect([answers.every(({ status }) => status === 200), most]).toEqual([true, 3]);
+    // The first three are told to wait, and nobody else asks after that.
+    zoho.instead = () => ({ status: 429, headers: { 'retry-after': '600' }, body: '' });
+    const before = zoho.requests.length;
+    const refused = await Promise.all(Array.from({ length: 12 }, ask));
+    await look();
+    expect([refused.every(({ status }) => status === 429), zoho.requests.length - before]).toEqual([true, 3]);
   });
 
   it('keeps a client who asks, whatever the plan says', async () => {
@@ -229,6 +251,114 @@ describe('The marks of a list on an unread mail', () => {
     await look(DAY);
     await look();
     expect(cards()).toEqual([]);
+  });
+});
+
+describe('A person who waits', () => {
+  const first = { subject: 'Order agent', sender: 'Tessa Brandt', from: 'tessa@brandt-bakeries.example', thread: '8222', text: 'We run twelve bakeries and want to hire you. What would it cost?' };
+  const followUp = { ...first, subject: 'Re: Order agent', text: 'Did you get a chance to look at my last mail?' };
+  const readsAll = () => plan(({ messages }) => (messages.some(({ text }) => text.includes('hire you')) ? 'yes' : 'no'));
+
+  it('is read with the mails before the new one, and keeps a card', async () => {
+    const good = readsAll();
+    wroteOnce('lee@novakpractice.example');
+    zoho.mail(first);
+    await connected({ readTurns: good.readTurns });
+    expect(await bench.until(() => cards().length > 0)).toBe(true);
+    wait(1_000);
+    zoho.mail(followUp);
+    await look(HOUR);
+    await settle();
+    expect(good.asked.at(-1)![0]).toMatchObject({ you_wrote_to_them: false, messages: [{ text: first.text }, { text: followUp.text }] });
+    expect(cards()).toEqual(['Reply: Re: Order agent']);
+  });
+
+  it.each([
+    ['too long', { text: `${first.text}${LONG}` }, HOUR],
+    ['too old', { at: Date.now() - MINUTE }, 32 * DAY],
+  ])('keeps a card when the mail before is %s to be read', async (_name, over, later) => {
+    const wrong = plan(() => 'yes');
+    wroteOnce('lee@novakpractice.example');
+    zoho.mail({ ...first, ...over });
+    await connected({ readTurns: wrong.readTurns });
+    expect(await bench.until(() => cards().length > 0)).toBe(true);
+    wrong.says = () => 'no';
+    wait(later);
+    zoho.mail(followUp);
+    await look();
+    await settle();
+    expect(cards()).toEqual(['Reply: Re: Order agent']);
+  });
+
+  it.each([
+    ['Kim sent them, which lies in another folder', { from: 'kim@northwind.example' }, true],
+    ['a colleague sent them', { from: 'team@northwind.example' }, undefined],
+    ['they sent to themselves', { from: 'lee@novakpractice.example' }, false],
+  ])('is known, or not taken for a stranger, by a mail that %s', async (_name, over, fact) => {
+    const wrong = plan(() => 'no');
+    wroteOnce('robin@colewerk.example');
+    zoho.mail({ folder: '9000000002077', to: 'lee@novakpractice.example', at: Date.now() - 60 * DAY, unread: false, ...over });
+    const mail = zoho.mail({ subject: 'Invoice', sender: 'Lee Novak', from: 'lee@novakpractice.example', text: 'Could you send it?' });
+    await connected({ readTurns: wrong.readTurns });
+    await settle();
+    expect([wrong.asked[0][0].you_wrote_to_them, inComms(mail)]).toEqual([fact, fact === false ? 'waiting' : 'needs_reply']);
+  });
+
+  it('is no stranger any more once Kim wrote to them, however much was sent since', async () => {
+    const wrong = plan(() => 'no');
+    wroteOnce('robin@colewerk.example');
+    const lee = { sender: 'Lee Novak', from: 'lee@novakpractice.example', text: 'Could you send it?' };
+    const old = zoho.mail({ ...lee, subject: 'First' });
+    await connected({ readTurns: wrong.readTurns });
+    await settle();
+    expect(inComms(old)).toBe('waiting');
+    wait(DAY);
+    old.folder = '9000000002077';
+    wroteOnce(lee.from, Date.now());
+    for (let index = 1; index <= 40; index++) wroteOnce('team@northwind.example', Date.now() + index * MINUTE);
+    wait(DAY);
+    const mail = zoho.mail({ ...lee, subject: 'Second' });
+    await look();
+    await settle();
+    expect([wrong.asked.at(-1)![0].you_wrote_to_them, inComms(mail)]).toEqual([true, 'needs_reply']);
+  });
+
+  it.each([['a stranger', true], ['somebody of whom nobody knows', false]])('comes back on the day that Kim moved a mail of %s to, also through an update', async (_name, finds) => {
+    const good = plan(() => 'yes');
+    zoho.searchesSent = finds;
+    wroteOnce('lee@novakpractice.example');
+    const mail = zoho.mail({ ...first, text: 'We want to hire you.' });
+    await connected({ readTurns: good.readTurns });
+    expect(await bench.until(() => cards().length > 0)).toBe(true);
+    const card = () => bench.store.getCardByFingerprint(item(mail).id)!;
+    bench.store.updateCardStatus(card().id, 'snoozed', { snoozedUntil: new Date(Date.now() + 2 * DAY).toISOString() });
+    bench.store.db.prepare("UPDATE comms_turns SET state = 'of the version before'").run();
+    good.says = () => 'no';
+    await bench.restart();
+    await look(DAY);
+    await settle();
+    expect([inComms(mail), card().status]).toEqual(['needs_reply', 'snoozed']);
+    await look(DAY);
+    await look();
+    await settle();
+    expect([inComms(mail), cards()]).toEqual(['needs_reply', ['Reply: Order agent']]);
+    // Until they write again.
+    wait(1_000);
+    zoho.mail({ ...first, subject: 'Re: Order agent', text: 'Shall we talk on Monday?' });
+    await look();
+    await settle();
+    expect(good.asked.at(-1)![0].subject).toBe('Re: Order agent');
+  });
+
+  it('has a card ten minutes later though the clock was set back a day', async () => {
+    const slow = plan();
+    slow.holds = new Promise(() => {});
+    seller();
+    await connected({ readTurns: slow.readTurns });
+    expect(cards()).toEqual([]);
+    wait(-DAY);
+    await look(11 * MINUTE);
+    expect(cards()).toEqual(['Reply: Agent Fleet']);
   });
 });
 

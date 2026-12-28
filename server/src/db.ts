@@ -2350,6 +2350,14 @@ export class Store {
     }
   }
 
+  /** What the person moved to a day, by the fingerprints of its cards, also once the card is back from there. */
+  listMovedToADay(): Set<string> {
+    const rows = this.db.prepare(
+      `SELECT fingerprint FROM cards WHERE status = 'snoozed' OR (status = 'open' AND json_extract(metadata_json, '$.${BACK_AT}') IS NOT NULL)`
+    ).all() as { fingerprint: string }[];
+    return new Set(rows.map(({ fingerprint }) => fingerprint));
+  }
+
   /** When this inbox first ran with the rule that a DONE closes only what it answers. */
   doneRuleFrom(): number {
     if (!this.getMeta('done_rule_from')) this.setMeta('done_rule_from', new Date().toISOString());

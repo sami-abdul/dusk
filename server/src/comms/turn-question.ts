@@ -56,6 +56,8 @@ export interface TurnChatInput {
   toolAuthoritative?: boolean;
   /** For a mail: whether the person ever wrote to its sender. Left out when nobody knows. */
   youWroteToThem?: boolean;
+  /** Mails of the conversation whose place a newer one took, and whether each still waited then. Read only when nobody ever answered. */
+  replaced?: readonly { message: TurnInputMessage; waited: boolean }[];
   /** Timestamp (ms) of the newest activity, used to order chats newest-first. */
   newestAtMs: number;
   /** Message IDs that the exact first look considers open (oldest first), if precomputed. */
@@ -86,8 +88,10 @@ export interface PreparedTurnChat {
   deniedOwnNames: readonly string[];
   /** True when the tool authoritatively identifies operator messages (so `youAuthors` is disabled). */
   toolAuthoritative: boolean;
-  /** The exact messages sent to the plan (1-based number in prompt = index + 1). */
+  /** The exact messages sent to the plan (1-based number in prompt = index + 1, after `earlierCount`). */
   messages: readonly TurnInputMessage[];
+  /** How many replaced mails stand before them in the question. */
+  earlierCount: number;
   /** First open inbound message across the full conversation (in case it fell before the 24-message slice). */
   firstOpenFallback: TurnInputMessage | null;
   /** First open voice-note/media message across the full conversation (in case it fell before the 24-message slice). */
@@ -558,10 +562,17 @@ export function prepareTurnChat(
   const isMail = normalizeChannelGroup(chat.channel) === 'Email';
   const isFromStranger = isMail && chat.youWroteToThem === false;
 
+  // Nobody answered a stranger in between, so their follow-up is read with the mails before it.
+  const replaced = isFromStranger ? [...(chat.replaced ?? [])].sort((a, b) => ms(a.message.sentAt) - ms(b.message.sentAt)) : [];
+  const oldest = ms(selected[selected.length - 1].sentAt) - OLDEST_MS;
+  const earlier = replaced.filter(({ message }) => ms(message.sentAt) >= oldest).slice(-MAX_MESSAGES_PER_CHAT);
+  const isEarlierCut = replaced.some((one) => one.waited
+    && (!earlier.includes(one) || one.message.truncated === true || one.message.text.length > MAX_MESSAGE_CHARS));
+
   const openSet = new Set<TurnInputMessage>(origOpenAll);
   let clippedOpenText = false;
   const senderSafeNames: string[] = [];
-  const formattedMessages = selected.map((m, idx) => {
+  const formattedMessages = [...earlier.map(({ message }) => message), ...selected].map((m, idx) => {
     const by: TurnWriter = m.isOperator ? 'you' : !amongUs && isOurs(m) ? 'team' : 'them';
     const rawBody = ownWords(m.text);
     const body = normalizeMediaLabels(redactBodyIdentifiers(sendable(rawBody.trim() || m.text.trim())));
@@ -574,7 +585,7 @@ export function prepareTurnChat(
       : isFromStranger ? `${body.slice(0, MAIL_ENDS.start)}… [the middle is left out] …${body.slice(-MAIL_ENDS.end)}`
       : `${body.slice(0, MAX_MESSAGE_CHARS)}…`;
     const senderName = safeName(m.sender);
-    senderSafeNames.push(senderName);
+    if (idx >= earlier.length) senderSafeNames.push(senderName);
     const atMs = ms(m.sentAt);
     const reactions = (m.reactions ?? []).map((r) => {
       if (r.by === 'you') return `${r.emoji} by you`;
@@ -622,12 +633,13 @@ export function prepareTurnChat(
     deniedOwnNames: [...(chat.deniedOwnNames ?? [])],
     toolAuthoritative: Boolean(chat.toolAuthoritative),
     messages: selected,
+    earlierCount: earlier.length,
     firstOpenFallback,
     firstVoiceFallback: voiceOrMediaMsg,
     origReactAt,
     origHasUnreactedInbound,
     hasUnreadVoiceOrMedia,
-    openEvidenceCut: omittedOpenMessage || clippedOpenText || earlierOmitted,
+    openEvidenceCut: omittedOpenMessage || clippedOpenText || earlierOmitted || isEarlierCut,
     hasOpenDirectQuestion,
     isSolitaryDirectQuestion,
     isFromStranger,

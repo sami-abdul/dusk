@@ -148,7 +148,7 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
     failures: Map<string, number>;
     /** The unread mails whose headers were read. */
     sorted: Set<string>;
-    /** Whether the person ever wrote to an address, and in a conversation. Null when Zoho cannot say. */
+    /** Whether the person ever wrote to an address, and in a conversation. Null when Zoho cannot say. A false is asked anew. */
     wroteTo: Map<string, boolean | null>;
     wroteIn: Map<string, boolean | null>;
     /** When what Zoho could not say was forgotten last, to be asked again. Whether its search finds sent mail stands in `wroteTo` under `PROOF`. */
@@ -238,8 +238,6 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
       mind.sent.clear();
       mind.sentFrom = Infinity;
       mind.sentAgainAt = 0;
-      // Some of what was sent meanwhile may not be seen, so a "never" from before counts no more.
-      for (const known of [mind.wroteTo, mind.wroteIn]) for (const [key, wrote] of known) if (wrote === false) known.delete(key);
     }
     /** Reads the sent mail back to a moment, unless that is known. False when the list did not come whole. */
     const readSent = async (until: number): Promise<boolean> => {
@@ -525,7 +523,7 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
       if (page.mails.some((mail) => addressesIn(mail.from).some((address) => own.has(address)))) return true;
       return page.ids.includes(id) && page.odd.length === 0 && page.ids.length < ZOHO_MOST ? false : null;
     };
-    const hasSent = (address: string) => hasSentTo(ask, mailbox, sent, address, before, signal);
+    const hasSent = (address: string) => hasSentTo(ask, mailbox, { sent, own }, address, before, signal);
 
     /** Asks one thing, and keeps the answer. One that does not come twice leaves it open for a day. */
     const learn = async (known: Map<string, boolean | null>, key: string, answer: () => Promise<boolean | null>) => {
@@ -548,6 +546,8 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
         if (failures >= TRIES || !error.passing) known.set(key, null);
       }
     };
+    // The person may write to somebody at any time, so a "never" holds for the mails of one look.
+    for (const known of [mind.wroteTo, mind.wroteIn]) for (const [key, wrote] of known) if (wrote === false && key !== PROOF) known.delete(key);
     // What stayed open is asked again each day, and with it the proof, unless that is there.
     if (mails.length > 0 && deps.now() - mind.openAgainAt >= DAY_MS) {
       mind.openAgainAt = deps.now();
