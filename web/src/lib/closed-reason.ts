@@ -72,12 +72,13 @@ const AT_SOURCE = [
   'cleared_at_source', 'pr_merged', 'pr_closed', 'all_due_items_cleared', 'run_recovered', 'recovered_automatically', 'machine_connected',
   'no_longer_linked', 'machine_removed', 'comms_closed', 'confirmed_sent_in_comms', 'draft_archived_in_comms',
 ];
-/** How a closed card ended: over where it came from, settled in its conversation, or put away by the person or a rule. */
-export type Ending = 'at_source' | 'in_conversation' | 'put_away';
+/** How a closed card ended: over where it came from, settled in its conversation, asked again on a newer card, or put away by the person or a rule. */
+export type Ending = 'at_source' | 'in_conversation' | 'asked_again' | 'put_away';
 /** A reason that nobody knows here counts as settled in the conversation, so a message that stopped is not lost with it. */
 export function endingOf({ status, resolutionNote: note }: Pick<InboxCard, 'status' | 'resolutionNote'>): Ending {
   // A page from an earlier version pressed Done without a note.
   if (status === 'hidden' || !note || [...OWN_DOING, 'manual_done', 'suppressed_by_rule'].includes(note)) return 'put_away';
+  if (note === 'asked_again_later') return 'asked_again';
   return AT_SOURCE.includes(note) ? 'at_source' : 'in_conversation';
 }
 /** A note of the server's own. Any other is what the person answered. */

@@ -657,6 +657,81 @@ describe('what "Not sent" lists of a closed card', () => {
     expect([listed(), questions.length]).toEqual([[SENT, TYPED], 5]);
   });
 
+  it('shows nothing of a card that was filed into a hidden group since the page asked, not even until the new answer', async () => {
+    const thread = (threadId: string, groupId: string) => ({ id: threadId, threadId, workspace: groupId, groupId });
+    const scope = (hidden: string[], ...workstreams: object[]) => ({
+      workspaces: [], workstreams, contextVisibility: { hiddenContextIds: hidden, hiddenWorkspaceIds: [], contexts: ['cedar', 'maple'].map((contextId) => ({ contextId, label: contextId, workspaceIds: [], hidden: hidden.includes(contextId) })) },
+    }) as unknown as GroupScope;
+    await fill();
+    server = has(...end('marked_done_in_inbox').map((one) => ({ ...one, groupId: 'cedar' })));
+    await showScoped(scope(['maple'], thread('two', 'cedar'), thread('one', 'cedar')), open);
+    expect(listed()).toEqual([SENT, TYPED]);
+    // The same cards again are no news, and neither is another order of the workstreams.
+    await showScoped(scope(['maple'], thread('one', 'cedar'), thread('two', 'cedar')), open);
+    expect([questions.length, listed().length]).toEqual([1, 2]);
+    // With cards from the server the page asks again, and the list does not flicker meanwhile.
+    const filed = end('marked_done_in_inbox').map((one) => ({ ...one, groupId: 'cedar' }));
+    const same = slow();
+    await showScoped(scope(['maple'], thread('one', 'cedar'), thread('two', 'cedar')), { ...open });
+    expect([questions.length, listed().length]).toEqual([2, 2]);
+    await showScoped(scope(['maple'], thread('one', 'cedar'), thread('two', 'cedar')), { ...open });
+    expect([questions.length, listed().length]).toEqual([2, 2]);
+    await same(filed);
+    expect(listed()).toEqual([SENT, TYPED]);
+    // The workstream leaves the snapshot with its group. The hidden groups are the same.
+    const answer = slow();
+    await showScoped(scope(['maple'], thread('one', 'cedar')), open);
+    expect(listed()).toEqual([]);
+    await answer(filed.slice(0, 1));
+    expect([questions.length, listed()]).toEqual([3, [TYPED]]);
+    // Nor when the server cannot say.
+    server = noAnswer;
+    await showScoped(scope(['maple']), open);
+    expect([questions.length, listed()]).toEqual([4, []]);
+    server = has(...filed);
+    await showScoped(scope(['maple']), { ...open });
+    expect([questions.length, listed()]).toEqual([5, [SENT, TYPED]]);
+    // A card can also be filed there without a word of it on the page.
+    server = has(filed[0]);
+    await showScoped(scope(['maple']), { ...open });
+    expect([questions.length, listed()]).toEqual([6, [TYPED]]);
+    server = noAnswer;
+    await showScoped(scope(['maple']), { ...open });
+    expect([questions.length, listed()]).toEqual([7, []]);
+    // With no group hidden the old answer counts until there is a new one, and new cards are no reason to ask.
+    server = has(...filed);
+    await showScoped(scope([]), open);
+    slow();
+    await showScoped(scope([], thread('one', 'cedar')), open);
+    await showScoped(scope([], thread('one', 'cedar')), { ...open });
+    expect([questions.length, listed()]).toEqual([9, [SENT, TYPED]]);
+  });
+
+  it('is all of it while an open card of the thread is there, when the agent asked again on a newer card', async () => {
+    const [gone] = end('asked_again_later');
+    const again = asks('again', 4, { threadId: 'one' });
+    await fill();
+    await stop(mail(typed, 'Take red'));
+    await attach('typed');
+    server = has(gone);
+    // The same for a card that the page has and for one that it had to ask for.
+    for (const mine of [[gone], []]) {
+      await show(...mine, sent, open, again);
+      expect([listed(), notSent[0].files, hasUnsentComposerInput(), box('again')]).toEqual([[['typed', 'Defer this\n\nTake red']], ['plan.pdf'], true, null]);
+      await show(...mine, sent, open, closed(again, 'answered_in_t3', 8));
+      expect([listed(), notSent[0].files, hasUnsentComposerInput()]).toEqual([[['typed', 'Take red']], [], false]);
+      // A card that is put off is not open, and one of another thread is none of it.
+      await show(...mine, sent, open, { ...again, status: 'snoozed' });
+      expect(listed()).toEqual([['typed', 'Take red']]);
+    }
+    // The page can name the thread of this computer in two ways.
+    const here = (one: InboxCard, threadId: string) => ({ ...one, threadId, metadata: { environment: { environmentId: 'desk', threadId: 'one', thisDevice: true } } }) as unknown as InboxCard;
+    server = has(here(gone, 'desk:one'));
+    await reload();
+    await show(sent, open, here(again, 'one'));
+    expect(listed()).toEqual([['typed', 'Defer this\n\nTake red']]);
+  });
+
   it('asks about more than a hundred cards in several questions', async () => {
     for (let one = 0; one < 101; one += 1) await write(asks(`card-${one}`, 1), 'Blue');
     server = has();

@@ -13,31 +13,48 @@ export type Asked = InboxCard | 'gone' | 'hidden' | 'failed';
 const AT_ONCE = 100;
 
 const answers = new Map<string, Asked>();
+/** Those that the server gave before something changed that can make them wrong. */
+const old = new Set<string>();
+interface Question { isOver: boolean }
 /** The newest question about each card. The answer to any other comes too late. */
-const asked = new Map<string, object>();
+const asked = new Map<string, Question>();
 const readers = new Set<() => void>();
 
 export const askedCard = (id: string): Asked | undefined => answers.get(id);
+/** Whether the server has said it since `askAnew`. */
+export const isAskedAnew = (id: string): boolean => answers.has(id) && !old.has(id);
 export function subscribeAskedCards(reader: () => void): () => void {
   readers.add(reader);
   return () => void readers.delete(reader);
 }
 
-function take(ids: readonly string[], question: object, answerOf: (id: string) => Asked): void {
-  for (const id of ids) if (asked.get(id) === question) answers.set(id, answerOf(id));
-  for (const reader of [...readers]) reader();
+const tell = (): void => { for (const reader of [...readers]) reader(); };
+
+function take(ids: readonly string[], question: Question, answerOf: (id: string) => Asked, isNew = true): void {
+  question.isOver = true;
+  for (const id of ids) {
+    if (asked.get(id) !== question) continue;
+    answers.set(id, answerOf(id));
+    if (isNew) old.delete(id);
+    else old.add(id);
+  }
+  tell();
 }
 
-/** Asks once for each of these cards that the page does not have. What was said of one that it has again is over. */
-export function askForCards(ids: Iterable<string>, onPage: ReadonlySet<string>): void {
+/**
+ * Asks once for each of these cards that the page does not have, and with `again` also for those with an answer. What was
+ * said of one that the page has again is over.
+ */
+export function askForCards(ids: Iterable<string>, onPage: ReadonlySet<string>, again = false): void {
   for (const id of onPage) {
     asked.delete(id);
     answers.delete(id);
+    old.delete(id);
   }
-  const wanted = [...ids].filter((id) => !onPage.has(id) && !asked.has(id));
+  const wanted = [...ids].filter((id) => !onPage.has(id) && (!asked.has(id) || (again && asked.get(id)!.isOver)));
   for (let from = 0; from < wanted.length; from += AT_ONCE) {
     const some = wanted.slice(from, from + AT_ONCE);
-    const question = {};
+    const question: Question = { isOver: false };
     for (const id of some) asked.set(id, question);
     void api.closedCards(some).then(
       ({ cards, gone }) => {
@@ -48,16 +65,20 @@ export function askForCards(ids: Iterable<string>, onPage: ReadonlySet<string>):
       () => take(some, question, (id) => {
         const before = answers.get(id);
         return !before || before === 'hidden' ? 'failed' : before;
-      })
+      }, false)
     );
   }
 }
 
-/** Has every card asked for again. Until then what is known of it counts. */
-export const askAnew = (): void => asked.clear();
+/** Has every card asked for again. Until then what is known of it counts, except where a group is hidden. */
+export function askAnew(): void {
+  asked.clear();
+  for (const id of answers.keys()) old.add(id);
+  if (old.size > 0) tell();
+}
 
 /** How a card stands for what was written for it: how it closed, that Dusk has it no more, or that it may still wait. */
-export type Standing = Ending | 'gone' | 'waits';
+export type Standing = Exclude<Ending, 'asked_again'> | 'gone' | 'waits';
 /** Whether text and files that were never sent are over with it. */
 export const endsTyped = (one: Standing): boolean => one === 'at_source' || one === 'in_conversation' || one === 'gone';
 /** Whether a message that the person sent and that stopped is over with it too. */

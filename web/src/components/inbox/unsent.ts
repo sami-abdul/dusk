@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useSyncExternalStore } from 'react';
 import { groupOf } from '@dusk/shared/groups';
 import { carriedIn, groupIn, titleIn, typedIn, withNote } from '@/components/decision/logic';
 import { changeDraft, wordsAsked } from '@/components/decision/useDecisionDraft';
 import { isPutAway } from '@/lib/card-moves';
 import { cardSource } from '@/lib/card-kinds';
 import { cardToastRef } from '@/lib/cardToast';
-import { askAnew, askedCard, askForCards, endsSent, endsTyped, sayStandsHere, subscribeAskedCards, type Standing } from '@/lib/closed-cards';
+import { askAnew, askedCard, askForCards, endsSent, endsTyped, isAskedAnew, sayStandsHere, subscribeAskedCards, type Standing } from '@/lib/closed-cards';
 import { endingOf, putAwayByPerson } from '@/lib/closed-reason';
 import { awaitsWords, subscribeDictation } from '@/lib/dictation';
 import {
@@ -60,7 +60,15 @@ function standing(cardId: string, cards: readonly InboxCard[]): Standing {
   if (card === 'gone') return 'gone';
   // What has a newer ask on the page is on its way there. Nothing goes there from a card that the page does not have.
   if (!card || typeof card === 'string' || isOpenYet(card) || (onPage && nextAskOf(onPage, cards))) return 'waits';
-  return endingOf(card);
+  const ending = endingOf(card);
+  // The question still waits on a newer card. Nobody can say which one that is, so the words stay as long as one is open.
+  if (ending === 'asked_again') return cards.some((one) => one.status === 'open' && threadOf(one) !== null && threadOf(one) === threadOf(card)) ? 'waits' : 'in_conversation';
+  return ending;
+}
+/** The thread of a card. The page can have one of this computer without the computer's name before it. */
+function threadOf({ threadId, metadata }: InboxCard): string | null {
+  const from = metadata.environment as { thisDevice?: boolean; threadId?: string } | undefined;
+  return (from?.thisDevice && from.threadId) || threadId || null;
 }
 const isOpenYet = ({ status }: InboxCard): boolean => status === 'open' || status === 'snoozed';
 
@@ -258,27 +266,38 @@ export function syncUnsentGroups(cards: readonly InboxCard[]): void {
   });
 }
 
-/** The groups that are hidden now, as one text. */
-const hiddenIn = ({ contextVisibility: seen }: GroupScope): string => JSON.stringify([seen?.hiddenContextIds, seen?.hiddenWorkspaceIds]);
+type Filed = Pick<DashboardSnapshot, 'cards'> & GroupScope & Partial<Pick<DashboardSnapshot, 'workstreams'>>;
+/** Which groups there are, which are hidden, and where each workstream stands, as one text. One that goes into a hidden group leaves the snapshot. */
+const filingOf = ({ contextVisibility: seen, workstreams = [], ...scope }: Filed): string => JSON.stringify([
+  seen?.hiddenContextIds, seen?.hiddenWorkspaceIds, seen?.movedGroups,
+  readGroups({ contextVisibility: seen, workspaces: scope.workspaces ?? [] }).contexts.map(({ contextId, label, hidden, workspaceIds }) => [contextId, label, hidden, workspaceIds]),
+  workstreams.map((one) => `${one.threadId} ${groupOf(one)}`).sort(),
+]);
 
 /**
  * Asks the server how the cards ended that something was written for and that are not on the page any more, and says of
  * each card whether files for it hold a new version of the page back. `snapshot` is as the page shows it.
  */
-export function useClosedCards(snapshot: Pick<DashboardSnapshot, 'cards'> & GroupScope | null, isConnected: boolean): void {
+export function useClosedCards(snapshot: Filed | null, isConnected: boolean): void {
   const cards = snapshot?.cards;
-  const hidden = snapshot && hiddenIn(snapshot);
+  const filing = useMemo(() => snapshot && filingOf(snapshot), [snapshot]);
+  const before = useRef<readonly InboxCard[]>([]);
   useLayoutEffect(() => (cards ? sayStandsHere((id) => standing(id, cards)) : undefined), [cards]);
-  // Without a connection the page missed what happened since, and the server answers by the groups that are hidden now.
-  useEffect(() => { if (isConnected) askAnew(); }, [isConnected, hidden]);
+  // Without a connection the page missed what happened since, and a card can stand in a hidden group once anything was
+  // filed anew. Before the page is drawn, so that it never shows one of those.
+  useLayoutEffect(() => { if (isConnected) askAnew(); }, [isConnected, filing]);
   useEffect(() => {
-    if (!cards) return;
+    if (!snapshot || !cards) return;
     const onPage = new Set(cards.map(({ id }) => id));
     // Files that a reload lost count too. They hold a new version back, and only their names are left.
-    const look = () => askForCards(new Set([...holding(), ...cardsWithDrafts('').filter((id) => !isFinishedCard(id))]), onPage);
-    look();
-    return subscribeUnsent(look);
-  }, [cards, isConnected, hidden]);
+    const look = (again = false) => askForCards(new Set([...holding(), ...cardsWithDrafts('').filter((id) => !isFinishedCard(id))]), onPage, again);
+    // Nothing on the page says that a card it does not have was filed anew. While a group is hidden that can matter, so the
+    // page asks again with all that comes from the server. What only this page changed keeps the other cards as they are.
+    const isNews = cards.some((card, index) => card !== before.current[index]);
+    before.current = cards;
+    look(isNews && isConnected && hasHiddenGroups(snapshot));
+    return subscribeUnsent(() => look());
+  }, [snapshot, isConnected, filing]);
 }
 
 /**
@@ -390,9 +409,9 @@ export function notSentOn(cards: readonly InboxCard[], scope?: GroupScope): NotS
     // An open card shows it in its box, and a snoozed one will. What has a newer ask goes there right now.
     if (onPage && (isOpenYet(onPage) || nextAskOf(onPage, cards))) return [];
     const found = onPage ?? askedCard(id);
-    // Nothing shows until the server has said what became of the card. Without a card it may stand in a hidden group, or
-    // have stood there last.
-    if (!found || found === 'hidden' || (typeof found === 'string' && someHidden)) return [];
+    // Nothing shows until the server has said what became of the card. While a group is hidden it may stand there by now,
+    // or have stood there last when Dusk has it no more.
+    if (!found || found === 'hidden' || (!onPage && someHidden && (typeof found === 'string' || !isAskedAnew(id)))) return [];
     const card = typeof found === 'string' ? undefined : found;
     const its = card && groupOf(card);
     const state = onPage || its === null ? { group: its ?? null, hidden: false } : card ? resolveUnsentGroup(its!, scope) : storedGroupState(id, scope);

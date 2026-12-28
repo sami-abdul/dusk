@@ -5,12 +5,13 @@
 
 - When what it was about is over where it came from, such as a merged pull request, a review given elsewhere, a due task that is done, a run that recovered or a card closed in Comms, it SHALL list nothing of it.
 - When it was settled in its conversation, it SHALL list the messages that the person sent and that stopped, and SHALL NOT list text or files that were never sent. A reason that the page does not know SHALL count as this one.
+- When the agent asked again on a newer card, it SHALL list all of it while an open card of the same thread is on the page, and after that as when it was settled in its conversation.
 - When the person or a rule put the card away, it SHALL list all of it.
 - When Dusk has the card no more, it SHALL list the messages that stopped, and SHALL NOT list text or files that were never sent.
 
 What the list leaves out SHALL stay on the closed card, which says that it was not sent and has Copy for text. It SHALL stand in the box again when the card opens again. Delete in the list SHALL take only what the list shows. What goes along to a newer ask of the thread SHALL go there as before.
 
-The page SHALL ask the server how a card ended that it does not have, once for each such card, and again after the connection was lost or other groups are hidden. The answer SHALL be kept in the memory of the page alone, and SHALL NOT count any more once the page has the card again, also when it comes only then. Until there is an answer the list SHALL leave that card out. When the server cannot say, the list SHALL show what waits on the card. While a group is hidden, it SHALL show nothing of a card that the server cannot say anything about or has no more, because that card may have stood there. A card that was asked for SHALL come with the title and the group that it has now. Its words SHALL NOT go along to a newer ask. A card that is open and not on the page, such as on a machine that is off, SHALL be listed with all that waits on it.
+The page SHALL ask the server how a card ended that it does not have, once for each such card, and again after the connection was lost or the snapshot shows any change of the groups or of the group of a workstream. While a group is hidden, it SHALL ask again also when new cards come from the server. The answer SHALL be kept in the memory of the page alone, and SHALL NOT count any more once the page has the card again, also when it comes only then. Until there is an answer the list SHALL leave that card out. When the server cannot say, the list SHALL show what waits on the card. While a group is hidden, it SHALL show nothing of a card that the server cannot say anything about or has no more, because that card may have stood there, and after a change of the groups it SHALL show nothing of a card that the page does not have until the server has answered anew. A card that was asked for SHALL come with the title and the group that it has now. Its words SHALL NOT go along to a newer ask. A card that is open and not on the page, such as on a machine that is off, SHALL be listed with all that waits on it.
 
 The server SHALL give at most 100 cards for one question, as the page would show them. It SHALL name those that it has no more, and SHALL say nothing of a card in a hidden group. Only who may read the cards SHALL get an answer.
 
@@ -49,6 +50,14 @@ Files that the list leaves out SHALL NOT keep the page from loading a new versio
 #### Scenario: The server does not answer
 - **WHEN** words were kept for a card that the page does not have, and the server cannot say how it ended
 - **THEN** "Not sent" lists the words, unless a group is hidden
+
+#### Scenario: The agent asked again
+- **WHEN** words were typed on a card, and the agent asked again on a newer card of the same thread
+- **THEN** "Not sent" lists the words while a card of that thread is open, and leaves them out once none is
+
+#### Scenario: The card moves into a hidden group
+- **WHEN** "Not sent" lists words of a card that the page does not have, and its workstream moves into a group that was hidden before
+- **THEN** the list leaves the words out at once, also when the server cannot say where the card stands now
 
 #### Scenario: The card closes under the person's hands
 - **WHEN** a person is typing on a card and what it is about ends elsewhere
