@@ -190,7 +190,7 @@ describe('What stays out of a look at Zoho', () => {
 describe('A look and unread mails', () => {
   const LONG = `${TEXT} ${'And more of it. '.repeat(20)}The end.`;
 
-  it('reads no text of an unread mail while Dusk does not know what that does, alone and in a conversation', async () => {
+  it('reads no text of an unread mail while nobody knows what that does, alone and in a conversation', async () => {
     await mailbox();
     zoho.marks = true;
     const [alone, inTalk] = [mail({ text: LONG, unread: true }), mail({ text: LONG, unread: true, thread: TALK, at: ago(9) })];
@@ -206,7 +206,7 @@ describe('A look and unread mails', () => {
     }
   });
 
-  it('reads one that the person opened meanwhile, and all of them once Dusk knows that they stay unread', async () => {
+  it('reads one that the person opened meanwhile, and all of them once it is known that they stay unread', async () => {
     await mailbox();
     const one = mail({ text: LONG, unread: true });
     const here = place();
