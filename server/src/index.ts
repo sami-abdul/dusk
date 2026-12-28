@@ -934,9 +934,9 @@ export async function createApp(opts?: {
   sync.answers = answers;
   const whatsapp = new WhatsAppIntake(store, config, createWhatsAppMacAdapter(opts?.whatsapp), opts?.whatsapp?.macos);
   // Where a look for what a request leaves out can search beside the thread. Each connected tool adds one line here.
-  const connectedPlaces: PlacesFor[] = chatPlaces({
-    whatsapp, vault: hostAdapters.vault, reading: (id) => sync.linkedAccounts?.reading(id) ?? null,
-  }, whoseIs(config, contexts));
+  const connectedPlaces: PlacesFor[] = [
+    ...chatPlaces({ whatsapp, vault: hostAdapters.vault, reading: (id) => sync.linkedAccounts?.reading(id) ?? null }, whoseIs(config, contexts)),
+  ];
   const connected = agreedPlaces(connectedPlaces, () => automation.mayLook);
   const asks = new AskReader({
     store,
