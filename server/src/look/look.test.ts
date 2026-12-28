@@ -292,6 +292,28 @@ describe('a look', () => {
     expect(await run()).toMatchObject({ is: 'found', pieces: [{ from: { id: 'mail' } }] });
   });
 
+  it('shows the plan what a place had brought before it went away', async () => {
+    const slack = readBack([[], [says('t', 'person', TEXT)], ...Array.from({ length: 90 }, () => [])]);
+    let isGone = false;
+    const { run } = lookOf([placeOf(THREAD, 'This conversation', [says('b', 'agent', 'I moved WEB-63 to Tuesday.')]),
+      { ...slack, search: (...all) => (isGone ? Promise.reject(new PlaceUnread('Slack did not answer.', 0)) : slack.search(...all)) }],
+    (sent, step) => (step === 1 ? search('Kim production') : sent.hits.some(({ around }) => around.includes('what runs')) ? holds('what runs in production', true)(sent, step) : ABSENT));
+    await expect(run()).rejects.toBeInstanceOf(LookWaits);
+    await expect(run()).rejects.toBeInstanceOf(LookWaits);
+    isGone = true;
+    let end;
+    for (let at = 0; !end && at < 5; at++) end = await run().catch((error: unknown) => { expect(error).toBeInstanceOf(LookWaits); });
+    expect(end).toMatchObject({ is: 'found', pieces: [{ from: { id: 'slack' } }] });
+  });
+
+  it('sends no code that stands in the name of an entry', async () => {
+    const mail = placeOf('mail', 'Mail', [says('m', 'other', 'Kim says that WEB-63 is up.', { title: '482913 is your code for Northwind Bank' })]);
+    const { run, prompts } = lookOf([mail], (sent, step) => (step === 1 ? search('WEB-63', 'mail') : step === 2 ? open(sent.n('is up')) : ABSENT));
+    await run();
+    expect(prompts.join()).toContain('is your code for Northwind Bank');
+    expect(prompts.join()).not.toContain('482913');
+  });
+
   it('does not wait on for a place that was still being read and then went away', async () => {
     const slack = readBack(Array.from({ length: 90 }, () => []));
     let isGone = false;

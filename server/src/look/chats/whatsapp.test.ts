@@ -107,6 +107,14 @@ describe('WhatsApp in a look', () => {
     expect(all).toContain('Production stays up.');
   });
 
+  it('looks past what WhatsApp itself wrote for a question for a password', async () => {
+    write([[1, 0, "What's the password for the shop?"], [1, 1, 'harbour-7-lamp'], ...small(1, 9), ...Array.from({ length: 15 }, (): Row => [1, 0, 'Kim joined', 6]), [1, 0, null], [1, 0, 'Production is up.']]);
+    choose(KIM);
+    const opened = await openFirst(place(), 'production');
+    expect(opened).toHaveLength(10);
+    expect(JSON.stringify(opened)).not.toMatch(/harbour|joined/);
+  });
+
   it('says that a voice note could not be read', async () => {
     write([[1, 1, TEXT], [1, 0, null, 3]]);
     choose(KIM);

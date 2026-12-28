@@ -5,8 +5,9 @@ import { PlaceUnread } from '../places.js';
 /** A service that says no more than "too often" is left alone so long. */
 const WAIT_MS = 60_000;
 const NOT_READ = 5_000;
-/** What asks for less is no pause of the service but an account that cannot be read. */
-const WAITS_FROM_MS = NOT_READ + 1;
+
+/** The service works and wants to be left alone for a while. */
+class AsksToWait extends PlaceUnread {}
 
 export type Account = NonNullable<ReturnType<LinkedAccountsProvider['reading']>>;
 
@@ -25,10 +26,10 @@ export function askAccount(name: string, account: () => Account | null): AskAcco
       throw new PlaceUnread(`${name} did not answer.`);
     }
     const { status, body, retryAfterMs } = answer;
-    if (status === 429 || rec(body).error === 'ratelimited') throw new PlaceUnread(`${name} asks to wait.`, retryAfterMs ?? WAIT_MS);
+    if (status === 429 || rec(body).error === 'ratelimited') throw new AsksToWait(`${name} asks to wait.`, retryAfterMs ?? WAIT_MS);
     if (now.isRefused(answer)) throw new PlaceUnread(`${name} no longer accepts this sign-in.`, NOT_READ);
     if (status === 404) return undefined;
-    if (status !== 200) throw new PlaceUnread(`${name} could not be read.`, retryAfterMs);
+    if (status !== 200) throw retryAfterMs === undefined ? new PlaceUnread(`${name} could not be read.`) : new AsksToWait(`${name} asks to wait.`, retryAfterMs);
     return body;
   };
 }
@@ -65,7 +66,7 @@ export class ReadBack {
         await step(signal);
         this.nextAt = Math.max(this.nextAt, Date.now() + this.pauseMs());
       } catch (error) {
-        if (!(error instanceof PlaceUnread) || error.againMs === undefined || error.againMs < WAITS_FROM_MS) throw error;
+        if (!(error instanceof AsksToWait) || error.againMs === undefined) throw error;
         this.nextAt = Date.now() + error.againMs;
         return { ms: error.againMs };
       }
@@ -86,15 +87,25 @@ const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, r
   signal.addEventListener('abort', stop, { once: true });
 });
 
-/** What was read of an account, for as long as looks need it and the account stays the same. Then nothing of it is kept. */
-export function keptFor<T>(make: () => T, keptMs = 60 * 60_000): (generation: number) => T {
+/** An account together with what was read of it. That is kept for as long as looks need it and the account stays the same. */
+export function keptFor<T>(name: string, account: () => Account | null, make: () => T, keptMs = 60 * 60_000) {
   let kept: { generation: number; value: T } | null = null;
   let timer: NodeJS.Timeout | undefined;
-  return (generation) => {
-    if (kept?.generation !== generation) kept = { generation, value: make() };
-    clearTimeout(timer);
-    timer = setTimeout(() => { kept = null; }, keptMs);
-    timer.unref();
-    return kept.value;
+  const now = (): Account | null => {
+    const one = account();
+    if (!one) kept = null;
+    return one;
+  };
+  return {
+    now,
+    of(): { now: Account; kept: T } {
+      const one = now();
+      if (!one) throw new PlaceUnread(`${name} is not connected any more.`, NOT_READ);
+      if (kept?.generation !== one.generation) kept = { generation: one.generation, value: make() };
+      clearTimeout(timer);
+      timer = setTimeout(() => { kept = null; }, keptMs);
+      timer.unref();
+      return { now: one, kept: kept.value };
+    },
   };
 }

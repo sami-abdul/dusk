@@ -17,18 +17,20 @@ const MOST_MESSAGES = 100_000;
 /** After this, the lists are read again, and a channel is asked for what came since. */
 const FRESH_MS = 30 * 60_000;
 const SHOWN = new Set(['thread_broadcast', 'me_message', 'file_share', 'bot_message']);
-/** Slack no longer lets the app into this one channel or thread. The others are still read. */
 /** The name of a page that Slack no longer knows. Its list or channel begins anew then. */
 const GONE = 'invalid_cursor';
-const NOT_HERE = new Set(['channel_not_found', 'not_in_channel', 'thread_not_found', 'missing_scope', 'channel_is_limited_access', 'is_archived']);
+/** Slack no longer lets the app into this one channel or thread. The others are still read. */
+const NOT_HERE = new Set(['channel_not_found', 'not_in_channel', 'thread_not_found', 'user_not_found', 'user_not_visible', 'missing_scope', 'channel_is_limited_access', 'is_archived']);
 
 interface Said { user: string | null; bot: string | null; thread: string; text: string; files: number }
 interface Channel {
   id: string; name: string | null; user: string | null;
   /** By the time that names a message in Slack. */
   said: Map<string, Said>;
-  /** Threads whose answers are still to be read, with the page that comes next. */
-  threads: Map<string, string>;
+  /** Threads whose answers are still to be read, with the page that comes next and the newest answer that Slack named. */
+  threads: Map<string, { cursor: string; latest: string }>;
+  /** The newest answer that Slack named when a thread was read to its end. */
+  answered: Map<string, string>;
   /** Where the next older page begins, and null when the first message is here. Undefined before the first page. */
   cursor?: string | null;
   /** The oldest message of this way back. */
@@ -80,25 +82,21 @@ function readable(text: string, nameOf: (user: string) => string | null): string
   }).replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&').trim();
 }
 
+const nameIn = (user: Record<string, unknown>) => str(user.real_name) ?? str(rec(user.profile).real_name) ?? str(rec(user.profile).display_name) ?? str(user.name);
 const wordsOf = (name: string) => name.toLowerCase().normalize('NFC').split(/\s+/).filter(Boolean);
 
 /** The channels that Dusk was added to and its direct messages. They cannot be searched, so Dusk reads them back, the likeliest first. */
 export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pauses = { usual: PAUSE_MS, narrow: NARROW_PAUSE_MS }): PlacesFor {
   const ask = askAccount(NAME, account);
-  const keptOf = keptFor(() => {
+  const memory = keptFor(NAME, account, () => {
     const known: Known = { users: new Map(), channels: new Map(), lists: { users: '', channels: '' }, isNarrow: false, listedAt: 0, listed: new Set() };
     return { known, back: new ReadBack(() => (known.isNarrow ? pauses.narrow : pauses.usual)) };
   });
-  const kept = () => {
-    const now = account();
-    if (!now) throw new PlaceUnread(`${NAME} is not connected any more.`, 0);
-    return { ...keptOf(now.generation), now };
-  };
   /** Null when this one channel or thread is closed to the app. */
   async function read(path: string, signal: AbortSignal): Promise<Record<string, unknown> | null> {
     const body = rec(await ask(path, signal));
     if (body.ok === true || body.error === GONE) return body;
-    if (/^conversations\.(?:history|replies)/.test(path) && NOT_HERE.has(String(body.error))) return null;
+    if (/^(?:conversations\.(?:history|replies)|users\.info)/.test(path) && NOT_HERE.has(String(body.error))) return null;
     throw new PlaceUnread(`${NAME} could not be read.`);
   }
   const cursorOf = (body: Record<string, unknown>) => str(rec(body.response_metadata).next_cursor);
@@ -109,7 +107,8 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pau
       const ts = str(raw.ts);
       if (!ts || !/^\d+\.\d+$/.test(ts)) continue;
       const isRoot = raw.reply_count && (raw.thread_ts === undefined || raw.thread_ts === ts);
-      if (isRoot && !channel.said.has(str(raw.latest_reply) ?? '') && (str(raw.latest_reply) || !channel.said.has(ts))) channel.threads.set(ts, '');
+      const latest = str(raw.latest_reply) ?? String(raw.reply_count);
+      if (isRoot && channel.answered.get(ts) !== latest && !channel.threads.has(ts)) channel.threads.set(ts, { cursor: '', latest });
       if (channel.said.has(ts) || (str(raw.subtype) && !SHOWN.has(String(raw.subtype)))) continue;
       const text = str(raw.text) ?? list(raw.attachments).map((one) => str(rec(one).text) ?? str(rec(one).fallback)).filter(Boolean).join('\n');
       channel.said.set(ts, {
@@ -128,10 +127,10 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pau
     for (const one of list(what === 'users' ? body.members : body.channels).map(rec)) {
       const id = str(one.id);
       if (!id) continue;
-      if (what === 'users') known.users.set(id, str(one.real_name) ?? str(rec(one.profile).real_name) ?? str(rec(one.profile).display_name) ?? str(one.name) ?? id);
+      if (what === 'users') known.users.set(id, nameIn(one) ?? '');
       else if (one.is_im !== true && one.is_member !== true) continue;
       else if (known.channels.has(id)) known.channels.get(id)!.name = str(one.name);
-      else known.channels.set(id, { id, name: str(one.name), user: str(one.user), said: new Map(), threads: new Map(), from: '', isWhole: false, pages: 0, readAt: 0 });
+      else known.channels.set(id, { id, name: str(one.name), user: str(one.user), said: new Map(), threads: new Map(), answered: new Map(), from: '', isWhole: false, pages: 0, readAt: 0 });
     }
     if (what === 'channels') for (const one of list(body.channels).map(rec)) if (one.is_im === true || one.is_member === true) known.listed.add(String(one.id));
     known.lists[what] = cursorOf(body);
@@ -164,15 +163,19 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pau
   }
 
   async function readThread(channel: Channel, thread: string, signal: AbortSignal): Promise<void> {
-    const body = await read(`conversations.replies?channel=${channel.id}&ts=${thread}&limit=${PAGE}${after(channel.threads.get(thread))}`, signal);
+    const { cursor, latest } = channel.threads.get(thread)!;
+    const body = await read(`conversations.replies?channel=${channel.id}&ts=${thread}&limit=${PAGE}${after(cursor)}`, signal);
     if (body?.error === GONE) {
-      channel.threads.set(thread, '');
+      channel.threads.set(thread, { cursor: '', latest });
       return;
     }
     const next = body && cursorOf(body);
     if (body) take(channel, list(body.messages).map((one) => ({ ...rec(one), reply_count: 0 })));
-    if (next) channel.threads.set(thread, next);
-    else channel.threads.delete(thread);
+    if (next) channel.threads.set(thread, { cursor: next, latest });
+    else {
+      channel.threads.delete(thread);
+      channel.answered.set(thread, latest);
+    }
   }
 
   /** What to read next for these words. A page further back costs as much as the first page of a channel that is less likely. */
@@ -180,6 +183,9 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pau
     if (known.me === undefined) return async (signal) => { known.me = str((await read('auth.test', signal))?.user_id) ?? ''; };
     if (known.listedAt && Date.now() - known.listedAt > FRESH_MS) Object.assign(known, { listedAt: 0, lists: { users: '', channels: '' } });
     for (const what of ['channels', 'users'] as const) if (known.lists[what] !== null) return (signal) => listMore(known, what, signal);
+    // Somebody from another workspace is in no list, and without a name nobody can say whose the chat with them is.
+    const unknown = [...known.channels.values()].find(({ user }) => user && !known.users.has(user))?.user;
+    if (unknown) return async (signal) => { known.users.set(unknown, nameIn(rec((await read(`users.info?user=${unknown}`, signal))?.user)) ?? ''); };
     const channels = [...known.channels.values()].filter(isMine);
     if ([...known.channels.values()].reduce((sum, { said }) => sum + said.size, 0) >= MOST_MESSAGES) return null;
     let best: { cost: number; read: (signal: AbortSignal) => Promise<void> } | null = null;
@@ -198,19 +204,19 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pau
 
   const places: PlacesFor = (card) => {
     const whose = whoseIs(card);
-    const now = account();
+    const now = memory.now();
     if (!whose || !now || !whose.serves(now.route)) return [];
     const mine = (known: Known, { name, user }: Channel) =>
-      whose.serves(kept().now.route) && (user ? whose.mayAppear(known.users.get(user)) : whose.mayAppear(name, name?.replace(/[-_]+/g, ' ')));
+      whose.serves(memory.of().now.route) && (user ? Boolean(known.users.get(user)) && whose.mayAppear(known.users.get(user)) : whose.mayAppear(name, name?.replace(/[-_]+/g, ' ')));
     /** Who the person is. Slack says it only to an app that signs in as them. Any other one knows them by their full name, when nobody else has it. */
     const ownOf = ({ me, users }: Known) => {
-      const full = new Set(kept().now.own.names.map(wordsOf).filter(({ length }) => length > 1).map((words) => words.join(' ')));
+      const full = new Set(memory.of().now.own.names.map(wordsOf).filter(({ length }) => length > 1).map((words) => words.join(' ')));
       const alike = [...users].filter(([, name]) => full.has(wordsOf(name).join(' '))).map(([id]) => id);
       return [...(me ? [me] : []), ...(alike.length === 1 ? alike : [])];
     };
     return [talkPlace({ id: 'slack', name: NAME, holds: 'channels and direct messages, each message is an entry' }, {
       async find(words, signal) {
-        const { back, known } = kept();
+        const { kept: { back, known } } = memory.of();
         const again = await back.go(nextFor(known, words, (one) => mine(known, one)), signal);
         const own = ownOf(known);
         const all = [...known.channels.values()].filter((one) => mine(known, one));
@@ -226,7 +232,7 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pau
         };
       },
       async read(keys) {
-        const { known } = kept();
+        const { kept: { known } } = memory.of();
         const own = ownOf(known);
         const talks = new Map([...new Set(keys.map((key) => key.split('\n')[0]))].flatMap((id) => {
           const one = known.channels.get(id);
@@ -240,5 +246,5 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pau
       },
     }, 'around')];
   };
-  return Object.assign(places, { isConnected: () => account() !== null });
+  return Object.assign(places, { isConnected: () => memory.now() !== null });
 }

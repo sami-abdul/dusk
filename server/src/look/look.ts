@@ -141,6 +141,7 @@ export class Look {
   /** Does what a place could not do before. Returns whether that brought something new. */
   private async readAgain(signal: AbortSignal): Promise<boolean> {
     let isNews = false;
+    const reading = [...this.reading.values()];
     for (const known of [...this.unread.values()]) {
       // The look can come back for another place before this one's time.
       if (this.isResting && Date.now() < known.notBefore) continue;
@@ -150,6 +151,8 @@ export class Look {
       for (const read of missed) isNews = await read(signal) || isNews;
       if (!known.isBroken) this.unread.delete(known.place.id);
     }
+    // What a place had brought before it was through, or before it went away, is still to be shown.
+    isNews ||= reading.some(({ place, hasNews }) => hasNews && !this.reading.has(place.id));
     if (isNews) Object.assign(this, { dry: 0, note: 'A place that could not be read before was read now. See its new entries.' });
     return isNews;
   }
@@ -406,7 +409,7 @@ export class Look {
   private asSent({ id, by, who, at, text, title, url, incomplete }: LookMessage, entry: Entry, middle?: number): OpenedMessage {
     // In the thread each message is an entry, also one that came along with another.
     const own = entry.place.id === THREAD ? this.entry(entry.place, id) : entry;
-    return { id, by, who, at, text, title: title && withoutLinksAndKeys(title).slice(0, 160), url, ...(incomplete && { incomplete: withoutLinksAndKeys(cleanOf(incomplete, 'other')).slice(0, 120) }), entry: own, middle, sent: new SentText(text, this.links, MOST.opened, middle) };
+    return { id, by, who, at, text, title: title && withoutLinksAndKeys(cleanOf(title, by)).slice(0, 160), url, ...(incomplete && { incomplete: withoutLinksAndKeys(cleanOf(incomplete, 'other')).slice(0, 120) }), entry: own, middle, sent: new SentText(text, this.links, MOST.opened, middle) };
   }
 
   private makeRoom(): void {

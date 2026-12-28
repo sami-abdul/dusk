@@ -102,6 +102,39 @@ describe('Slack in a look', () => {
     expect((await placeOf(placesOf(account)).search('production harbour lamp', never)).hits).toEqual([]);
   });
 
+  it('reads a thread also when its newest answer already came with the channel', async () => {
+    const replies = [{ user: 'U3', text: "What's the password for the shop?" }, { user: 'U2', text: 'harbour-7-lamp for production', subtype: 'thread_broadcast' }];
+    const account = slack([{ id: 'C1', name: 'shop', said: [{ user: 'U2', text: 'Shop launch', replies }] }]);
+    const { ask } = account;
+    account.ask = async (path, signal) => {
+      const answer = await ask(path, signal);
+      if (path.startsWith('conversations.history')) (answer.body as { messages: object[] }).messages.unshift({ ts: tsOf(0, 2), thread_ts: tsOf(0), user: 'U2', text: replies[1].text, subtype: 'thread_broadcast' });
+      return answer;
+    };
+    const place = placeOf(placesOf(account));
+    expect((await place.search('password', never)).hits).toMatchObject([{ who: 'Lee Novak' }]);
+    expect((await place.search('production harbour lamp', never)).hits).toEqual([]);
+  });
+
+  it('shows a chat with somebody from another workspace only once it knows their name', async () => {
+    const account = slack([{ id: 'D8', user: 'U8', said: [{ user: 'U8', text: 'Production is up.' }] }]);
+    const { ask } = account;
+    let name: string | null = null;
+    account.ask = async (path, signal) => (path.startsWith('users.info') ? { status: 200, body: name ? { ok: true, user: { real_name: name } } : { ok: false, error: 'user_not_found' } } : ask(path, signal));
+    expect((await placeOf(placesOf(account)).search('production', never)).hits).toEqual([]);
+    name = 'Ada of Contoso';
+    expect((await placeOf(placesOf(account)).search('production', never)).hits).toEqual([]);
+    expect((await placeOf(placesOf(account), cardOf('contoso')).search('production', never)).hits).toMatchObject([{ title: 'Ada of Contoso' }]);
+  });
+
+  it('takes a short pause that Slack asks for as one, and keeps what it has', async () => {
+    const account = slack([{ id: 'C1', name: 'shop', said: [...chatter(30), { user: 'U1', text: TEXT }, ...chatter(12)] }], { page: 20 });
+    const { ask } = account;
+    let pages = 0;
+    account.ask = async (path, signal) => (path.startsWith('conversations.history') && ++pages === 2 ? { status: 429, body: {}, retryAfterMs: 2_000 } : ask(path, signal));
+    expect(await placeOf(placesOf(account)).search('lunch', never)).toMatchObject({ againMs: 2_000, more: true });
+  });
+
   it('forgets a channel that Dusk was taken out of, and finds one that it was added to', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const channels: Channel[] = [{ id: 'C1', name: 'shop', said: [{ user: 'U1', text: TEXT }] }, { id: 'C2', name: 'launch', isMember: false, said: [{ user: 'U2', text: 'Production is up.' }] }];

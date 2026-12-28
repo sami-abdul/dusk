@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PlaceUnread } from '../places.js';
 import { CARD, accountOf, cardOf, never, openFirst, placeOf, whose } from '../../__tests__/fixtures/chats.js';
 import { signsIn, withoutSignInLinks } from './links.js';
@@ -33,6 +33,14 @@ describe('a mail', () => {
     expect(talk.lines.map(({ by, who, text }) => [by, who, text])).toEqual([
       ['other', 'Lee', 'The key is at the desk.'], ['other', 'Robin Vale', 'Where is the key?'], ['person', null, 'Thanks.'], ['other', 'Kim', 'Fine.'],
     ]);
+  });
+
+  it('stands for nothing when it says nothing of its own', () => {
+    const { talk, at } = talkOfMails([
+      { id: 'a', by: 'other', who: 'Lee', at: null, own: '', quotes: [] }, { id: 'b', by: 'other', who: 'Kim', at: null, own: 'Fine.', quotes: [] },
+      { id: 'c', by: 'other', who: 'Lee', at: null, own: '', quotes: [{ who: 'Ada', text: 'Passed on.' }] },
+    ], null, null);
+    expect([...at].map(([id, index]) => [id, talk.lines[index].text])).toEqual([['b', 'Fine.'], ['c', 'Passed on.']]);
   });
 
   it.each([
@@ -180,6 +188,17 @@ describe('Missive in a look', () => {
     const account = missive([{ id: 'c', person: 'ada@contoso.example', messages: [{ id: 'm1', text: TEXT }] }, { id: 's', junked: true, messages: [{ id: 'm2', text: TEXT }] }]);
     expect((await placeOf(placesOf(account)).search('production', never)).hits).toEqual([]);
     expect(account.asked.some((path) => /^(?:conversations|messages)\//.test(path))).toBe(false);
+  });
+
+  it('forgets a conversation that the person put in the trash', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const all: Conversation[] = [{ id: 'a', messages: [{ id: 'm1', text: TEXT }] }];
+    const place = placeOf(placesOf(missive(all)));
+    expect((await place.search('production', never)).hits).toHaveLength(1);
+    all[0].junked = true;
+    vi.advanceTimersByTime(21 * 60_000);
+    expect((await place.search('production', never)).hits).toEqual([]);
+    vi.useRealTimers();
   });
 
   it('knows by its recipient whose a mail is that nobody answered', async () => {

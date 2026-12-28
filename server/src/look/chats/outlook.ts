@@ -1,5 +1,5 @@
 import { list, rec, str } from '../../linked-accounts/ask.js';
-import { PlaceUnread, type PlacesFor } from '../places.js';
+import type { PlacesFor } from '../places.js';
 import { askAccount, each, keptFor, type Account } from './account.js';
 import { partsOfMail, talkOfMails, type Mail } from './mail.js';
 import { talkPlace, type Found, type Talk } from './talk.js';
@@ -25,12 +25,7 @@ const namesOf = (box: unknown) => [str(rec(rec(box).emailAddress).address), str(
 /** The mails of a connected Outlook account. It reads by words, and a mail comes with its conversation. */
 export function outlookPlaces(account: () => Account | null, whoseIs: WhoseIs): PlacesFor {
   const ask = askAccount(NAME, account);
-  const keptOf = keptFor((): Known => ({ conversations: new Map() }));
-  const known = () => {
-    const now = account();
-    if (!now) throw new PlaceUnread(`${NAME} is not connected any more.`, 0);
-    return { now, kept: keptOf(now.generation) };
-  };
+  const memory = keptFor(NAME, account, (): Known => ({ conversations: new Map() }));
 
   async function foldersOf(kept: Known, signal: AbortSignal): Promise<Folders> {
     const idOf = async (name: string) => str(rec(await ask(`mailFolders/${name}?$select=id`, signal)).id);
@@ -39,7 +34,7 @@ export function outlookPlaces(account: () => Account | null, whoseIs: WhoseIs): 
   }
 
   async function conversationOf(id: string, signal: AbortSignal): Promise<Conversation> {
-    const { now, kept } = known();
+    const { now, kept } = memory.of();
     const before = kept.conversations.get(id);
     if (before && Date.now() - before.readAt < FRESH_MS) return before;
     const folders = await foldersOf(kept, signal);
@@ -67,11 +62,12 @@ export function outlookPlaces(account: () => Account | null, whoseIs: WhoseIs): 
 
   const places: PlacesFor = (card) => {
     const whose = whoseIs(card);
-    const now = account();
+    const now = memory.now();
     if (!whose || !now || !whose.serves(now.route)) return [];
     return [talkPlace({ id: 'outlook-zoho', name: NAME, holds: 'mails, each one is an entry and comes with its conversation' }, {
       async find(words, signal) {
-        const { folders = await foldersOf(known().kept, signal) } = known().kept;
+        const { kept } = memory.of();
+        const { folders = await foldersOf(kept, signal) } = kept;
         const found = new Map<string, Found & { held: string[] }>();
         let more = false;
         // The newest come first, so an older one with all of the words is found by a search of its own.
@@ -90,7 +86,7 @@ export function outlookPlaces(account: () => Account | null, whoseIs: WhoseIs): 
         return { found: [...found.values()], more };
       },
       async read(keys, signal) {
-        const { now: { route } } = known();
+        const { now: { route } } = memory.of();
         if (!whose.serves(route)) return new Map();
         const ids = [...new Set(keys.map((key) => key.split('\n')[0]))];
         const read = new Map(await each(ids, async (id) => [id, await conversationOf(id, signal)] as const));
@@ -102,5 +98,5 @@ export function outlookPlaces(account: () => Account | null, whoseIs: WhoseIs): 
       },
     }, 'whole')];
   };
-  return Object.assign(places, { isConnected: () => account() !== null });
+  return Object.assign(places, { isConnected: () => memory.now() !== null });
 }

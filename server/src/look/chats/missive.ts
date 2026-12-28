@@ -1,5 +1,5 @@
 import { list, rec, str } from '../../linked-accounts/ask.js';
-import { PlaceUnread, type PlacesFor } from '../places.js';
+import type { PlacesFor } from '../places.js';
 import { holdsWord } from '../words.js';
 import { askAccount, keptFor, ReadBack, type Account } from './account.js';
 import { partsOfMail, talkOfMails, textOfHtml, type Mail } from './mail.js';
@@ -52,12 +52,7 @@ function talkOf({ mails, title, url, until }: Conversation): Talk {
 /** The conversations of a connected Missive account. It cannot be searched, so Dusk reads it back, the likeliest first. */
 export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, pauseMs = PAUSE_MS): PlacesFor {
   const ask = askAccount(NAME, account);
-  const keptOf = keptFor(() => ({ back: new ReadBack(() => pauseMs), known: { all: new Map(), until: null, isListed: false, since: 0, listedAt: 0 } as Known }));
-  const kept = () => {
-    const now = account();
-    if (!now) throw new PlaceUnread(`${NAME} is not connected any more.`, 0);
-    return { ...keptOf(now.generation), now };
-  };
+  const memory = keptFor(NAME, account, () => ({ back: new ReadBack(() => pauseMs), known: { all: new Map(), until: null, isListed: false, since: 0, listedAt: 0 } as Known }));
 
   async function listMore(known: Known, signal: AbortSignal): Promise<void> {
     if (known.isListed) Object.assign(known, { isListed: false, until: null, since: Math.max(0, ...[...known.all.values()].map(({ activeAt }) => activeAt)) });
@@ -65,12 +60,13 @@ export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, p
     for (const raw of page.map(rec)) {
       const id = str(raw.id);
       const activeAt = secondsOf(raw.last_activity_at);
-      if (!id || known.all.get(id)?.activeAt === activeAt) continue;
+      if (!id) continue;
       const own = list(raw.users).map(rec).find((user) => user.id === known.me);
       if (own?.trashed === true || own?.junked === true) {
         known.all.delete(id);
         continue;
       }
+      if (known.all.get(id)?.activeAt === activeAt) continue;
       const title = str(raw.subject) ?? str(raw.latest_message_subject);
       const people = [...list(raw.external_authors), ...list(raw.authors)].map(rec).flatMap(({ address, name }) => [str(address), str(name)]);
       known.all.set(id, {
@@ -117,7 +113,7 @@ export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, p
     const all = [...known.all.values()].filter((one) => one.hasMessages && isMine(one)).sort((a, b) => b.activeAt - a.activeAt);
     const named = all.map((one) => ({ one, held: words.filter((word) => namesOf(one).some((name) => holdsWord(name, word))).length })).filter(({ held }) => held)
       .sort((a, b) => b.held - a.held).slice(0, MOST_OPENED).map(({ one }) => one);
-    const open = (one: Conversation | undefined) => one && ((signal: AbortSignal) => openMore(one, { me: known.me, own: new Set(kept().now.own.addresses.map((address) => address.toLowerCase())) }, signal));
+    const open = (one: Conversation | undefined) => one && ((signal: AbortSignal) => openMore(one, { me: known.me, own: new Set(memory.of().now.own.addresses.map((address) => address.toLowerCase())) }, signal));
     const isStale = known.isListed && Date.now() - known.listedAt > FRESH_MS;
     return open(named.find((one) => !isRead(one))) ?? (!known.isListed || isStale ? (signal) => listMore(known, signal) : null) ??
       open([...named, ...all.filter((one) => !named.includes(one))].slice(0, MOST_OPENED).find((one) => !isRead(one))) ?? null;
@@ -125,18 +121,18 @@ export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, p
 
   const places: PlacesFor = (card) => {
     const whose = whoseIs(card);
-    const now = account();
+    const now = memory.now();
     if (!whose || !now || !whose.serves(now.route)) return [];
-    const mine = (one: Conversation) => whose.serves(kept().now.route) && whose.mayAppear(...namesOf(one));
+    const mine = (one: Conversation) => whose.serves(memory.of().now.route) && whose.mayAppear(...namesOf(one));
     return [talkPlace({ id: 'missive', name: NAME, holds: 'mails and other messages, each one is an entry and comes with its conversation' }, {
       async find(words, signal) {
-        const { back, known } = kept();
+        const { kept: { back, known } } = memory.of();
         const again = await back.go(nextFor(known, words, mine), signal);
         const all = [...known.all.values()].filter(mine);
         return { found: all.filter(isRead).flatMap((one) => heldIn(talkOf(one), words)), more: all.some((one) => one.hasMessages && !isRead(one)), ...(again && { again }) };
       },
       async read(keys) {
-        const { known } = kept();
+        const { kept: { known } } = memory.of();
         const talks = new Map([...new Set(keys.map((key) => key.split('\n')[0]))].flatMap((id) => {
           const one = known.all.get(id);
           return one && isRead(one) && mine(one) ? [[id, talkOf(one)] as const] : [];
@@ -149,5 +145,5 @@ export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, p
       },
     }, 'whole')];
   };
-  return Object.assign(places, { isConnected: () => account() !== null });
+  return Object.assign(places, { isConnected: () => memory.now() !== null });
 }

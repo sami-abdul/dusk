@@ -436,15 +436,17 @@ function findIn(
     from, to, ...forms);
 }
 
-/** Up to `before` messages before a place of a chat, those at it and up to `after` behind it, the oldest first. Without a place, the newest ones. */
+/** Up to `before` messages before a place of a chat, those at it and up to `after` behind it, the oldest first. Without a place, the newest ones. Only what `messageOf` shows counts. */
 function rowsAround(db: DatabaseSync, columns: Columns, chat: ChatRow, place: bigint | null, before: number, after: number): Row[] {
   const optional = (column: string, name: string) => `${has(columns, 'ZWAMESSAGE', column) ? `m.${column}` : 'NULL'} AS ${name}`;
   const members = hasMembers(columns, chat);
+  const type = has(columns, 'ZWAMESSAGE', 'ZMESSAGETYPE') ? 'coalesce(m.ZMESSAGETYPE, 0)' : '0';
+  const isShown = `${type} NOT IN (${[...SKIPPED_TYPES].join(', ')}) AND (${type} IN (${Object.keys(WHATSAPP_MEDIA_LABELS).join(', ')}) OR trim(coalesce(m.ZTEXT, ''), char(9, 10, 13, 32, 160)) <> '')`;
   const read = (where: string, order: 'ASC' | 'DESC', limit: number, ...values: (number | bigint)[]) => rowsOf(db,
     `SELECT m.Z_PK AS pk, m.ZISFROMME AS fromMe, m.ZTEXT AS text, m.ZMESSAGEDATE AS at, ${optional('ZMESSAGETYPE', 'type')}, ${optional('ZSTANZAID', 'stanza')},
             ${members ? 'gm.ZMEMBERJID' : 'NULL'} AS memberJid
      FROM ZWAMESSAGE m ${members ? 'LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER' : ''}
-     WHERE m.ZCHATSESSION = ? ${where} ORDER BY m.ZMESSAGEDATE ${order}, m.Z_PK ${order} LIMIT ?`, chat.pk, ...values, limit);
+     WHERE m.ZCHATSESSION = ? AND ${isShown} ${where} ORDER BY m.ZMESSAGEDATE ${order}, m.Z_PK ${order} LIMIT ?`, chat.pk, ...values, limit);
   if (place === null) return read('', 'DESC', before).reverse();
   const [own] = read('AND m.Z_PK = ?', 'ASC', 1, place);
   if (!own) return [];
