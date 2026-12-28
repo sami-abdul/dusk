@@ -79,16 +79,16 @@ const timeOf = (row: StoredMail) => Date.parse(row.lastInboundAt ?? '');
 function answeredUntil(own: readonly ZohoListed[], rows: readonly StoredMail[], threadOf: (row: StoredMail) => string): Map<string, number> {
   const fromHere = rows.flatMap((row) => {
     const { answer, outgoing } = row.linkedReply ?? {};
-    const left = [answer?.at, outgoing && outgoing.state !== 'waiting' && outgoing.state !== 'back' ? outgoing.goesAt : undefined];
-    return left.flatMap((time) => (time ? [{ thread: threadOf(row), left: Date.parse(time), until: timeOf(row) }] : []));
-  });
+    const left = outgoing && outgoing.state !== 'waiting' && outgoing.state !== 'back' ? outgoing.goesAt : answer?.at;
+    return left ? [{ thread: threadOf(row), left: Date.parse(left), until: timeOf(row) }] : [];
+  }).sort((a, b) => a.left - b.left);
   // A reply from here answers what the person saw here. A mail that came just before it still waits. Of the sent mail it
-  // is the nearest one alone, because the person may have written there in Zoho too.
+  // is the nearest one that no other reply is, because the person may have written there in Zoho too.
   const replies = new Map<string, number>();
   for (const reply of fromHere) {
     const apart = (mail: ZohoListed) => Math.abs(reply.left - mail.at);
-    const its = own.filter((mail) => mail.thread === reply.thread && apart(mail) <= CLOCK_SLACK_MS).sort((a, b) => apart(a) - apart(b))[0];
-    if (its) replies.set(its.id, Math.max(replies.get(its.id) ?? 0, reply.until));
+    const its = own.filter((mail) => !replies.has(mail.id) && mail.thread === reply.thread && apart(mail) <= CLOCK_SLACK_MS).sort((a, b) => apart(a) - apart(b))[0];
+    if (its) replies.set(its.id, reply.until);
   }
   const until = new Map<string, number>();
   for (const mail of own) until.set(mail.thread, Math.max(until.get(mail.thread) ?? 0, replies.get(mail.id) ?? mail.at));
@@ -143,6 +143,8 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
     sent: Map<string, ZohoListed>;
     sentFrom: number;
     newestSent: string | null;
+    /** When the sent mail may be read back to a mail that waits no more. Never again once the most pages did not reach it. */
+    sentAgainAt: number;
     deepAt: number;
   }
   let memory: Memory | null = null;
@@ -152,7 +154,7 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
     const notes = deps.zoho.notes();
     if (!notes) throw new ServiceError('gone');
     if (memory?.generation !== generation) {
-      memory = { generation, known: new Map(), failures: new Map(), sent: new Map(), sentFrom: Infinity, newestSent: null, deepAt: 0 };
+      memory = { generation, known: new Map(), failures: new Map(), sent: new Map(), sentFrom: Infinity, newestSent: null, sentAgainAt: 0, deepAt: 0 };
     }
     const mind = memory;
     const ask = deps.zoho.ask(generation);
@@ -203,6 +205,9 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
     const others = inbox.mails.filter((mail) => !isOwn(mail)).sort((a, b) => b.at - a.at);
     /** A mail that waits for no answer, such as a newsletter. The earlier ones decide. */
     const isQuiet = (mail: ZohoListed) => mind.known.get(mail.id) === null && (!byId.has(mail.id) || Boolean(byId.get(mail.id)?.linkedReply?.firstLines));
+    const threads = new Map<string, ZohoListed[]>();
+    for (const mail of others) threads.set(mail.thread, [...(threads.get(mail.thread) ?? []), mail]);
+    const newestOf = (thread: string) => threads.get(thread)?.find((mail) => !isQuiet(mail));
     const unseen = others.filter((mail) => isCounted(mail) && !byId.has(mail.id) && !isQuiet(mail));
 
     // What was sent: back to the last look for the mails that wait, and to every mail that nobody judged yet.
@@ -210,18 +215,28 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
     if (!isJoined) {
       mind.sent.clear();
       mind.sentFrom = Infinity;
+      mind.sentAgainAt = 0;
     }
-    const sentGoal = Math.min(open.length > 0 ? notes.looked : Infinity, ...unseen.map((mail) => mail.at));
-    let sentWhole = true;
-    if (mind.sentFrom > sentGoal) {
-      const sent = await further(sentFolder, sentPage, sentGoal);
-      sentWhole = sent.whole;
+    /** Reads the sent mail back to a moment, unless that is known. False when the list did not come whole. */
+    const readSent = async (until: number): Promise<boolean> => {
+      if (mind.sentFrom <= until) return true;
+      const sent = await further(sentFolder, sentPage, until);
       mind.sentFrom = Math.min(mind.sentFrom, sent.from);
       for (const mail of sent.mails) mind.sent.set(mail.id, mail);
-    }
+      return sent.whole;
+    };
+    const sentGoal = Math.min(open.length > 0 ? notes.looked : Infinity, ...unseen.map((mail) => mail.at));
+    const sentWhole = await readSent(sentGoal);
     for (const mail of sentPage.mails) mind.sent.set(mail.id, mail);
     if (mind.sentFrom === Infinity) mind.sentFrom = sentPage.ids.length === 0 ? -Infinity : oldestOf(sentPage);
     mind.newestSent = newestSent;
+    // Then back to the mails that wait no more. Was one answered, or only archived and put back? When that cannot be read, nothing else waits for it.
+    const closed = [...threads.keys()].flatMap((thread) => newestOf(thread) ?? []).filter((mail) => byId.get(mail.id)?.state === 'waiting');
+    const closedGoal = Math.min(...closed.map((mail) => mail.at));
+    if (mind.sentFrom > closedGoal && now >= mind.sentAgainAt) {
+      const isWhole = await readSent(closedGoal);
+      if (mind.sentFrom > closedGoal) mind.sentAgainAt = isWhole ? Infinity : now + DEEP_MS;
+    }
     const mayLeave = inbox.whole && sentWhole;
 
     const answered = answeredUntil([...mind.sent.values(), ...inbox.mails.filter(isOwn)], rows, threadOf);
@@ -232,13 +247,11 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
     for (const row of byId.values()) {
       if (!listed.has(row.sourceMessageId!)) left.set(threadOf(row), Math.max(left.get(threadOf(row)) ?? 0, timeOf(row)));
     }
-    const threads = new Map<string, ZohoListed[]>();
-    for (const mail of others) threads.set(mail.thread, [...(threads.get(mail.thread) ?? []), mail]);
     /** Whether a stored mail waits no more, and the sent mail is not known back to it. Its answer may stand further back, so it stays closed. */
     const staysClosed = (mail: ZohoListed) => (byId.get(mail.id)?.state ?? 'needs_reply') !== 'needs_reply' && mind.sentFrom > mail.at;
     /** The mail that a conversation waits with, or null. */
     const waitsWith = (thread: string): ZohoListed | null => {
-      const newest = (threads.get(thread) ?? []).find((mail) => !isQuiet(mail));
+      const newest = newestOf(thread);
       return newest && isCounted(newest) && !staysClosed(newest) && !isAnswered(thread, newest.at) && newest.at >= (left.get(thread) ?? 0) ? newest : null;
     };
 

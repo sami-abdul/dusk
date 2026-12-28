@@ -242,6 +242,57 @@ describe('What waits in a Zoho mailbox', () => {
     expect(waits()).toEqual([mail.subject]);
   });
 
+  it('waits again after it was archived and put back, though Dusk started anew and other mails were sent', async () => {
+    await connected();
+    const mail = zoho.mail();
+    const inbox = mail.folder;
+    await look();
+    mail.folder = ARCHIVE;
+    await look();
+    wait(1_000);
+    zoho.mail({ folder: '9000000002005', from: 'kim@northwind.example', unread: false });
+    await bench.restart();
+    mail.folder = inbox;
+    await look();
+    expect(waits()).toEqual([mail.subject]);
+  });
+
+  const sentCalls = () => zoho.requests.filter(({ query }) => query.get('folderId') === '9000000002005').length;
+  /** A mail that was answered, and then 2,100 others that the person wrote. Dusk starts anew. */
+  const answeredLongAgo = async () => {
+    await connected();
+    const mail = zoho.mail({ subject: 'Answered' });
+    await look();
+    zoho.answer(mail);
+    await look();
+    for (let index = 0; index < 2_100; index++) zoho.mail({ folder: '9000000002005', from: 'kim@northwind.example', at: Date.now() + index + 1, unread: false });
+    await bench.restart();
+  };
+
+  it('reads ten pages of sent mail once for a mail that waits no more, and not again in the next looks', async () => {
+    await answeredLongAgo();
+    const calls: number[] = [];
+    for (let index = 0; index < 20; index++) {
+      const before = sentCalls();
+      await look(HOUR);
+      calls.push(sentCalls() - before);
+      expect(waits()).toEqual([]);
+    }
+    expect(calls).toEqual([11, ...Array(19).fill(1)]);
+  });
+
+  it('brings in new mails though the old sent mail cannot be read, and tries that again only later', async () => {
+    await answeredLongAgo();
+    zoho.instead = ({ query }) => (query.get('folderId') === '9000000002005' && Number(query.get('start')) > 1_000 ? { status: 500, body: '' } : undefined);
+    wait(MINUTE);
+    zoho.mail({ subject: 'New' });
+    await look();
+    expect(waits()).toEqual(['New']);
+    const before = sentCalls();
+    await look();
+    expect(sentCalls() - before).toBe(1);
+  });
+
   it('reads on when a list is shorter than it asked for', async () => {
     await connected();
     for (let index = 0; index < 20; index++) {

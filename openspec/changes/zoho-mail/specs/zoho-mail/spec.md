@@ -31,7 +31,7 @@ Dusk SHALL renew the session shortly before its hour is over, once for all who r
 - **THEN** one card asks to sign in again, and a new code alone connects the mailbox again with all that waited there
 
 ### Requirement: What Waits in the Inbox
-A conversation SHALL wait when its newest mail stands in the Inbox and comes from somebody else, whether it was opened or not. When a mailbox is connected, of the mail that is there only the unread ones among the newest 30 SHALL come in, and everything that arrives later. A conversation SHALL go once the person answered it anywhere, from any of their addresses, or once it left the Inbox, and a new mail SHALL bring it back. One that went SHALL come back without a new mail only when the sent mail is known back to its time and shows no answer. A reply from Dusk SHALL account for one sent mail, the nearest in time, and every other one counts by its own time. It SHALL stay one conversation when Zoho gives it a thread ID later. One that is no longer on the first page SHALL stay until a look at the Inbox shows that it left. Mails that programs write SHALL NOT come in. A mail without a text SHALL stand with its subject, and an empty reply SHALL leave the mail before it waiting. The time from which mail counts SHALL belong to the mailbox: signing in again to the same one keeps it, another mailbox or a connection after a Disconnect begins anew. After a pause Dusk SHALL read back to the time of its last good look. A list that cannot be read whole SHALL close nothing.
+A conversation SHALL wait when its newest mail stands in the Inbox and comes from somebody else, whether it was opened or not. When a mailbox is connected, of the mail that is there only the unread ones among the newest 30 SHALL come in, and everything that arrives later. A conversation SHALL go once the person answered it anywhere, from any of their addresses, or once it left the Inbox, and a new mail SHALL bring it back. One that went SHALL come back without a new mail only when the sent mail is known back to its time and shows no answer. After a start, a new sign-in or a gap Dusk SHALL read the sent mail back once to those that stand in the Inbox, ten pages at most, and nothing else SHALL wait for that. A reply from Dusk SHALL account for one sent mail, the nearest in time that no other reply accounts for, and every other one counts by its own time. It SHALL stay one conversation when Zoho gives it a thread ID later. One that is no longer on the first page SHALL stay until a look at the Inbox shows that it left. Mails that programs write SHALL NOT come in. A mail without a text SHALL stand with its subject, and an empty reply SHALL leave the mail before it waiting. The time from which mail counts SHALL belong to the mailbox: signing in again to the same one keeps it, another mailbox or a connection after a Disconnect begins anew. After a pause Dusk SHALL read back to the time of its last good look. A list that cannot be read whole SHALL close nothing.
 
 #### Scenario: Opened on the phone
 - **WHEN** the person opened a mail that came after the connection and did not answer it
@@ -48,6 +48,10 @@ A conversation SHALL wait when its newest mail stands in the Inbox and comes fro
 #### Scenario: Signed in again
 - **WHEN** Zoho ended the session, a mail came and was opened on the phone, and the person signs in again to the same mailbox
 - **THEN** that mail waits in Comms
+
+#### Scenario: Archived and put back
+- **WHEN** a mail that nobody answered is moved out of the Inbox and back, and Dusk started anew in between
+- **THEN** its conversation waits again
 
 #### Scenario: Answered long ago
 - **WHEN** the person answered a mail in Zoho, wrote more than 30 others since, and Dusk starts anew or they sign in again

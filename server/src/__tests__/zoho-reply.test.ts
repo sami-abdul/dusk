@@ -260,6 +260,46 @@ describe('A reply from a Zoho mailbox', () => {
     expect(waits()).toEqual([]);
   });
 
+  it('counts as one sent mail, also when Zoho takes ten seconds to say so and the person writes there meanwhile', async () => {
+    const mail = await ready({ thread: '833' });
+    zoho.instead = ({ method, host }) => {
+      if (method !== 'POST' || !host.startsWith('mail.')) return undefined;
+      zoho.answer(mail);
+      wait(3_000);
+      const next = zoho.mail({ subject: 'And the room?', thread: '833' });
+      wait(6_000);
+      zoho.answer(next);
+      wait(1_000);
+      return { body: { status: { code: 200, description: 'success' }, data: {} } };
+    };
+    await send(mail);
+    await until(mail, 'sent');
+    await look();
+    await look();
+    expect(waits()).toEqual([]);
+  });
+
+  it('leaves a third mail waiting that came just before the second of two replies, with the clock of Zoho ahead', async () => {
+    const AHEAD = 5_000;
+    const first = await ready({ thread: '833' });
+    const reply = async (mail: FakeMail) => {
+      await send(mail);
+      await until(mail, 'sent');
+      zoho.mails.at(-1)!.at += AHEAD;
+    };
+    await reply(first);
+    wait(1_000);
+    const second = zoho.mail({ subject: 'Second', thread: '833', at: Date.now() + AHEAD });
+    await look(6_000);
+    zoho.mail({ subject: 'Third', thread: '833', at: Date.now() + AHEAD });
+    wait(1_000);
+    // The first reply is now nearer to this one than its own sent mail.
+    await reply(second);
+    await look();
+    await look();
+    expect(waits()).toEqual(['Third']);
+  });
+
   it('goes out to a new question that came after an answer', async () => {
     const mail = await ready();
     zoho.answer(mail);
