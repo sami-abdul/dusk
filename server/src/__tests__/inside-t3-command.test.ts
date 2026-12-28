@@ -106,6 +106,15 @@ describe('The command', () => {
     expect(asked).toMatch(/^fetch .*origin \+refs\/tags\/v0\.1\.18:refs\/tags\/v0\.1\.18$/m);
   });
 
+  it('touches no folder with files of someone else in it', () => {
+    put('mine/interface/notes.txt', 'mine');
+    const { status, stderr } = run(`echo "$*" >> ${dir}/asked`, '--version', '0.1.18', '--folder', path.join(dir, 'mine'));
+    expect(status).toBe(1);
+    expect(stderr).toContain('has other files in it');
+    expect(read('mine/interface/notes.txt')).toBe('mine');
+    expect(fs.existsSync(path.join(dir, 'asked'))).toBe(false);
+  });
+
   it('refuses words that are no version, before it does anything', () => {
     for (const version of ['main', '0.1', '0.1.18;ls', '../x']) {
       expect(run('exit 1', '--version', version, '--folder', path.join(dir, 'made')).stderr, version).toContain('is no version of T3 Code');

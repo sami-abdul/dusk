@@ -38,19 +38,21 @@ const subscribe = (reader: () => void) => {
 let frame: HTMLIFrameElement | undefined;
 let outOfSight: HTMLElement;
 let openThread: (environmentId: string, threadId: string) => void = () => {};
-let heardAt = Number.NEGATIVE_INFINITY;
 let patience: number | undefined;
 
 function waitForIt(ms: number) {
   window.clearTimeout(patience);
-  patience = window.setTimeout(() => {
-    if (performance.now() - heardAt > ms + 5_000) become("silent");
-  }, ms);
+  patience = window.setTimeout(() => become("silent"), ms);
+}
+
+/** Asks what the frame holds now. The browser's own error page says nothing. */
+function ask() {
+  waitForIt(3_000);
+  frame!.contentWindow?.postMessage({ type: "command-inbox:there" }, ADDRESS);
 }
 
 function load() {
   become("opening");
-  heardAt = Number.NEGATIVE_INFINITY;
   waitForIt(15_000);
   frame!.src = ADDRESS;
 }
@@ -58,7 +60,7 @@ function load() {
 function hear({ data, origin, source }: MessageEvent) {
   if (source !== frame?.contentWindow || origin !== ADDRESS) return;
   if (data?.type === "command-inbox:here") {
-    heardAt = performance.now();
+    window.clearTimeout(patience);
     become("here");
   } else if (data?.type === "command-inbox:thread") {
     const { machine, thread } = data;
@@ -74,9 +76,9 @@ function theFrame() {
   frame.title = COMPANION;
   frame.allow = "microphone; clipboard-read; clipboard-write; fullscreen";
   frame.className = "min-h-0 w-full flex-1 border-0";
-  frame.addEventListener("load", () => waitForIt(1_500));
   window.addEventListener("message", hear);
   outOfSight.append(frame);
+  frame.addEventListener("load", ask);
   load();
   return frame;
 }

@@ -2,7 +2,7 @@ import { createContext, useContext } from 'react';
 import { BRAND } from '@dusk/shared/brand';
 import { isPhone, T3_ON_THE_WEB, type OpenInT3, type RouteKind, type T3Health } from '@dusk/shared/types';
 import { onDuskComputer } from './dusk-computer';
-import { openInThisWindow } from './inside-t3';
+import { isInsideT3, openInThisWindow } from './inside-t3';
 import { thisDevice } from './this-device';
 
 /*
@@ -110,7 +110,8 @@ export function openThread(
     if (machines[machine]?.linkOut === 'web') return { ...NOWHERE, link: onTheWeb };
     const address = ownPage(machine, thread, t3.openIn, hostname);
     const own = address ? onAPage(address) : null;
-    if (nearby && app) {
+    // In the window of T3's app it is there, also where the server did not find it.
+    if (nearby && (app || isInsideT3())) {
       const known = machine === here || machines[machine]?.linked;
       return { ...NOWHERE, link: { href: `t3code://threads/${to}` }, inBrowser: known ? null : own };
     }

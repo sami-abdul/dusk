@@ -6,7 +6,7 @@ import { T3_WINDOW } from '@dusk/shared/types';
  * What it says goes to T3's window alone: the browser delivers it to no other page.
  */
 
-const isInsideT3 = () => globalThis.window !== undefined && window.parent !== window && window.location.ancestorOrigins?.[0] === T3_WINDOW;
+export const isInsideT3 = () => globalThis.window !== undefined && window.parent !== window && window.location?.ancestorOrigins?.[0] === T3_WINDOW;
 const say = (words: object) => window.parent.postMessage(words, T3_WINDOW);
 
 /** Has T3 open a thread in the window around this page. False where there is none, or for another address. */
@@ -17,12 +17,17 @@ export function openInThisWindow(href: string): boolean {
   return true;
 }
 
-/** Tells T3 that this page is here, since a frame does not say whether it loaded, and leads links to threads there. */
+/** Tells T3 that this page is here, now and when asked, since a frame does not say what it holds. Leads links to threads there. */
 export function speakToT3(): void {
   if (!isInsideT3()) return;
-  say({ type: 'command-inbox:here' });
+  const here = () => say({ type: 'command-inbox:here' });
+  here();
+  window.addEventListener('message', ({ source, data }) => {
+    if (source === window.parent && data?.type === 'command-inbox:there') here();
+  });
+  // On the way down: a panel that lies over the page keeps the presses inside it from coming up to the window.
   window.addEventListener('click', (event) => {
     const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
     if (link && !event.defaultPrevented && openInThisWindow(link.getAttribute('href')!)) event.preventDefault();
-  });
+  }, true);
 }
