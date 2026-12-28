@@ -93,23 +93,7 @@ export class ReadBack {
   }
 }
 
-/** Lets only so many of these run at the same time, whoever asks for them. */
-export function atMost(count: number): <T>(run: () => Promise<T>) => Promise<T> {
-  let running = 0;
-  const waiting: (() => void)[] = [];
-  return async (run) => {
-    if (running < count) running += 1;
-    else await new Promise<void>((resolve) => { waiting.push(resolve); });
-    try {
-      return await run();
-    } finally {
-      // Its turn goes to the next one that waits.
-      const next = waiting.shift();
-      if (next) next();
-      else running -= 1;
-    }
-  };
-}
+export { atMost } from '../../at-most.js';
 
 /** The same for each of these, a few at a time. Once one of them fails, the others ask nothing more. */
 export async function each<T, R>(all: readonly T[], read: (one: T) => Promise<R>, atOnce = 3): Promise<R[]> {

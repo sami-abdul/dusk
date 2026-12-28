@@ -11,13 +11,15 @@ import { dealtWithUpTo, hasOwnReaction, hasUnreadVoiceNote, isVoiceNoteText, las
 import { dayWords, longNumbersIn, NO_NAME_RE, NUMBER_RE, sendable } from './summaries.js';
 
 /** Bumped when the question shape or rules change so older cached readings are re-read. */
-export const TURN_QUESTION_VERSION = 4;
+export const TURN_QUESTION_VERSION = 5;
 
 export const MAX_CHATS_PER_QUESTION = 12;
 export const MAX_QUESTION_CHARS = 60_000;
 export const MAX_MESSAGES_PER_CHAT = 24;
 export const MAX_OPEN_MESSAGES_PER_CHAT = 40;
 export const MAX_MESSAGE_CHARS = 2_000;
+/** What goes of a longer mail from somebody the person never wrote to: its beginning and its end. */
+const MAIL_ENDS = { start: 1_400, end: 600 };
 export const MAX_SUBJECT_CHARS = 200;
 export const MAX_AGE_DAYS = 30;
 const OLDEST_MS = MAX_AGE_DAYS * 24 * 60 * 60_000;
@@ -52,6 +54,13 @@ export interface TurnChatInput {
   deniedOwnNames?: readonly string[];
   /** True when the source tool authoritatively knows who the operator is (WhatsApp Mac, linked accounts). */
   toolAuthoritative?: boolean;
+  /** For a mail: whether the person ever wrote to its sender. Left out when nobody knows. */
+  youWroteToThem?: boolean;
+  /**
+   * Mails of the conversation whose place a newer one took, and whether each still waited then. Read only when nobody ever
+   * answered. A hidden one never goes to the plan.
+   */
+  replaced?: readonly { message: TurnInputMessage; waited: boolean; hidden: boolean }[];
   /** Timestamp (ms) of the newest activity, used to order chats newest-first. */
   newestAtMs: number;
   /** Message IDs that the exact first look considers open (oldest first), if precomputed. */
@@ -82,8 +91,10 @@ export interface PreparedTurnChat {
   deniedOwnNames: readonly string[];
   /** True when the tool authoritatively identifies operator messages (so `youAuthors` is disabled). */
   toolAuthoritative: boolean;
-  /** The exact messages sent to the plan (1-based number in prompt = index + 1). */
+  /** The exact messages sent to the plan (1-based number in prompt = index + 1, after `earlierCount`). */
   messages: readonly TurnInputMessage[];
+  /** How many replaced mails stand before them in the question. */
+  earlierCount: number;
   /** First open inbound message across the full conversation (in case it fell before the 24-message slice). */
   firstOpenFallback: TurnInputMessage | null;
   /** First open voice-note/media message across the full conversation (in case it fell before the 24-message slice). */
@@ -100,6 +111,8 @@ export interface PreparedTurnChat {
   hasOpenDirectQuestion: boolean;
   /** True if this is a solitary unanswered direct question in a 1-on-1 non-Cc chat (cannot be cleared without answer/withdrawal/promise). */
   isSolitaryDirectQuestion: boolean;
+  /** True for a mail from somebody the person is known to never have written to. A question alone holds no "no" back there. */
+  isFromStranger: boolean;
   /** First-look open message IDs (if known). */
   firstLookOpenIds: readonly string[];
   /** Whether the exact first look says this chat waits (`unsure` keeps this value and never changes it). */
@@ -402,6 +415,7 @@ export function chatTurnState(
     m.external ?? null,
     m.speaksTo ?? null,
     m.recipientRole ?? null,
+    m.youWrote ?? null,
     m.text,
     (m.reactions ?? []).map((r) => [r.by, r.emoji, r.name ?? '']),
   ]);
@@ -435,6 +449,7 @@ const INSTRUCTION = [
   'A yes, a no, a thumbs-up, or a short "yep", "sure" or "will do" IS a complete answer ("no"), even if you wrote more things after it: agreeing to do a task settles the chat, because what you still have to do is a task and nobody waits for a reply.',
   'When in doubt between "yes" and "no", prefer "yes" or "unsure" rather than clearing a conversation where somebody still waits.',
   '"no" only when nothing waits for your reply: a report or status update, a thank you, an apology, a goodbye, small talk, an offer nobody asked for, a word addressed to somebody else, an email with "addressed": "cc_only" (only in Cc) unless it asks you by name, or a question that you or a colleague answered (including with "yep", "no", "will do", or an own emoji reaction) or that the sender withdrew.',
+  'For a mail ("channel": "Email") one more thing counts: whether a person would miss your answer. "you_wrote_to_them" says whether you ever wrote to its sender. "no" for what a company sends to many or by itself: a newsletter, news of a product or an event, a receipt, a survey, a reminder to renew or to pay a plan. "no" for somebody you never wrote to who wants to sell you something, a service, a link, a seat or a call about it, and for their follow-ups. It changes nothing that such a mail greets you by name, asks a question, sets a date or asks for a call. "yes" for a person who wants your work, your price, your word or your time for something of theirs, who was sent by somebody you know, who waits for money you owe, or who answers what you wrote.',
   '"unsure" when you cannot know, such as after a [voice note], [photo], [video], [document] or [sticker] that you cannot hear or see, or an incomplete log note with only headers and no message text.',
   '"since": the integer number of the first message that still waits (0 when "waits" is "no").',
   '"wants": with "yes", what they want, in one plain English sentence of at most 15 words that stands alone, such as "Dana wants to know whether Friday works." Leave "" otherwise.',
@@ -547,19 +562,33 @@ export function prepareTurnChat(
   if (safeContact) sentParts.push(safeContact);
   if (subject) sentParts.push(subject);
 
+  const isMail = normalizeChannelGroup(chat.channel) === 'Email';
+  const isFromStranger = isMail && chat.youWroteToThem === false;
+
+  // Nobody answered a stranger in between, so their follow-up is read with the mails before it.
+  const replaced = isFromStranger ? [...(chat.replaced ?? [])].sort((a, b) => ms(a.message.sentAt) - ms(b.message.sentAt)) : [];
+  const oldest = ms(selected[selected.length - 1].sentAt) - OLDEST_MS;
+  const earlier = replaced.filter(({ message, hidden }) => !hidden && ms(message.sentAt) >= oldest).slice(-MAX_MESSAGES_PER_CHAT);
+  const isEarlierCut = replaced.some((one) => one.waited
+    && (!earlier.includes(one) || one.message.truncated === true || one.message.text.length > MAX_MESSAGE_CHARS));
+
   const openSet = new Set<TurnInputMessage>(origOpenAll);
   let clippedOpenText = false;
   const senderSafeNames: string[] = [];
-  const formattedMessages = selected.map((m, idx) => {
+  const formattedMessages = [...earlier.map(({ message }) => message), ...selected].map((m, idx) => {
     const by: TurnWriter = m.isOperator ? 'you' : !amongUs && isOurs(m) ? 'team' : 'them';
     const rawBody = ownWords(m.text);
     const body = normalizeMediaLabels(redactBodyIdentifiers(sendable(rawBody.trim() || m.text.trim())));
-    if (openSet.has(m) && (m.truncated === true || body.length > MAX_MESSAGE_CHARS)) {
+    const isLong = body.length > MAX_MESSAGE_CHARS;
+    // Of a mail that was cut before it got here, the end is not known.
+    if (openSet.has(m) && (m.truncated === true || (isLong && !isFromStranger))) {
       clippedOpenText = true;
     }
-    const text = body.length > MAX_MESSAGE_CHARS ? `${body.slice(0, MAX_MESSAGE_CHARS)}…` : body;
+    const text = !isLong ? body
+      : isFromStranger ? `${body.slice(0, MAIL_ENDS.start)}… [the middle is left out] …${body.slice(-MAIL_ENDS.end)}`
+      : `${body.slice(0, MAX_MESSAGE_CHARS)}…`;
     const senderName = safeName(m.sender);
-    senderSafeNames.push(senderName);
+    if (idx >= earlier.length) senderSafeNames.push(senderName);
     const atMs = ms(m.sentAt);
     const reactions = (m.reactions ?? []).map((r) => {
       if (r.by === 'you') return `${r.emoji} by you`;
@@ -587,9 +616,10 @@ export function prepareTurnChat(
 
   const payload = {
     id: promptId,
-    channel: chat.channel,
+    channel: isMail ? 'Email' : chat.channel,
     ...(chat.isGroup ? { group: true } : {}),
     ...(safeContact ? { with: safeContact } : {}),
+    ...(isMail && chat.youWroteToThem !== undefined ? { you_wrote_to_them: chat.youWroteToThem } : {}),
     ...(subject ? { subject } : {}),
     messages: formattedMessages,
   };
@@ -606,14 +636,16 @@ export function prepareTurnChat(
     deniedOwnNames: [...(chat.deniedOwnNames ?? [])],
     toolAuthoritative: Boolean(chat.toolAuthoritative),
     messages: selected,
+    earlierCount: earlier.length,
     firstOpenFallback,
     firstVoiceFallback: voiceOrMediaMsg,
     origReactAt,
     origHasUnreactedInbound,
     hasUnreadVoiceOrMedia,
-    openEvidenceCut: omittedOpenMessage || clippedOpenText || earlierOmitted,
+    openEvidenceCut: omittedOpenMessage || clippedOpenText || earlierOmitted || isEarlierCut,
     hasOpenDirectQuestion,
     isSolitaryDirectQuestion,
+    isFromStranger,
     firstLookOpenIds: chat.firstLookOpenIds ?? [],
     firstLookWaits: chat.firstLookWaits ?? true,
     firstLookReason: chat.firstLookReason ?? null,

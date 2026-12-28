@@ -53,7 +53,7 @@ export async function sendZohoReply(
   const { sourceMessageId: mail } = item;
   const notes = zoho.notes();
   if (!notes) return relinked;
-  const ask = zoho.ask(generation);
+  const ask = zoho.ask(generation, true);
   try {
     const held = await heldBack(ask, notes, mail);
     if (held) return held;
