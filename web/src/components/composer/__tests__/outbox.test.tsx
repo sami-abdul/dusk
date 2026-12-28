@@ -24,6 +24,9 @@ vi.mock('@/lib/cardToast', async (load) => ({
 
 const item = (ask: string, defaultAction = 'Blue') => ({ ask, defaultAction, hasDefault: Boolean(defaultAction), reversible: true, deadlinePkt: null });
 const items = [item('Red or blue?'), item('Which day?', 'Monday'), item('Who tells the client?', '')];
+const READ = {
+  kind: 'ask', number: null, oneOfSeveral: false, about: '', quote: '', open: true, answers: [], default: null, brings: [], missing: null, priority: 'normal',
+} satisfies NonNullable<InboxCard['items'][number]['reading']>;
 /** A card of the machine "Studio". */
 const linked = (more: Partial<InboxCard> = {}): InboxCard => ({
   ...card('card-1', 'ask-1', items), body: 'Red or blue? Which day? Who?', ...more,
@@ -38,17 +41,17 @@ let root: Root;
 /** The pane of a card, with everything it does with an answer. */
 let pane: { decision: DecisionDraftState; reply: CardReplyState; edit: (id: string) => void } & ReturnType<typeof useSendAtOnce>;
 
-function Pane({ shown: card, on, questions, came }: { shown: InboxCard; on?: OnCard; questions?: InboxCard; came?: CameAs }) {
+function Pane({ shown: card, on, questions, came, quotes }: { shown: InboxCard; on?: OnCard; questions?: InboxCard; came?: CameAs; quotes?: boolean }) {
   const shown = askedOn(card);
   const decision = useDecisionDraft(useAnswersOnTheirWay(questions ?? shown));
   const { send, edit } = useOutbox(shown, decision, on);
-  const reply = useCardReply({ card: shown, shown: questions, decision, send, lanes: true, came, problem: on && null });
+  const reply = useCardReply({ card: shown, shown: questions, decision, send, lanes: true, came, problem: on && null, includeAskContext: quotes });
   pane = { decision, reply, edit: (id) => edit(id, reply), ...useSendAtOnce(shown, reply, decision.selections) };
   return null;
 }
-/** `questions`: the card as its questions still show it. */
-const show = (shown: InboxCard, on?: OnCard, questions?: InboxCard, came?: CameAs) =>
-  act(async () => root.render(<Pane key={shown.id} shown={shown} on={on} questions={questions} came={came} />));
+/** `questions`: the card as its questions still show it. `quotes`: the agent is told which question an answer is for. */
+const show = (shown: InboxCard, on?: OnCard, questions?: InboxCard, came?: CameAs, quotes?: boolean) =>
+  act(async () => root.render(<Pane key={shown.id} shown={shown} on={on} questions={questions} came={came} quotes={quotes} />));
 const on = <Result,>(what: () => Result) => act(async () => what());
 const write = (note: string) => on(() => pane.reply.setNote(note));
 const press = () => on(() => pane.reply.submit());
@@ -103,6 +106,22 @@ describe('Send', () => {
     await write('And in capitals.');
     await press();
     expect(outgoing().map(({ text }) => text)).toEqual(['Red, and bold.', 'And in capitals.']);
+  });
+
+  it.each([
+    ['an answer', 'decide', '[Re: Say "red" or "blue". | About: The banner of the summer sale. | From'],
+    ['words', 'reply', '[Re: Pick red or blue for the synthetic banner. | From'],
+  ])('sends %s with the line that stood above it, whatever the card says since', async (_what, to, start) => {
+    const reading = { ...READ, number: 1, quote: 'Say "red" or "blue".', about: 'The banner of the summer sale.' };
+    const says = (about: string) => linked({ items: [{ ...items[0], reading: { ...reading, about } }, items[1]] });
+    await show(says(reading.about), undefined, undefined, undefined, true);
+    await (to === 'reply' ? write('Red') : on(() => { pane.decision.setChoice(0, 'override'); pane.decision.setText(0, 'Red'); }));
+    const seen = pane.reply.previewText;
+    const [replyLine] = seen.split('\n');
+    expect(replyLine).toContain(start);
+    await press();
+    await show(says('Something else.'), undefined, undefined, undefined, true);
+    expect(outgoing()).toMatchObject([{ text: seen, request: { to, options: { replyLine } } }]);
   });
 
   it('names each question that it showed in the words of a plan by its mark, and leaves out those that only the plan found', () => {

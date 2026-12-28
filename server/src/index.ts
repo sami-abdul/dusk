@@ -3892,7 +3892,6 @@ export async function createApp(opts?: {
         }
       }
 
-      /** The answer as another try may have worded it. */
       const chosen = body.decisions.map(({ index }) => index);
       const alike = wordingsOf(card, composed.message, chosen, withOlderLabels(composed.message, shown.items, card.items, chosen));
       // The card closes with these words, without the quote that the agent may need before them.
