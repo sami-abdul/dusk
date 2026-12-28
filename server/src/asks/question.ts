@@ -5,7 +5,7 @@ import { saysItNeedsYou } from '../collectors/t3.js';
 import { personOffsetMs, personTimeZone } from '../person-time.js';
 import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema, withoutLinksAndKeys } from '../services/automation-llm.js';
 import type { InboxCard, ThreadMessageItem } from '../types.js';
-import { asksForAccess } from './reading.js';
+import { asksForAccess, asksForAccessBefore } from './reading.js';
 import { messagesForAsk } from './context.js';
 import { namedDay } from './needed.js';
 import { loose, SentText, short, type Span } from './words.js';
@@ -191,18 +191,25 @@ export function askQuestion(
   if (place < 0 || guesses.length > MOST.guesses) return null;
   // A password that the person gave the agent stays between the two, also when an older ask was about it, and when it stands in
   // what they wrote for a schedule. The card quotes these words too.
-  isAccess ||= guesses.some(({ ask }) => asksForAccess(ask));
+  isAccess ||= asksForAccessBefore(guesses.map(({ ask }) => ask));
   let isAsked = isAccess;
   // A word that this ask itself offers, such as "green", is none.
   const offered = new Set(isAsked ? [] : guesses.flatMap(({ ask }) => wordsOf(ask)));
   const isOffered = (text: string) => wordsOf(text).length === 1 && offered.has(wordsOf(text)[0]);
-  let access = false;
+  let access: 'waiting' | 'replied' | undefined;
   const privateReply = new Set<string>();
   const isPasswordAsked = thread.map(({ id, by, text, unknownPrevious }, index) => {
     if (by === 'agent') {
-      access = asksForAccess(text);
-      isAsked ||= access;
-    } else if (by === 'person' && (isAccess || access || unknownPrevious)) privateReply.add(id);
+      if (access === 'replied') access = undefined;
+      if (asksForAccess(text) || (index === place && isAccess)) access = 'waiting';
+      isAsked ||= Boolean(access);
+    } else if (by === 'person') {
+      if (access) {
+        privateReply.add(id);
+        access = 'replied';
+      }
+      isAsked ||= Boolean(unknownPrevious);
+    }
     return isAsked && !(index > place && isOffered(text));
   });
   const links: string[] = [];
@@ -213,7 +220,7 @@ export function askQuestion(
     // Tools can push a password request out of T3's history. Keep earlier bare replies out of both
     // the check of the ending and the reading of its card. Answers after the question still count.
     const text = message.by === 'agent' ? message.text : privateReply.has(message.id) ? '[redacted]' : index < place && !/\s/u.test(message.text.trim())
-      ? '[redacted]' : withoutSecrets(message.text, index < place || isPasswordAsked[index]);
+      ? '[redacted]' : withoutSecrets(message.text, isPasswordAsked[index], index < place);
     // Leave room for the omission mark. Redactions can be longer than the original.
     const before = links.length;
     const sent = new SentText(text, links, index === place ? MOST.asked : text.length > limit ? limit - 7 : limit);
