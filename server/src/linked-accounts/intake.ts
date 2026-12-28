@@ -22,9 +22,12 @@ export interface ToolReadsDeps {
   generation(connectorId: string): number;
   /** Fingerprints of the open cards that start with `prefix`. */
   openFingerprints(prefix: string): string[];
+  /** Whether new mails of this tool still wait for the plan to judge them. */
+  isJudging?(connectorId: string): boolean;
   trackerItems(): Pick<TrackerItem, 'source' | 'ownerBucket' | 'isOverdue' | 'isDueToday'>[];
 }
 
+const READING: ToolIntake = { state: 'reading', line: 'Reading what waits on you…' };
 const some = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`;
 
 /** The kinds of things one account's cards are, from the ids after `linked:<connector>:`. */
@@ -70,10 +73,11 @@ export class ToolReads {
   of(id: string): ToolRead {
     if (!LINKED[id] && !isTracker(id)) return null;
     const last = this.reads.get(id);
-    if (last?.generation !== this.deps.generation(id)) return { state: 'reading', line: 'Reading what waits on you…' };
+    if (last?.generation !== this.deps.generation(id)) return READING;
     const tracker = isTracker(id);
     if (last.read) {
       const count = tracker ? this.assigned(id) : this.waiting(id);
+      if (!count && this.deps.isJudging?.(id)) return READING;
       // With something missing, nobody can say that nothing waits.
       if (last.words) return { state: 'read', line: count ? `${count}. ${last.words}` : last.words };
       return { state: 'read', line: count ?? (tracker ? 'No open issues for you now' : 'Nothing waits on you now') };

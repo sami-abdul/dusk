@@ -1,5 +1,6 @@
 import { isLimit, wasNotRead } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
+import { normalizeChannelGroup } from '@dusk/shared/comms-people';
 import { isTrackerAuthError } from '@dusk/shared/sorting';
 import type { HealthCheck } from '@dusk/shared/types';
 import { readTrackerFileKey, trackerDisconnected } from '../collectors/tracker-credentials.js';
@@ -15,8 +16,8 @@ import type { Store } from '../db.js';
 import { alignDueCards, sortDueCards } from '../due-cards.js';
 import { alertCard, immediateHealthCards, resolveRecoveredHealth } from '../services/alert-cards.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
-import type { RuntimeConfig } from '../types.js';
-import { connectorName, linkedCheckId, linkedHealthCheck, unreadHealthCheck, type NewCard } from './cards.js';
+import type { CommsItem, RuntimeConfig } from '../types.js';
+import { connectorName, linkedCheckId, linkedHealthCheck, linkedItemCard, unreadHealthCheck, type NewCard } from './cards.js';
 import { refusedSummary, type LinkedFeedResult, type ReadOutcome } from './feed.js';
 import type { LinkedAccountsProvider } from './index.js';
 import { timedRead } from './timed-read.js';
@@ -42,6 +43,8 @@ const NO_ANSWER = /\b(?:timed out|did not answer|fetch error|read failed)\b|(?<!
 const LINE_FREE_MS = 10 * 60_000;
 /** How long after a change to an item its tracker is read again, so several in a row are followed by one read. */
 const AFTER_CHANGE_MS = 1500;
+/** How long the card of a new mail waits for the plan. */
+const JUDGE_MS = 10 * 60_000;
 /** The one Health row for saved keys and sign-ins that cannot be opened, whichever tools they are for. */
 const COLLECTION_CHECK = 'linked:collection';
 const listNames = new Intl.ListFormat('en-GB', { type: 'conjunction' });
@@ -141,6 +144,8 @@ export interface AccountReadsDeps {
   provider: () => LinkedAccountsProvider | undefined;
   /** Whether Health problems become cards. */
   healthAlertsOn: () => boolean;
+  /** Whether a plan reads what waits in Comms. A new mail shows in the Inbox once it did. */
+  planJudges: () => boolean;
   /** Called when the cards of due tasks are in line again, in the same step, before anybody hears of it. */
   onAligned: () => void;
   /** Called once an account's answer is stored. */
@@ -168,6 +173,8 @@ export class AccountReads {
   private readonly reached = new Map<string, boolean>();
   /** Until when the timer leaves an account alone whose last read took many requests. */
   private readonly paced = new Map<string, { until: number; account: string | null }>();
+  /** The cards of messages that came in and do not show yet, by the message. */
+  private readonly heldCards = new Map<string, NewCard>();
   /** The mails of the last look at the notes. */
   private notedMails: readonly NotedMail[] = [];
   private clocks: Clocks;
@@ -175,6 +182,11 @@ export class AccountReads {
 
   constructor(private readonly deps: AccountReadsDeps) {
     this.clocks = readClocks(deps.store);
+    // After a restart the mailbox may not answer, and what waits for the plan shows in time all the same.
+    for (const id of deps.store.listUnjudgedComms()) {
+      const item = deps.store.getCommsById(id);
+      if (item?.linkedReply) this.heldCards.set(id, storedMessageCard(item, item.linkedReply.connectorId));
+    }
   }
 
   /**
@@ -235,6 +247,32 @@ export class AccountReads {
   join(notes: readonly NotedMail[]): Set<string> {
     this.notedMails = notes;
     return joinNotedMails(this.deps.store, notes, this.deps.provider()?.ownMail?.() ?? null);
+  }
+
+  /**
+   * The one place that makes the card of a message. A new mail has to be judged first, and comes without that when no plan
+   * can do it or its time is over. One that needs no answer never gets a card. Returns whether a card came.
+   */
+  showMessages(): boolean {
+    const { store } = this.deps;
+    const ready: NewCard[] = [];
+    for (const [id, card] of this.heldCards) {
+      const item = store.getCommsById(id);
+      const waits = item?.state === 'needs_reply';
+      // A wait that ends later than it can comes from a clock that was set back, and is over.
+      const leftMs = Date.parse(item?.linkedReply?.unjudgedUntil ?? '') - Date.now();
+      if (waits && leftMs > 0 && leftMs <= JUDGE_MS) continue;
+      this.heldCards.delete(id);
+      // An archived message, or a reply sent during the read, stays closed.
+      if (waits) ready.push({ ...card, workspace: item.workspace });
+    }
+    this.fileCards(ready);
+    return ready.length > 0;
+  }
+
+  /** Whether mails of this account wait for the plan to judge them. */
+  isJudging(connectorId: string): boolean {
+    return [...this.heldCards.values()].some(({ metadata }) => metadata.linkedConnectorId === connectorId);
   }
 
   /** Whether this Health row is an account's own, which only its read replaces. */
@@ -570,22 +608,18 @@ export class AccountReads {
       store.updateCommsState(item.id, 'waiting');
     }
     const own = id === 'zoho-mail' ? this.deps.provider()?.ownMail?.() ?? null : null;
+    const unjudgedUntil = this.deps.planJudges() ? new Date(Date.parse(nowIso) + JUDGE_MS).toISOString() : undefined;
     for (const item of comms) {
+      const before = store.getCommsById(item.id);
+      if (!before && unjudgedUntil && normalizeChannelGroup(item.channel) === 'Email') item.linkedReply = { ...item.linkedReply!, unjudgedUntil };
       // A mail that the notes hold too stays in the workspace of its note, also when its whole text came or the note is gone.
-      const before = own ? store.getCommsById(item.id) : null;
-      if (before?.linkedReply?.noted) Object.assign(item, { workspace: before.workspace, linkedReply: { ...item.linkedReply, noted: true } });
+      if (own && before?.linkedReply?.noted) Object.assign(item, { workspace: before.workspace, linkedReply: { ...item.linkedReply, noted: true } });
       store.upsertCommsItem(item);
     }
-    if (own) {
-      joinNotedMails(store, this.notedMails, own);
-      for (const card of linked.cards) {
-        const item = store.getCommsById(String(card.metadata.commsId));
-        if (item?.linkedReply?.noted) card.workspace = item.workspace;
-      }
-    }
-    // An archived message, or a reply sent during this read, stays closed on the next one.
-    this.fileCards(linked.cards.filter((card) => typeof card.metadata.commsId !== 'string' ||
-      store.getCommsById(card.metadata.commsId)?.state === 'needs_reply'));
+    if (own) joinNotedMails(store, this.notedMails, own);
+    this.fileCards(linked.cards.filter((card) => typeof card.metadata.commsId !== 'string'));
+    for (const card of linked.cards) if (typeof card.metadata.commsId === 'string') this.heldCards.set(card.metadata.commsId, card);
+    this.showMessages();
   }
 
   /**
@@ -736,6 +770,15 @@ export class AccountReads {
       });
     }
   }
+}
+
+/** The card of a stored message, until the next look brings the one with everything its tool says. */
+function storedMessageCard(item: CommsItem, connectorId: string): NewCard {
+  const card = linkedItemCard({
+    connectorId, externalId: item.id.slice(`linked:${connectorId}:`.length), reason: 'Reply', title: item.subject || item.preview,
+    where: null, from: item.contact, url: item.threadLink, updatedAt: item.lastInboundAt ?? item.updatedAt,
+  }, item.workspace, item.createdAt);
+  return { ...card, body: `${card.body}\n\n${item.preview}`, items: [], metadata: { ...card.metadata, commsId: item.id } };
 }
 
 /** What a read came to, for the tool's own row and for the next one. */
