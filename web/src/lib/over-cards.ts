@@ -10,7 +10,7 @@ export type Over = Exclude<Ending, 'put_away'>;
 interface Kept { over: Over; closedAt: number }
 
 const PREFIX = 'ci.over.';
-/** Dusk deletes a closed card after this long, and what was typed there goes then too. */
+/** What was typed for a card goes this long after it closed. Dusk deletes most closed cards after about as long. */
 const KEPT_MS = 30 * 86_400_000;
 
 function parse(text: string | null): Kept | null {
@@ -37,7 +37,7 @@ export function noteOver(cardId: string, over: Over | null, closedAt?: number): 
 /** The cards that the browser keeps an end of, also those that hold nothing any more. */
 export const notedOver = (): string[] => [...sharedUnder(PREFIX).keys()];
 
-/** The cards that closed so long ago that Dusk has deleted them, unless it lists them still. */
+/** The cards that closed so long ago that what was typed for them can go, unless the page has them still. */
 export const longOver = (nowMs: number): { id: string; over: Over }[] =>
   [...sharedUnder(PREFIX)].flatMap(([id, text]) => {
     const kept = parse(text);
