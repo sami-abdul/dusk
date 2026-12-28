@@ -413,12 +413,12 @@ export function CardDetail({
   });
   /** A message about a draft that something came after. It stopped, and waits for the person to say whether it still goes out. */
   const asksFirst = open ? mine.find(({ stopped, later, ask }) => stopped && later && ask === askOf(asked)) : undefined;
-  const edit = (id: string) => {
+  const edit = (id: string, boxCounts = false) => {
     // The box of a machine that may only be read is there once it holds words, and the caret goes into it.
-    flushSync(() => outbox.edit(id, reply));
+    flushSync(() => outbox.edit(id, reply, boxCounts));
     composerRef.current?.focus();
   };
-  const { sendAtOnce, sendBox, gone, standing } = useSendAtOnce(asked, reply, decision.selections);
+  const { sendAtOnce, sendBox, gone, standing } = useSendAtOnce(asked, reply, decision.selections, (id) => edit(id, true));
 
   // ── Outbound draft: edited here, persisted across card/tab/workspace switches, never sent by the app ──
   const originalDraft = typeof card.metadata.draftBody === 'string' ? card.metadata.draftBody.trim() : '';

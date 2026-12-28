@@ -367,10 +367,8 @@ class Reader {
       const { message, span: { start } } = part[0];
       const { end } = part.at(-1)!.span;
       const text = message.text.slice(start, end);
-      const lead = LEAD.exec(text)?.[0].length ?? 0;
-      const words = short(quoted(message, text.slice(lead)), 1_000);
-      const line = message.text.slice(message.text.lastIndexOf('\n', start - 1) + 1, start + lead).replace(/\s+/g, ' ');
-      return words ? [{ message, start, end, words, number: Number(NUMBERED.exec(line)?.[1]) || null }] : [];
+      const words = short(quoted(message, text.slice(leadOf(text))), 1_000);
+      return words ? [{ message, start, end, words, number: numberAt(message.text, start, end) }] : [];
     });
   }
 
@@ -693,6 +691,12 @@ const ended = (words: string) => (/[.!?]$/.test(words) ? words : `${words}.`);
 const ONLY_STATE = /^[\s>*_#-]*(?:NEEDS YOU|DONE|RUNNING|FAILED)[\s*_:.]*$/;
 /** What stands before the words of an ask and is none of them: a mark, a number, or the name of a line that ends a message. */
 const LEAD = /^(?:[\s>*_#-]+|\(?\d{1,2}[.):][*_]*\s+|(?:needs operator|needs you|default|question|decision)(?:\s*\d{1,2})?\s*:[\s*_]*)+/i;
+const leadOf = (text: string) => LEAD.exec(text)?.[0].length ?? 0;
+/** The number that a message gives the words from here to there. */
+export function numberAt(text: string, start: number, end: number): number | null {
+  const line = text.slice(text.lastIndexOf('\n', start - 1) + 1, start + leadOf(text.slice(start, end))).replace(/\s+/g, ' ');
+  return Number(NUMBERED.exec(line)?.[1]) || null;
+}
 /** How a plan speaks of the two who write to each other. Neither is somebody else that a text could go to. */
 const NOBODY = /^(?:(?:the|your|an?|ai)\s+)*(?:agent|assistant|person|user|operator|you|me|us|myself|yourself)$/i;
 
