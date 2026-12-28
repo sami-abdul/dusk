@@ -19,6 +19,10 @@ On the card such an answer SHALL settle, or put off, each question whose words l
 - **WHEN** the person puts a question off to a day, and the plan has split it by then
 - **THEN** the agent hears of it once, and each part waits for that day
 
+#### Scenario: A second try after another reading
+- **WHEN** the agent got an answer, nobody heard of that, and the plan has read the card again before the same answer is sent once more
+- **THEN** the agent has it once, whichever label the question has by now
+
 #### Scenario: A button after another reading
 - **WHEN** the person presses an answer that the plan offered, and the plan has read the card again by then
 - **THEN** nothing goes out

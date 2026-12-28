@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { withoutReplyContext } from '@dusk/shared/reply-context';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
 import { setPersonTimeZone } from '../person-time.js';
@@ -57,7 +58,7 @@ describe.each(['a paired machine', 'this computer'] as const)('an ask of %s that
     await d.passes();
     expect(await d.decide({ index: 1, choice: 'offered', offered: 0, confirmed: true, overrideText: `${TEXT} Thank you!` })).toBe('sent');
     expect(d.sent()).toEqual([
-      '[Re: Which colour, red or blue?]\n\n1. blue', 'On “Shall I order the frame too?”: Yes.', `2. I sent Nora this text: “${TEXT} Thank you!”`,
+      expect.stringMatching(/^\[Re: Which colour, red or blue\? \| About: Which colour gets the sign\? It hangs in the window\. \| From your message of \d[^|\]\n]*\]\n\n1\. blue$/), 'On “Shall I order the frame too?”: Yes.', `2. I sent Nora this text: “${TEXT} Thank you!”`,
     ]);
     expect((await d.card()).status).toBe('done');
   });
@@ -80,7 +81,7 @@ describe.each(['a paired machine', 'this computer'] as const)('an ask of %s that
     for (const given of [{ choice: 'offered', offered: 0 }, { choice: 'override', overrideText: 'Yes, please.' }]) {
       expect(await d.decideOn(shown, { index: 2, ...given })).toMatch(/^409: (?:The agent changed (?:its questions|what it asks)|Question 3 changed)/);
     }
-    expect(d.sent()).toEqual(['[Re: Which colour, red or blue?]\n\n1. red']);
+    expect(d.sent().map(withoutReplyContext)).toEqual(['[Re: Which colour, red or blue?]\n\n1. red']);
   });
 
   it('takes the words of the person from a page that still has those of the agent, and from the box below them', async () => {
@@ -95,7 +96,7 @@ describe.each(['a paired machine', 'this computer'] as const)('an ask of %s that
     const elsewhere = { ...shown, items: shown.items.map((one) => ({ ...one, mark: 'of another question' })) };
     expect(await d.reply(elsewhere, 'The frame can wait.')).toMatch(/^409: /);
     expect(await d.reply(shown, 'The frame can wait.')).toBe('sent');
-    expect(d.sent()).toEqual(['[Re: Which colour, red or blue?]\n\n1. Answer: Green.', expect.stringContaining('The frame can wait.')]);
+    expect(d.sent().map(withoutReplyContext)).toEqual(['[Re: Which colour, red or blue?]\n\n1. Answer: Green.', expect.stringContaining('The frame can wait.')]);
   });
 
   it('rings once it is read, closes when it was settled elsewhere, and stays closed', async () => {
@@ -234,7 +235,7 @@ it('closes without a sound what was no ask at all, sends what somebody typed the
   expect(await decide({ choice: 'override', overrideText: 'Not before three.' })).toMatchObject({ status: 200, body: { ok: true } });
   // The agent does not wait for it any more, so the words say what they are about.
   const about = `shop: [Re: The page is ready. ${ASK}]`;
-  expect(d.t3!.state.answers).toEqual([`${about}\n\nMerge it after lunch.`, `${about}\n\nNot before three.`]);
+  expect(d.t3!.state.answers.map((text) => `shop: ${withoutReplyContext(text.replace(/^shop: /, ''))}`)).toEqual([`${about}\n\nMerge it after lunch.`, `${about}\n\nNot before three.`]);
   expect((await d.card()).status).toBe('done');
 });
 
@@ -275,7 +276,7 @@ it('sends no answer that was read before when the plan has read the message anew
   expect(await d.decideOn(shown, { index: 0, choice: 'offered', offered: 0 })).toBe('409: Question 1 offers other answers by now. Pick one again.');
   expect(d.sent()).toEqual([]);
   expect(await d.decide({ index: 0, choice: 'offered', offered: 0 })).toBe('sent');
-  expect(d.sent()).toEqual(['[Re: Which colour, red or blue?]\n\n1. blue']);
+  expect(d.sent().map(withoutReplyContext)).toEqual(['[Re: Which colour, red or blue?]\n\n1. blue']);
 });
 
 describe('a list of which the plan reads each question', { timeout: 60_000 }, () => {
@@ -368,7 +369,7 @@ it('shows and sends a link by its words where the history reader hides its addre
   expect(await d.decideOn(shown, { index: 1, choice: 'offered', offered: 'default', confirmed: true, expectedItemHash: 'other words' })).toMatch(/^409: /);
   expect(await d.decideOn(shown, { index: 1, choice: 'offered', offered: 'default', confirmed: true })).toBe('sent');
   expect(await d.decideOn(shown, { index: 2, choice: 'offered', offered: 0 })).toBe('sent');
-  expect(d.sent()).toEqual([
+  expect(d.sent().map(withoutReplyContext)).toEqual([
     expect.stringMatching(/Which branch is it\?$/), expect.stringMatching(/And who made it\?$/), expect.stringMatching(/^1\. Answer: Yes, at noon\.$/m),
     '[Re: Shall I order the frame of SHOP-1?]\n\n2. Go with your default: I leave SHOP-1 open', 'On “Shall I close SHOP-1 too?”: Yes.',
   ]);

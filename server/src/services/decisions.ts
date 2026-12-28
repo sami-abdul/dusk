@@ -52,6 +52,8 @@ export interface DecisionRequestPayload {
   mayMove?: boolean;
   /** Answers to words of the agent that the card shows as other questions by now. Never from a page. */
   named?: readonly NamedAnswer[];
+  /** Where the page had the question of an answer, by its place now, when that is another one. Never from a page. */
+  seenAt?: Readonly<Record<number, number>>;
   /** One of the answers found its question by the agent's words, so it goes to no other text of the message. Never from a page. */
   onlyThisText?: true;
 }
@@ -60,6 +62,9 @@ export interface DecisionRequestPayload {
 export interface NamedAnswer extends Pick<DecisionSelectionInput, 'choice' | 'overrideText' | 'until'> {
   /** Its place among the other answers. */
   index: number;
+  /** Its place and its label on the page. */
+  seenAt: number;
+  expectedLabel?: string;
   /** The agent's words that the person had before them, and the number of their question. */
   asked: NeedsOperatorItem;
   /** The questions that it settles or puts off. The message has their answer in the one line for all of it, and `decisions` has each. */
@@ -73,6 +78,8 @@ type DecisionProgress = StoredAnsweredDecisionsState & { revisions: Record<strin
 export interface DecisionCompositionResult {
   ok: true;
   message: string;
+  /** The same as it went out for the reading that the page has. */
+  asSeen: string;
   allResolved: boolean;
   nextAnsweredDecisions: DecisionProgress;
   summaryLines: string[];
@@ -82,6 +89,23 @@ export interface DecisionCompositionError {
   ok: false;
   status: 400 | 409;
   error: string;
+}
+
+/**
+ * The same answers as they went out before a plan read the card. Each says which question it is for by the label that this had then:
+ * the plan can find that the agent gave it no number.
+ */
+export function withOlderLabels(message: string, items: InboxCard['items'], before: InboxCard['items'], indices: readonly number[]): string {
+  const lines = message.split('\n');
+  // Where each one stands is looked for in the message as it is, since the older label of one can be the label of another now.
+  const places = indices.filter((one) => one < before.length).map((index) => {
+    const label = itemPrefix(items[index], index, items.length > 1);
+    return { index, label, at: label ? lines.findIndex((line) => line.startsWith(label)) : -1 };
+  });
+  for (const { index, label, at } of places) {
+    if (at >= 0) lines[at] = itemPrefix(before[index], index, before.length > 1) + lines[at].slice(label.length);
+  }
+  return lines.join('\n');
 }
 
 /** `answer`: what the item has now. */
@@ -774,7 +798,7 @@ export function validateAndComposeDecisions(
   const nowIso = new Date(answeredAtMs).toISOString();
   const selected: Pick<DecisionProgress, 'items' | 'revisions'> = { items: {}, revisions: {} };
 
-  const lines: { index: number; line: string }[] = [];
+  const lines: { index: number; line: string; seen: { index: number; line: string } }[] = [];
   const isNamed = new Set(named.flatMap(({ settles }) => settles));
 
   for (const d of sortedDecisions) {
@@ -818,7 +842,11 @@ export function validateAndComposeDecisions(
       line = `${numPrefix}${stripMaskedMarkdownLinks(storedText)}`;
     }
 
-    if (line && !isNamed.has(d.index)) lines.push({ index: d.index, line });
+    const { expectedLabel: label } = d;
+    const says = payload.moved?.includes(d.index) ? '' : 'Answer: ';
+    const seen = label === undefined || !line || (d.choice !== 'override' && d.choice !== 'hold') ? line
+      : `${label}${d.choice === 'override' && label ? says : ''}${storedText}`;
+    if (line && !isNamed.has(d.index)) lines.push({ index: d.index, line, seen: { index: payload.seenAt?.[d.index] ?? d.index, line: seen } });
 
     // Words that are read for it are from when it was pressed, and a later press would count more than they do.
     const before = Date.parse(previous.revisions[d.index] ?? '') || 0;
@@ -835,30 +863,22 @@ export function validateAndComposeDecisions(
     }
   }
 
-  for (const { index, asked, choice, overrideText = '', until } of named) {
+  for (const { index, asked, choice, overrideText = '', until, seenAt, expectedLabel } of named) {
     const says = choice === 'hold' ? putOffWords(until) : `${movesItem(overrideText) ? '' : 'Answer: '}${overrideText.trim()}`;
-    lines.push({ index, line: `${itemPrefix(asked, index, true)}${says}` });
+    const line = `${itemPrefix(asked, index, true)}${says}`;
+    const seen = expectedLabel === undefined ? line : expectedLabel || choice === 'hold' ? `${expectedLabel}${says}` : overrideText.trim();
+    lines.push({ index, line, seen: { index: seenAt, line: seen } });
   }
   const summaryLines = lines.sort((a, b) => a.index - b.index).map(({ line }) => line);
 
-  const sections: string[] = [];
-  if (lane) {
-    sections.push(`${lane} lane`);
-  }
-  if (summaryLines.length > 0) {
-    sections.push(summaryLines.join('\n'));
-  }
-  if (note) {
-    sections.push(note);
-  }
-  if (canonicalAttachmentPaths.length > 0) {
-    sections.push(`Attached files:\n${canonicalAttachmentPaths.map((p) => `- ${p}`).join('\n')}`);
-  }
-
-  const message = sections.join('\n\n').trim();
+  const messageOf = (answers: readonly string[]) => [
+    lane ? `${lane} lane` : '', answers.join('\n'), note,
+    canonicalAttachmentPaths.length > 0 ? `Attached files:\n${canonicalAttachmentPaths.map((p) => `- ${p}`).join('\n')}` : '',
+  ].filter(Boolean).join('\n\n').trim();
   return {
     ok: true,
-    message,
+    message: messageOf(summaryLines),
+    asSeen: messageOf(lines.map(({ seen }) => seen).sort((a, b) => a.index - b.index).map(({ line }) => line)),
     ...mergeDecisionProgress(card, payload, previous, selected),
     summaryLines,
   };

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { hashDecisionItem, shownNumber } from '@dusk/shared/decisions';
+import { namedReply } from '@dusk/shared/reply-context';
 import { allItems } from '../asks/laid.js';
 import { endOfPersonDay, momentOf, personClock, personTimeZone, personToday } from '../person-time.js';
 import type { InboxCard } from '../types.js';
@@ -85,9 +86,9 @@ function withoutQuotes(text: string, instead: string | null = null): string {
  * What stands around the person's words and is none of theirs: a lane, the line that names the ask, which may not be the one
  * they mean, and the files that go with them.
  */
-const ABOVE = /^(?:(?:min|max)\s+lane\s+(?=\[Re:))?(?:\[Re:(?:\s*\n)?[^\n\]]+\](?:\r?\n)+)?(?:(?:min|max) lane\s*\n\s*)?/i;
+const LANE_ABOVE = /^(?:min|max) lane\s*\n\s*/i;
 const BELOW = /\n\nAttached files:\n(?:- [^\n]+(?:\n|$))+\s*$/i;
-export const ownWords = (text: string) => text.replace(ABOVE, '').replace(BELOW, '').trim();
+export const ownWords = (text: string) => (namedReply(text)?.words ?? text).replace(LANE_ABOVE, '').replace(BELOW, '').trim();
 
 /** Stands for a word that may be a password. It may as well say that the password is gone, so it settles nothing. */
 const LEFT_OUT = '[left out]';

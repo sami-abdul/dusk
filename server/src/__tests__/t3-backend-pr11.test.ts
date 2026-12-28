@@ -865,8 +865,8 @@ describe('dispatch receipts', () => {
   });
 
   it('normalizes and bounds the context, preserving existing quotes and confirmations', () => {
-    const ask = { title: '', summary: 'First [task]\n    ' + 'a'.repeat(120), askCreatedAt: now, buriedTurns: 2 };
-    expect(withReplyContext(ask, 'resume', true)).toBe('[Re: First task ' + 'a'.repeat(89) + ']\n\nresume');
+    const ask = { title: '', summary: 'First [task]\n    ' + 'a'.repeat(320), askCreatedAt: now, buriedTurns: 2 };
+    expect(withReplyContext(ask, 'resume', true)).toBe('[Re: First task ' + 'a'.repeat(289) + ']\n\nresume');
     for (const text of ['[Re: First task]\n\nresume', 'Confirmed sent.', '> Run a long count\n\nresume']) {
       expect(withReplyContext({ ...ask, summary: 'Run a long count' }, text, true)).toBe(text);
     }
@@ -874,6 +874,10 @@ describe('dispatch receipts', () => {
 });
 
 describe('follow-up chat replies', () => {
+  /** A reply below the line that quotes this question and says when it was asked. */
+  const about = (question: string, words: string) =>
+    expect.stringMatching(new RegExp(`^\\[Re: ${question} \\| From your message of \\d{1,2} [A-Z][a-z]+, \\d\\d:\\d\\d [^\\s|\\]]+\\.\\]\\n\\n${words.replaceAll('.', '\\.')}$`));
+
   async function seeded(kind: 'auth_grant' | 'decision' = 'auth_grant') {
     const { app, store, sync } = await api();
     const { card } = store.upsertCard({
@@ -944,8 +948,8 @@ describe('follow-up chat replies', () => {
       askMessageId: 'ask-two', askCreatedAt: now,
     }).card;
     const result = await post({ message: 'resume', clientRequestId: 'from-a', expectedAskMessageId: 'ask-one' });
-    const text = '[Re: Sign in]\n\nresume';
-    expect(result.json()).toMatchObject({ messageId: 'echo-id', dispatchedMessage: text, keptOpen: false });
+    const text: string = result.json().dispatchedMessage;
+    expect(result.json()).toMatchObject({ messageId: 'echo-id', dispatchedMessage: about('Sign in', 'resume'), keptOpen: false });
     expect(calls()[0].input).toBe(text);
     expect(store.getRecentDispatchedReplies().get(threadId)?.[0]).toMatchObject({
       messageHash: hashReplyText(text), cardId: card.id, askMessageId: 'ask-one', clientRequestId: 'from-a',
@@ -971,7 +975,7 @@ describe('follow-up chat replies', () => {
     }] });
     message('newer', 'assistant', 'A separate topic');
     expect((await post({ message: 'resume', markDone: false })).json().dispatchedMessage)
-      .toBe('[Re: Start the count]\n\nresume');
+      .toEqual(about('Start the count', 'resume'));
     expect((await post({ message: 'Confirmed sent.', markDone: false })).json().dispatchedMessage).toBe('Confirmed sent.');
     expect((await post({ message: 'Sent already.', confirmSent: true, markDone: false })).json().dispatchedMessage)
       .toBe('Sent already.');
@@ -981,10 +985,10 @@ describe('follow-up chat replies', () => {
     });
     expect((await decide('default')).statusCode).toBe(400);
     const deferred = (await decide('hold')).json();
-    expect(deferred).toMatchObject({ allResolved: false, dispatchedMessage: '[Re: Start the count]\n\nNot now. Do not act on this yet.' });
+    expect(deferred).toMatchObject({ allResolved: false, dispatchedMessage: about('Start the count', 'Not now. Do not act on this yet.') });
     expect(store.getCardById(card.id)?.status).toBe('open');
     const approved = (await decide('approve')).json();
-    expect(approved).toMatchObject({ allResolved: true, dispatchedMessage: '[Re: Start the count]\n\nApproved. Please proceed.' });
+    expect(approved).toMatchObject({ allResolved: true, dispatchedMessage: about('Start the count', 'Approved. Please proceed.') });
     expect(calls().at(-1)?.input).toBe(approved.dispatchedMessage);
     expect(store.getRecentDispatchedReplies().get(threadId)?.at(-1)?.messageHash).toBe(hashReplyText(approved.dispatchedMessage));
   });
@@ -1060,7 +1064,7 @@ describe('follow-up chat replies', () => {
       ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null,
     })) });
     const response = await post({ message: 'Use the smaller size', markDone: false });
-    expect(response.json().dispatchedMessage).toBe('[Re: Choose settings]\n\nUse the smaller size');
+    expect(response.json().dispatchedMessage).toEqual(about('Choose settings', 'Use the smaller size'));
   });
 
   it('keeps an explicit chat-only prompt open on any card, then permits an ordinary answer', async () => {

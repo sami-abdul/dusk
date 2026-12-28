@@ -211,7 +211,7 @@ describe('"Not now"', () => {
     expect(menu.chosen).toEqual([]);
     expect(JSON.stringify(findAll(menu.drawn, (el) => el.type === 'p').map(({ props }) => props.children))).toContain('It stays open here, and the agent is told not to act on it yet.');
     await putOff(0, '2026-12-28');
-    expect(sent.mock.calls).toEqual([[[{ index: 0, choice: 'hold', until: '2026-12-28', expectedAsk: REVIEW.ask, expectedContext: '', expectedQuote: REVIEW.reading!.quote, expectedPriorAnsweredAt: null }]]]);
+    expect(sent.mock.calls).toEqual([[[{ index: 0, choice: 'hold', until: '2026-12-28', expectedAsk: REVIEW.ask, expectedContext: '', expectedQuote: REVIEW.reading!.quote, expectedLabel: '', expectedPriorAnsweredAt: null }]]]);
   });
 
   it.each([['Sunday', '2026-12-27T09:00:00', [['Tomorrow', '2026-12-28']]], ['Monday', '2026-12-28T09:00:00', [['Tomorrow', '2026-12-29'], ['Monday', '2027-01-04']]]])(

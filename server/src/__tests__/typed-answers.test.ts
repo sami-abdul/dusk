@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { askTextHash } from '@dusk/shared/decisions';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LaidReading } from '../asks/laid.js';
@@ -47,7 +48,7 @@ async function readTwice(where: Where, first: Cut, then: Cut, list = LIST, answe
   const shown = await d.card();
   const before = laid();
   await d.writes(...LATER);
-  expect(d.asked).toHaveLength(2);
+  await vi.waitFor(() => expect(d.asked).toHaveLength(2), { timeout: 5000 });
   d.says(then);
   await vi.waitFor(() => expect(laid()?.id).not.toBe(before!.id));
   const { metadata } = d.inbox.store.getCardById(shown.id)!;
@@ -97,6 +98,24 @@ describe.each(['a paired machine', 'this computer'] as const)('an answer to a ca
     expect(await d.decideOn(d.shown, { index: 0, ...TYPED })).toBe('sent');
     expect(spy).toHaveBeenCalledOnce();
     expect(lastSent(d)).toBe('1. Answer: Take the first one.');
+    expect(quotes(await d.card(), 'items').sort()).toEqual([EPIC, DOOR, FRAME].sort());
+  });
+
+  it('goes out once in all when T3 had it, nobody heard of that, and the plan reads the card before the second try', async () => {
+    const d = await readTwice(where, WHOLE, PARTS);
+    d.resets({ askReading: d.before });
+    const clientRequestId = randomUUID();
+    const press = (more: object = {}) => d.pressOn(d.shown, { clientRequestId, ...more }, { index: 0, ...TYPED });
+    d.losesAnswers(true);
+    expect(await press()).toMatch(/^50\d: /);
+    expect(lastSent(d)).toBe('1. Answer: Take the first one.');
+    // T3 has it in the thread. What comes through its own command is written as by an agent.
+    const now = new Date().toISOString();
+    d.holds({ ...said(d.t3?.state.commands.at(-1)!.messageId ?? 'sent-1', 'user', d.sent().at(-1)!, 0), createdBy: d.t3 ? 'user' : 'agent', createdAt: now, updatedAt: now });
+    d.losesAnswers(false);
+    d.resets();
+    await vi.waitFor(async () => expect(await press({ confirmNotDelivered: true })).toBe('sent'), { timeout: 15_000, interval: 300 });
+    expect(d.sent()).toHaveLength(1);
     expect(quotes(await d.card(), 'items').sort()).toEqual([EPIC, DOOR, FRAME].sort());
   });
 

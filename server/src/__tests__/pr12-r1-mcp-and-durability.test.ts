@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { withoutReplyContext } from '@dusk/shared/reply-context';
 import { readQuestions } from '@dusk/shared/t3-asks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as dispatch from '../actions/t3-dispatch.js';
@@ -1310,7 +1311,7 @@ describe('individual decisions from two tabs', () => {
     expect(current().remainingCount).toBe(1);
     const change = { ...fourth, overrideText: 'Check the rota.', expectedPriorAnsweredAt: answers()[3].answeredAt };
     expect((await post([change])).statusCode).toBe(200);
-    expect(send.mock.calls[1][2]).toBe('[Re: ' + asks[3] + ']\n\n4. Answer: Check the rota.');
+    expect(withoutReplyContext(send.mock.calls[1][2])).toBe('[Re: ' + asks[3] + ']\n\n4. Answer: Check the rota.');
     expect((await post([approve(2)])).statusCode).toBe(200);
     expect(send.mock.calls[2][2]).toBe('3. Approved. Please proceed.');
   });
@@ -1412,12 +1413,12 @@ describe('individual decisions from two tabs', () => {
     const { post, send, answers, current } = await decisionsFixture();
     const fourth = { ...approve(3), choice: 'override', overrideText: 'Use the duty roster.' };
     expect((await post([fourth])).statusCode).toBe(200);
-    expect(send.mock.calls[0][2]).toBe('[Re: ' + asks[3] + ']\n\n4. Answer: Use the duty roster.');
+    expect(withoutReplyContext(send.mock.calls[0][2])).toBe('[Re: ' + asks[3] + ']\n\n4. Answer: Use the duty roster.');
     expect((await post([override])).statusCode).toBe(200);
     expect(current().summary).toBe(asks[1]);
     const prior = answers()[0].answeredAt;
     expect((await post([approve(0, prior)])).statusCode).toBe(200);
-    expect(send.mock.calls[2][2]).toBe('[Re: ' + asks[0] + ']\n\n1. Approved. Please proceed.');
+    expect(withoutReplyContext(send.mock.calls[2][2])).toBe('[Re: ' + asks[0] + ']\n\n1. Approved. Please proceed.');
     expect(answers()[0].answeredAt).not.toBe(prior);
     expect((await post([approve(0, prior)])).statusCode).toBe(409);
     expect(send).toHaveBeenCalledTimes(3);
@@ -1426,7 +1427,7 @@ describe('individual decisions from two tabs', () => {
   it('uses the first selected item in card order for a multi-item label', async () => {
     const { post, send } = await decisionsFixture();
     expect((await post([approve(2), approve(1)])).statusCode).toBe(200);
-    expect(send.mock.calls[0][2]).toBe('[Re: ' + asks[1] + ']\n\n2. Approved. Please proceed.\n3. Approved. Please proceed.');
+    expect(withoutReplyContext(send.mock.calls[0][2])).toBe('[Re: ' + asks[1] + ']\n\n2. Approved. Please proceed.\n3. Approved. Please proceed.');
   });
 
   it.each(['target', 'legacy', 'different'])('rechecks the %s item after asynchronous policy lookup', async (mode) => {
@@ -2037,6 +2038,74 @@ describe('durable client request IDs', () => {
     expect(looked.json()).toMatchObject({ ok: true, messageId: 'late-echo', askSuperseded: false });
     expect(server!.store.getCardById('card-one')?.status).toBe('done');
     expect(send).toHaveBeenCalledOnce();
+  });
+
+  /** A plan reads the first question of the card, with this quote of it and this number. */
+  const readBy = (quote: string, number: number | null) => {
+    const card = server!.store.getCardById('card-one')!;
+    const { defaultAction, hasDefault, reversible } = card.items[0];
+    server!.store.db.prepare("UPDATE cards SET metadata_json = json_set(metadata_json, '$.askReading', json(?)) WHERE id = 'card-one'").run(JSON.stringify({
+      askMessageId: card.askMessageId, id: 'ask-reading', title: 'The door', by: 'Fable', at: card.askCreatedAt, more: [],
+      items: { 0: {
+        itemHash: hashDecisionItem(card.items[0]), words: { ask: 'Which colour gets the door?', defaultAction, hasDefault, reversible },
+        reading: { kind: 'ask', number, oneOfSeveral: false, about: '', quote, open: false, answers: [], default: null, brings: [], missing: null, priority: 'normal' },
+      } },
+    }));
+  };
+
+  it('finds an answer that reached T3 late, also when a plan read the card since and gives its question no number', async () => {
+    const db = fixtureProjection();
+    const { send, submit } = await fixture();
+    const input = cardInput();
+    input.items = ['Pick a colour', 'Pick a size'].map((ask) => ({ ...input.items[0], ask }));
+    server!.store.upsertCard(input);
+    const action = { url: mutations[2].url, body: { decisions: [{ index: 0, choice: 'override', overrideText: 'Green' }], markDone: false } };
+    send.mockResolvedValueOnce(lost);
+    expect((await submit(action)).statusCode).toBe(502);
+    expect(send.mock.calls[0][2]).toMatch(/1\. .*Green$/);
+    echo(db, 'late-echo', send.mock.calls[0][2]);
+    readBy('Pick a colour', null);
+    const looked = await submit({ ...action, body: { ...action.body, confirmNotDelivered: true } });
+    expect(looked.json()).toMatchObject({ ok: true, messageId: 'late-echo' });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('finds an answer that an earlier version sent with a shorter quote, also when a plan read the card since: %s', async (isRead) => {
+    const db = fixtureProjection();
+    const { send, submit } = await fixture();
+    const ask = `Which colour should the door of the new house have, ${'now that the walls are painted and '.repeat(4)}the floor is done?`;
+    server!.store.upsertCard({ ...cardInput(), items: [{ ...cardInput().items[0], ask }], summary: ask });
+    vi.mocked(t3.latestAssistantAt).mockResolvedValue(new Date().toISOString());
+    const action = { url: mutations[2].url, body: { decisions: [{ index: 0, choice: 'override', overrideText: 'Green' }] } };
+    send.mockResolvedValueOnce(lost);
+    expect((await submit(action)).statusCode).toBe(502);
+    expect(send.mock.calls[0][2]).toContain(`[Re: ${ask} | `);
+    const before = '[Re: Which colour should the door of the new house ... the walls are painted and the floor is done?]\n\nGreen';
+    server!.store.db.prepare('UPDATE dispatched_replies SET message_hash = ?').run(t3.hashReplyText(before));
+    echo(db, 'late-echo', before);
+    if (isRead) readBy('Which colour should the door have, now that the walls are painted?', 1);
+    expect((await submit({ ...action, body: { ...action.body, confirmNotDelivered: true } })).json()).toMatchObject({ ok: true, messageId: 'late-echo' });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['a bar', 'Paint it red | blue?', '[Re: Paint it red | blue?]', undefined],
+    ['a link like that of a later question', 'Review the [plan](https://files.example/one/folder/map.pdf)?', '[Re: Review the plan (map.pdf)?]', 'Review the [plan](https://files.example/two/folder/map.pdf)?'],
+  ])('sends an answer once whose question has %s, also when an earlier version tried first', async (_what, ask, before, later) => {
+    const db = fixtureProjection();
+    const { send, submit } = await fixture();
+    server!.store.upsertCard({ ...cardInput(), items: [{ ...cardInput().items[0], ask }], summary: ask, buriedTurns: 2 });
+    const action = { url: mutations[2].url, body: { decisions: [{ index: 0, choice: 'override', overrideText: 'Green' }] } };
+    send.mockResolvedValueOnce(lost);
+    expect((await submit(action)).statusCode).toBe(502);
+    // As the earlier version sent it and wrote it down.
+    const text = `${before}\n\nGreen`;
+    server!.store.db.prepare('UPDATE dispatched_replies SET message_hash = ?').run(createHash('sha1').update(text.replace(/\s+/g, ' ')).digest('hex').slice(0, 20));
+    if (later) server!.store.upsertCard({ ...cardInput(), id: 'card-two', askMessageId: 'ask-two', fingerprint: 'second', summary: later, items: [{ ...cardInput().items[0], ask: later }] });
+    if (later) echo(db, 'late-echo', text);
+    const again = await submit({ ...action, body: { ...action.body, confirmNotDelivered: true } });
+    expect(again.json()).toMatchObject({ ok: true });
+    expect(send).toHaveBeenCalledTimes(later ? 1 : 2);
   });
 
   it('verifies long decisions from full message text even after a page of newer turns', async () => {

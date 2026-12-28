@@ -104,7 +104,7 @@ const pageId = z.string().uuid();
 const givenId = z.string().min(1).max(200);
 
 /** Whether this computer knows a time zone by that name. */
-function isZone(value: string): boolean {
+export function isZone(value: string): boolean {
   try {
     new Intl.DateTimeFormat('en', { timeZone: value });
     return true;

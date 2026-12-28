@@ -49,6 +49,8 @@ export interface DecisionSelection {
   expectedPlace?: number;
   /** The `apart` of the question, where the page got one. */
   expectedApart?: string;
+  /** How a reply names the question in the reading that the page has, as `itemPrefix` writes it. The server knows an earlier try by it. */
+  expectedLabel?: string;
   /** `hashDecisionItem` of the item, when the caller has it. */
   expectedItemHash?: string;
   /** The last observed revision, including a deferral, or null for an untouched item. */
@@ -326,6 +328,9 @@ function startOf(text: string): string {
 }
 
 /** The question of an item as the agent knows it: in its own words, never in the sentence that a plan made of them. */
+export const quotedAsk = ({ ask, reading }: { ask: string; reading?: AskItem }): string => reading?.quote ?? ask;
+
+/** The same as replies quoted it before they had room for all of it. */
 export const askedWords = ({ ask, reading }: { ask: string; reading?: AskItem }): string => (reading ? startOf(reading.quote) : ask);
 
 /** What the agent hears once a message to a person went out. A text that the person changed goes back as a whole. */

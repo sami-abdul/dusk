@@ -11,7 +11,7 @@ import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
 import { environmentIdSchema, t3HealthSchema } from './contracts/environments.schema.js';
 import { workstreamsFoundEventSchema } from './contracts/found-workstreams.schema.js';
-import { maintenanceEventSchema } from './contracts/maintenance.schema.js';
+import { isZone, maintenanceEventSchema } from './contracts/maintenance.schema.js';
 import { neededSchema } from './contracts/needed.schema.js';
 import { alertRefusalSchema, alertSettingsSchema, tidyingFaultSchema } from './contracts/onboarding.schema.js';
 import { pageAlertSchema } from './contracts/page-alerts.schema.js';
@@ -630,9 +630,13 @@ const expectedTextHash = z.string().length(64).optional();
  */
 const waitedMs = z.number().int().min(0).optional();
 
+/** The zone of the preview, for the time in the line above a reply. The person's own stands in for one that is not known here. */
+const timeZone = z.string().max(100).refine(isZone).optional().catch(undefined);
+
 /** `POST /api/cards/:id/reply`. */
 export const cardReplyRequestSchema = z.object({
   message: z.string().max(REPLY_MAX_CHARS).trim().min(1),
+  timeZone,
   waitedMs,
   clientRequestId: z.string().trim().min(1).max(200).optional(),
   markDone: z.boolean().optional().default(true),
@@ -735,6 +739,7 @@ export const cardDecideRequestSchema = z.object({
         expectedQuote: z.string().max(4000).optional(),
         expectedPlace: z.number().int().min(0).optional(),
         expectedApart: z.string().max(64).optional(),
+        expectedLabel: z.string().max(400).optional(),
         expectedItemHash: z.string().max(64).optional(),
         expectedPriorAnsweredAt: z.string().max(128).nullable().optional(),
       })
@@ -742,6 +747,7 @@ export const cardDecideRequestSchema = z.object({
     .max(50)
     .default([]),
   note: z.string().max(8000).optional(),
+  timeZone,
   lane: z.enum(['min', 'max']).nullable().optional(),
   expectedAskMessageId: askMessageId.optional(),
   expectedTextHash,

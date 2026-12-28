@@ -1,8 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { askedWords, REPLY_MAX_CHARS, withReplyContext } from '@dusk/shared';
+import { askAnswered, quotedAsk, REPLY_MAX_CHARS, withReplyContext } from '@dusk/shared';
 import { groupOf } from '@dusk/shared/groups';
 import {
-  decisionContextCard,
   hasMultipleDecisionAsksInPlay,
   previewReply,
   rowDraftStaleReason,
@@ -307,16 +306,16 @@ export function useCardReply({
 
   /** The message as the agent gets it. */
   const messageWith = useCallback(
-    (selections: DecisionSelection[], words: string, attachments: string[]) => {
-      const first = selections.length > 0 ? Math.min(...selections.map(({ index }) => index)) : -1;
-      return withReplyContext(
-        selections.length > 0 ? decisionContextCard(card, decision.rows, selections) : card,
-        previewReply(decision.rows, selections, { note: words, lane, attachments }),
-        includeAskContext || (Boolean(card.threadId) && hasMultipleDecisionAsksInPlay(decision.rows, selections)),
-        [...siblingAskSummaries, ...(card.items ?? []).filter((_, index) => index !== first).map(askedWords)]
-      );
+    (selections: DecisionSelection[], note: string, attachments: string[]) => {
+      const places = selections.map(({ index }) => index);
+      const first = places.length > 0 ? Math.min(...places) : -1;
+      const words = previewReply(decision.rows, selections, { note, lane, attachments });
+      const needed = includeAskContext || (Boolean(card.threadId) && hasMultipleDecisionAsksInPlay(decision.rows, selections));
+      return needed ? withReplyContext(
+        askAnswered(shown, places), words, true, [...siblingAskSummaries, ...(shown.items ?? []).filter((_, index) => index !== first).map(quotedAsk)]
+      ) : words;
     },
-    [card, decision.rows, lane, includeAskContext, siblingAskSummaries]
+    [shown, card.threadId, decision.rows, lane, includeAskContext, siblingAskSummaries]
   );
 
   /** What goes out if the person sends now, for the live preview. */

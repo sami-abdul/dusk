@@ -57,6 +57,9 @@ function ends(t3: Machine, id: string, wrote: number, after: Said[] = []) {
   t3.send(t3.updated(t3.rows.get(id)!));
 }
 
+/** What T3 gets for an answer to this question of a thread. The line above it says when that was asked, too. */
+const quoting = (id: string, question: string, words: string) => expect.stringMatching(new RegExp(`^${id}: \\[Re: ${question} \\| [^\\n\\]]*From your message of [^\\n\\]]+\\]\\n\\n${words.replace('.', '\\.')}$`));
+
 describe('An ask in the middle of a run that goes on', () => {
   it('is closed when it was answered before Dusk was connected, and open when it was not', async () => {
     const t3 = await anotherMachine();
@@ -161,7 +164,7 @@ describe('An ask in the middle of a run that goes on', () => {
     await later();
     expect([await again.cards(), again.asks()]).toEqual([ids, open(...ids)]);
     for (const id of ids) expect(await again.answer(id, 'Take red.')).toEqual([200, undefined]);
-    expect(t3.state.answers).toEqual(ids.map((id) => `${id}: [Re: pick a colour]\n\nTake red.`));
+    expect(t3.state.answers).toEqual(ids.map((id) => quoting(id, 'pick a colour', 'Take red.')));
   }, 20_000);
 
   it.each([['while Dusk looks on', false, false], ['while Dusk looks on and one more message waits', false, true], ['after Dusk started again', true, false]])(
@@ -184,7 +187,7 @@ describe('An ask in the middle of a run that goes on', () => {
     await later();
     expect([await now.cards(), now.asks()]).toEqual([['colour'], open('colour')]);
     expect(await now.answer('colour', 'Take red.')).toEqual([200, undefined]);
-    expect(t3.state.answers).toEqual(['colour: [Re: pick a colour]\n\nTake red.']);
+    expect(t3.state.answers).toEqual([quoting('colour', 'pick a colour', 'Take red.')]);
   }, 20_000);
 
   it.each([['first seen then', false], ['while Dusk looks on', true]])(
@@ -226,7 +229,7 @@ describe('An ask in the middle of a run that goes on', () => {
       t3.send(t3.updated(t3.rows.get(id)!));
     }
     await settle(async () => expect(await inbox.cards()).toEqual([]));
-    expect(t3.state.answers).toEqual(['held: [Re: check the file]\n\nTry it again.']);
+    expect(t3.state.answers).toEqual([quoting('held', 'check the file', 'Try it again.')]);
     // What T3 holds is not under way.
     expect(await states(inbox)).toEqual({ again: 'failed', held: 'failed', steered: 'failed' });
   }, 20_000);

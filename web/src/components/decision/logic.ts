@@ -5,7 +5,6 @@ import { formatWhenChip, whenItemNeeded, type DueChipInfo } from '@/lib/urgency'
 import {
   agreesToWait,
   asLabel,
-  askedWords,
   doneAnswerText,
   isImplicitReferenceApproval,
   isPlainQuestion,
@@ -121,6 +120,8 @@ export interface RowModel {
   /** What the picked plan read of this item, and the name of that reading. */
   reading?: AskItem;
   readingId?: string;
+  /** With a reading: how a reply names the question, see `itemPrefix`. */
+  repliesAs?: string;
   /** An earlier message of the conversation asks for it, and the newest one does not. */
   askedBefore?: NeedsOperatorItem['askedBefore'];
   /** Hash of the raw stored item when display link cleaning changed its visible text. */
@@ -425,7 +426,7 @@ function describeItem(
     answered,
     revision,
     ...(moved && { moved }),
-    ...(reading && { reading, readingId: card.askReading?.id }),
+    ...(reading && { reading, readingId: card.askReading?.id, repliesAs: itemPrefix(item, index, card.items.length > 1) }),
     ...(item.askedBefore && { askedBefore: item.askedBefore }),
     ...(item.sourceHash && { sourceHash: item.sourceHash }),
   };
@@ -1012,8 +1013,10 @@ export function selectionFor(row: RowModel, answer: Answer, draft: DecisionDraft
       : entry?.baseAnsweredAt !== undefined ? entry.baseAnsweredAt
         : draft.reopened.includes(index) || holdsWork(entry) ? null : rowRevision(row),
   };
-  if (answer === 'override') return { index, choice: answer, overrideText: entry?.text.trim(), ...seen };
-  if (isNotNow(answer)) return { index, choice: 'hold', until: answer.until, ...seen };
+  // Words of one's own go out after another reading too, and then under another label.
+  const label = row.repliesAs !== undefined && { expectedLabel: row.repliesAs };
+  if (answer === 'override') return { index, choice: answer, overrideText: entry?.text.trim(), ...seen, ...label };
+  if (isNotNow(answer)) return { index, choice: 'hold', until: answer.until, ...seen, ...label };
   const { choice, offered, once, sent, says } = answer;
   // Without a reading the server knows no such answer. The word goes out as if the person had written it.
   if (choice === 'offered' && !row.reading) return { index, choice: 'override', overrideText: says, quoted: true, ...(once && { confirmed: true }), ...seen };
@@ -1292,26 +1295,6 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
 }
 
 /**
- * The ask text for the first selected decision row (in item order), used as the `[Re: ...]`
- * context prefix when previewing or dispatching `/decide` selections so partial answers and
- * reopened overrides always reference the item being answered, never an unselected card summary.
- */
-export function selectedDecisionAsk(
-  rows: Pick<RowModel, 'index' | 'ask' | 'reading'>[],
-  selections: Pick<DecisionSelection, 'index'>[]
-): string | null {
-  if (selections.length === 0) return null;
-  const byIndex = new Map(rows.map((row) => [row.index, row]));
-  const ordered = selections.slice().sort((a, b) => a.index - b.index);
-  for (const selection of ordered) {
-    const row = byIndex.get(selection.index);
-    const ask = row && askedWords(row).trim();
-    if (ask) return ask;
-  }
-  return null;
-}
-
-/**
  * True when the active decision surface spans more than one item (`|unansweredIndices ∪ selectedIndices| > 1`),
  * matching the server's `[Re: ...]` reply-context rule when reopening an answered item alongside an unanswered one.
  */
@@ -1327,17 +1310,6 @@ export function hasMultipleDecisionAsksInPlay(
     active.add(sel.index);
   }
   return active.size > 1;
-}
-
-export function decisionContextCard<
-  T extends { summary: string; title: string; buriedTurns: number; askCreatedAt: string },
->(
-  card: T,
-  rows: Pick<RowModel, 'index' | 'ask'>[],
-  selections: Pick<DecisionSelection, 'index'>[]
-): T {
-  const ask = selectedDecisionAsk(rows, selections);
-  return ask ? { ...card, summary: ask } : card;
 }
 
 type Typed = Pick<DecisionSelection, 'choice' | 'overrideText'>;

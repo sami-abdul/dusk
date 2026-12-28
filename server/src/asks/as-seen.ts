@@ -1,4 +1,4 @@
-import { askTextHash, hashDecisionItem } from '@dusk/shared/decisions';
+import { askTextHash, hashDecisionItem, itemPrefix } from '@dusk/shared/decisions';
 import { movesItem } from '@dusk/shared/moves';
 import type { InboxCard, NeedsOperatorItem } from '@dusk/shared/types';
 import { matchesCleanedMaskedText, stripMaskedMarkdownLinks } from '../collectors/t3-sign-in-links.js';
@@ -32,7 +32,7 @@ function wordsSeen(card: InboxCard, { expectedQuote, expectedAsk }: DecisionSele
  * than once, the page has to say at which place the person saw them. An answer that cannot be placed so for certain is refused
  * like every other one to a question that changed.
  */
-export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { expectedTextHash?: string }>(card: InboxCard, payload: Payload): Payload & Pick<DecisionRequestPayload, 'named' | 'onlyThisText'> {
+export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { expectedTextHash?: string }>(card: InboxCard, payload: Payload): Payload & Pick<DecisionRequestPayload, 'named' | 'onlyThisText' | 'seenAt'> {
   const shown = withReading(card).items;
   // A plan can word two questions the same, so the agent's words and their place have to be the same too.
   // Where nobody can say the place, the question is the one of the page in the very reading that this showed. In another one it is
@@ -52,17 +52,21 @@ export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { exp
   const { revisions } = extractDecisionProgress(card);
   const isSameText = payload.expectedAskMessageId !== undefined && (payload.expectedAskMessageId ?? null) === (card.askMessageId ?? null) &&
     payload.expectedTextHash === askTextHash(card);
-  const decisions = payload.decisions.filter(isPlaced);
+  /** What no plan had read when the person saw it had the label of the rules. */
+  const labelOf = ({ expectedLabel, expectedQuote, index }: DecisionSelectionInput) =>
+    expectedLabel ?? (expectedQuote === undefined && card.items[index] ? itemPrefix(card.items[index], index, card.items.length > 1) : undefined);
+  const decisions = payload.decisions.filter(isPlaced).map((one) => ({ ...one, expectedLabel: labelOf(one) }));
+  const seenAt: Record<number, number> = {};
   const named: NamedAnswer[] = [];
   let { markDone, onlyThisText } = payload;
 
   // The question at its place in the list can have the same wording, and no item has this hash.
-  const refused = (one: DecisionSelectionInput) => ({ ...one, expectedItemHash: '' });
+  const refused = (one: DecisionSelectionInput) => ({ ...one, expectedLabel: undefined, expectedItemHash: '' });
 
   for (const one of payload.decisions.filter((each) => !isPlaced(each))) {
     const seen = wordsSeen(card, one);
-    const answer = (index: number): DecisionSelectionInput => ({
-      index, choice: one.choice, ...(one.overrideText !== undefined && { overrideText: one.overrideText }), ...(one.until !== undefined && { until: one.until }),
+    const answer = (index: number) => ({
+      index, expectedLabel: labelOf(one), choice: one.choice, ...(one.overrideText !== undefined && { overrideText: one.overrideText }), ...(one.until !== undefined && { until: one.until }),
       expectedItemHash: hashDecisionItem(all[index]), expectedPriorAnsweredAt: revisions[index] === undefined ? null : one.expectedPriorAnsweredAt,
     });
     const isFree = (index: number) => !decisions.some((other) => other.index === index);
@@ -102,6 +106,7 @@ export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { exp
     onlyThisText = true;
     if (same.length === 1) {
       decisions.push(answer(same[0]));
+      seenAt[same[0]] = one.index;
       continue;
     }
     // A card without questions asks what its message says. Words that move it to another day do not answer it.
@@ -113,7 +118,7 @@ export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { exp
     const alike = spots.filter((spot) => numberOf(spot) === number);
     const free = settles.filter(isFree);
     named.push({
-      index: Math.min(...(about.length ? about : [one.index])), choice: one.choice, overrideText: one.overrideText, until: one.until, settles: free,
+      index: Math.min(...(about.length ? about : [one.index])), seenAt: one.index, expectedLabel: labelOf(one), choice: one.choice, overrideText: one.overrideText, until: one.until, settles: free,
       touches: partly, asked: {
         ask: seen, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null,
         reading: {
@@ -124,5 +129,5 @@ export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { exp
     });
     decisions.push(...free.map(answer));
   }
-  return { ...payload, decisions, ...(named.length > 0 && { named }), ...(markDone !== undefined && { markDone }), ...(onlyThisText && { onlyThisText }) };
+  return { ...payload, decisions, seenAt, ...(named.length > 0 && { named }), ...(markDone !== undefined && { markDone }), ...(onlyThisText && { onlyThisText }) };
 }

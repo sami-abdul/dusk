@@ -19,3 +19,4 @@
 - [x] 4.3 No notice shows what was typed for a password, a key or a code.
 - [x] 4.4 A pressed word in quotation marks is a button, and is refused after another reading.
 - [x] 4.5 A question that did not change gets its answer, also where its words stand twice and nobody can say which place it is.
+- [x] 4.6 A second try after another reading is known again by the label that the question had on the page.

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { askTextHash } from '@dusk/shared/decisions';
+import { askTextHash, itemPrefix } from '@dusk/shared/decisions';
 import type { ReadAnswer } from '../../answers/question.js';
 import { Store } from '../../db.js';
 import { THIS_COMPUTER } from '../../own-devices.js';
@@ -20,6 +20,7 @@ export const ASKS = said('asks', 'assistant', NEEDS(ASK), 3);
 const COMMAND = `#!/usr/bin/env node
 const fs = require('node:fs');
 fs.appendFileSync(__dirname + '/sent', JSON.stringify(fs.readFileSync(0, 'utf8')) + '\\n');
+if (fs.existsSync(__dirname + '/breaks')) process.exit(1);
 process.stdout.write(JSON.stringify({ messageId: 'sent-' + Date.now() }));
 `;
 
@@ -75,12 +76,14 @@ export async function shop(where: Where, withPlan = true, asks: Said = ASKS, rea
       (existsSync(path.join(command, '..', 'sent')) ? readFileSync(path.join(command, '..', 'sent'), 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []),
     /** Answers questions of the card as its page does, with what it showed of each. */
     decide: async (...answers: Record<string, unknown>[]) => d.decideOn(await d.card(), ...answers),
-    decideOn(shown: InboxCard, ...answers: Record<string, unknown>[]) {
+    decideOn: (shown: InboxCard, ...answers: Record<string, unknown>[]) => d.pressOn(shown, {}, ...answers),
+    /** The same with more in the request, such as the ID of an earlier try. */
+    pressOn(shown: InboxCard, more: Record<string, unknown>, ...answers: Record<string, unknown>[]) {
       const { revisions = {} } = (shown.metadata.answeredDecisions ?? {}) as { revisions?: Record<string, string> };
-      return d.send(shown, 'decide', { expectedTextHash: askTextHash(shown), decisions: answers.map((one) => {
+      return d.send(shown, 'decide', { expectedTextHash: askTextHash(shown), ...more, decisions: answers.map((one) => {
         const index = Number(one.index);
         const { ask, context, sourceHash, reading } = shown.items[index];
-        return { ...(one.choice === 'offered' && { reading: shown.askReading?.id }), expectedAsk: ask, expectedContext: context ?? '', ...(reading && { expectedQuote: reading.quote, ...(reading.place !== undefined && { expectedPlace: reading.place, reading: shown.askReading?.id }), ...(reading.apart !== undefined && { expectedApart: reading.apart }) }), ...(sourceHash && { expectedItemHash: sourceHash }),
+        return { ...(one.choice === 'offered' && { reading: shown.askReading?.id }), expectedAsk: ask, expectedContext: context ?? '', ...(reading && { expectedQuote: reading.quote, ...(reading.place !== undefined && { expectedPlace: reading.place, reading: shown.askReading?.id }), ...(reading.apart !== undefined && { expectedApart: reading.apart }), expectedLabel: itemPrefix(shown.items[index], index, shown.items.length > 1) }), ...(sourceHash && { expectedItemHash: sourceHash }),
           expectedPriorAnsweredAt: revisions[index] ?? null, ...one };
       }) });
     },
@@ -95,6 +98,12 @@ export async function shop(where: Where, withPlan = true, asks: Said = ASKS, rea
       return status === 200 ? 'sent' : `${status}: ${body.error}`;
     },
     holds,
+    /** T3 takes what goes out from here on, and Dusk does not hear of that. */
+    losesAnswers(isLost: boolean) {
+      if (t3) t3.state.says = isLost ? null : Promise.resolve();
+      else if (isLost) writeFileSync(path.join(command, '..', 'breaks'), '');
+      else rmSync(path.join(command, '..', 'breaks'));
+    },
     /** Messages are written now, and Dusk hears of them. */
     async writes(...said: Said[]) {
       holds(...said.map((one, index) => {

@@ -165,6 +165,17 @@ it('redacts a password when the request falls just before the context window', a
   expect(readEnding.mock.calls[0][0]).not.toContain(secret);
 });
 
+it('gives the plan nothing of what the line above a reply says beside its question', async () => {
+  const t3 = await anotherMachine();
+  hold(t3, 'lock', ASK, 3);
+  t3.messages.set('lock', [said('start', 'assistant', 'Which door?', 1),
+    said('word', 'user', '[Re: Which door? | About: Go ahead tomorrow. | From your message of 28 December, 15:37 PKT.]\n\nThe left one.', 2),
+    said('lock-end', 'assistant', ASK, 3)]);
+  const d = await dusk(t3, database());
+  await wait(() => expect(d.environments.endings()).toHaveLength(1));
+  expect((await d.environments.endings()[0].conversation())![1].text).toBe('[Re: Which door?]\n\nThe left one.');
+});
+
 it('checks a sender visible only in the fresh conversation', async () => {
   const t3 = await anotherMachine();
   hold(t3, 'lock');
