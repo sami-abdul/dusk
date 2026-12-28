@@ -131,6 +131,15 @@ export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = fal
   const meant = marks.map((mark) => reading.ofRules[guesses.indexOf(mark)] ?? []);
   const homes = new Map<number, number>();
   for (let index = own.length; index < all.length; index += 1) if (foundMarks.includes(marks[index])) homes.set(foundMarks.indexOf(marks[index]), index);
+  // An answer may have arrived since the reading began. A quote that still includes that part
+  // cannot replace a different part of the same sentence.
+  for (const index of all.keys()) {
+    const part = all[index].reading?.quote;
+    if (!answered[index] || !part) continue;
+    for (const place of meant[index]) {
+      if (!homes.has(place) && isHere(place) && loose(reading.items[place].reading!.quote).text.includes(loose(part).text)) homes.set(place, index);
+    }
+  }
   for (const index of waitingFirst(all.keys(), answered)) {
     if ([...homes.values()].includes(index)) continue;
     const free = meant[index].filter((place) => !homes.has(place));

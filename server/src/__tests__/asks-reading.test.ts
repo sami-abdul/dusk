@@ -123,7 +123,7 @@ describe('what goes to the plan', () => {
   it('stays small, however long a conversation is, with the newest messages and a mark where something is left out', () => {
     const long = conversation(...Array.from({ length: 40 }, (_, n) => `Message ${n}. ${'It goes on and on. '.repeat(900)}`));
     const question = askAbout(long, { card: 30 });
-    expect(question.prompt.length).toBeLessThan(34_000);
+    expect(question.prompt.length).toBeLessThan(39_000);
     // What came after the ask can settle it, so it goes along before what came earlier.
     expect(question.messages.map(({ id }) => id)).toEqual(['message-30', 'message-38', 'message-39']);
     const [asked] = question.messages;
@@ -161,8 +161,8 @@ describe('what goes to the plan', () => {
     expect(found).toEqual(links);
   });
 
-  it('holds twelve messages at most, and little of a long one that the agent did not write', () => {
-    expect(askAbout(conversation(...Array.from({ length: 40 }, (_, n) => `Message ${n}.`))).messages).toHaveLength(12);
+  it('holds twenty messages at most, and little of a long one that the agent did not write', () => {
+    expect(askAbout(conversation(...Array.from({ length: 40 }, (_, n) => `Message ${n}.`))).messages).toHaveLength(20);
     const [mail] = askAbout(conversation(['person', 'Read this one too. '.repeat(400)], 'Shall I go on?')).messages;
     expect(mail.sent.text.length).toBeLessThan(1_600);
   });
@@ -1055,4 +1055,53 @@ describe('the plan\'s own words', () => {
     expect(says({ about: 'It is \u202efine.' }).items[0].context).toBeUndefined();
     expect(says({ about: 'The key is [masked:token].' }).items[0].context).toBeUndefined();
   });
+});
+
+describe('what an older message contributes to the card', () => {
+  const request = 'WEB-63: ask Kim what runs in production and on which terms.\nWEB-64: ask Kim to confirm today that the door needs a key.';
+  const ask = 'Tomorrow, the WEB-63 and WEB-64 questions to Kim.';
+  const thread = conversation(['person', request], 'I moved WEB-63 and WEB-64 to Tuesday.', ...Array(45).fill('No change.'), ask);
+  it('brings the instructions word for word and asks for a message even when the plan calls it a question', () => {
+    const read = readOne(thread, (at) => [item(at(ask), { kind: 'do', brings: [
+      ...brings([], { what: 'question', to: 'Kim' }), ...brings(at('WEB-63: ask', 'WEB-64: ask'), { what: 'text', to: '' }),
+    ] })]);
+    expect(read.brings[0].text).toBe(request);
+    expect(read.missing).toEqual({ what: 'message', to: 'Kim', says: 'Give me the exact text for Kim, ready to copy.' });
+    expect(read.answers[0].sent).toBeUndefined();
+  });
+  it('recognises a finished text for somebody under the wrong label', () => {
+    const draft = 'Hi Kim, what runs in production?';
+    const read = readOne(conversation(draft, ask), (at) => [item(at(ask), { kind: 'do', brings: brings(at(draft), { what: 'question', to: 'Kim' }) })]);
+    expect(read.brings[0]).toMatchObject({ what: 'message', to: 'Kim', text: draft });
+    expect(read.answers[0].sent).toBe(true);
+  });
+  it('keeps the answer with its run ending and prefers names, numbers and tickets over scheduled checks', () => {
+    const inputs = conversation('See #15.', 'Kim has the keys.', 'WEB-64 is open.', 'Ask Kim about WEB-64 and #15.', ['person', 'I did.'],
+      'I will check.', 'Recorded.', ...Array.from({ length: 45 }, (_, i): Said => i % 2 ? 'No change.' : ['other', 'Scheduled check. '.repeat(100)]));
+    for (const i of [4, 5, 6]) inputs[i].runId = 'reply';
+    const { messages } = askAbout(inputs, { card: 3 });
+    expect(messages.map(({ id }) => id)).toEqual(expect.arrayContaining([0, 1, 2, 3, 4, 6, 47, 49].map((i) => 'message-' + i)));
+    expect(messages.map(({ id }) => id)).not.toContain('message-5');
+    expect(messages.filter(({ by }) => by === 'other').every(({ sent }) => sent.text.length <= 200)).toBe(true);
+    expect(messages.reduce((n, { sent }) => n + sent.text.length, 0)).toBeLessThanOrEqual(20_000);
+  });
+  it('accepts only the agent’s own confirmation of this action and protects a future default', () => {
+    const ask = 'Send the price to Dana.';
+    const gone = (line: Said, extra: Partial<NeedsOperatorItem> = {}) => read(conversation(ask, line),
+      () => ({ guesses: [{ guess: 1, is: 'settled', line: 2 }] }), { card: 0, rules: [rule(ask, { deadlineAt: '2026-12-24T15:00:00Z', ...extra })] }).gone;
+    expect(gone('Dana has the price.')).toHaveLength(1);
+    for (const line of ['> Dana has the price.', 'I will send the price tomorrow.', 'The export is ready.', ['other', 'Dana has the price.']] as Said[]) expect(gone(line)).toEqual([]);
+    const action = { hasDefault: true, defaultAction: 'I send the price.' };
+    expect(gone('Dana has the price.', { ...action, deadlineAt: '2026-12-25T00:00:00Z' })).toEqual([]);
+    expect(gone('Dana has the price.', { ...action, deadlineAt: '2026-12-23T00:00:00Z' })).toHaveLength(1);
+  });
+});
+
+it.each(['What is the password?', 'Please send the API key.', 'What is the verification code?', 'What is the code?', 'What is your key?', 'Sign in to the shop.'])('leaves out older replies to %s', (access) => {
+  for (const reply of ['cedar', 'It is cedar and clover.']) {
+    const thread = conversation(access, ['person', reply], 'What about the shop?');
+    for (const input of [thread, [{ ...thread[1], unknownPrevious: true }, thread[2]]]) {
+      expect(askAbout(input).prompt).not.toContain('cedar');
+    }
+  }
 });

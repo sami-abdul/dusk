@@ -3,7 +3,7 @@ import {
   type AnswerEffect, type AskItem, type AskItemKind, type AskReading, type Brought, type Needed, type NeedsOperatorItem, type NextNeeded, type OfferedAnswer, type OfferedDefault,
   type Priority,
 } from '@dusk/shared/types';
-import { ownDefault, proposedDefaultAction, saysNoDefault } from '@dusk/shared/decision-policy';
+import { OBJECTION, ownDefault, proposedDefaultAction, saysNoDefault } from '@dusk/shared/decision-policy';
 import { hashDecisionItem, itemPrefix, sentWords } from '@dusk/shared/decisions';
 import { ASKS_LEAVE } from '../answers/numbered.js';
 import { asksForPassword } from '../answers/question.js';
@@ -123,12 +123,20 @@ class Reader {
   }
 
   read({ guesses, items, title, finished, next }: PlanAnswer): ReadAsk {
-    const pointed = items.flatMap(({ kind, ...item }): Read[] => {
+    const candidates = items.flatMap(({ kind, ...item }): Read[] => {
       const place = kind !== 'aside' && this.asking(item);
       return place ? [{ item: { ...item, kind }, place }] : [];
     });
-    this.divide(pointed);
-    const holders = this.rules.map((rule, index) => pointed.filter((one) => this.holds(one.place, rule) || (one.item.guesses.includes(index + 1) && this.means(one, rule))));
+    const holders = this.rules.map((): Read[] => []);
+    const pointed = candidates.filter((one) => {
+      const split = candidates.some((other) => one !== other && one.place.message === other.place.message && touches(one.place, other.place));
+      const matches = this.partsOfAsk(one, split);
+      // A later message can ask again. The answer to this one is final, even if the plan calls it open.
+      if (!matches.length && one.item.guesses.length && this.rules.some((rule) => rule.reading && this.holds(one.place, rule))) return false;
+      if (one.place.message === this.asked && matches.some((index) => this.question.answered.has(index))) return false;
+      for (const index of matches) holders[index].push(one);
+      return true;
+    });
     const gone = this.rules.flatMap((_, index) => {
       const said = holders[index].length ? undefined : guesses.find(({ guess }) => guess === index + 1);
       return said ? this.gone(index, said) : [];
@@ -206,13 +214,17 @@ class Reader {
     // The agent's own words stand in for a sentence of the plan that does not hold.
     const ask = this.said(item.ask, MOST.ask) || short(place.words, MOST.ask);
     const about = this.said(item.about, MOST.about);
-    const found = item.brings.slice(0, MOST.brings).map((one) => ({ one, brought: this.brought(one, item.kind === 'do', place) }));
+    const found = item.brings.slice(0, MOST.brings).map((given) => {
+      const outbound = item.kind === 'do' && (given.what === 'question' || given.what === 'text') && this.name(given.to);
+      const one = outbound ? { ...given, what: 'message' as const } : given;
+      return { one, brought: this.brought(one, item.kind === 'do', place) };
+    });
     const brings = found.flatMap(({ brought }) => (brought === 'hidden' ? [] : brought ?? []));
     // Texts for two people are no message that went out with one press.
     if (brings.filter(({ what }) => what === 'message').length > 1) {
       for (const one of brings) if (one.what === 'message') one.what = 'text';
     }
-    const lost = found.find(({ one: { what }, brought }) => !brought && !brings.some((other) => BROUGHT_NAMES[other.what] === BROUGHT_NAMES[what]) &&
+    const lost = found.find(({ one: { what }, brought }) => !brought && !brings.some((other) => what === 'message' ? other.what === 'message' : BROUGHT_NAMES[other.what] === BROUGHT_NAMES[what]) &&
       !(what === 'file' && NAMES_A_FILE.test(loose(place.message.text).text)))?.one;
     const missing = lost ? { what: lost.what, to: this.name(lost.to), says: '' } : null;
     if (missing) missing.says = askFor(missing);
@@ -269,19 +281,31 @@ class Reader {
     return says && says.length <= LONGEST_ANSWER && !isMasked(says) ? says : null;
   }
 
-  /** Of a sentence that holds two items each has only its own part, where the plan names it. */
-  private divide(pointed: Read[]) {
-    const whole = pointed.map(({ place }) => place);
-    pointed.forEach((one, index) => {
-      const { message, start, end } = one.place;
-      if (!one.item.part.trim() || !whole.some((other, at) => at !== index && other.message === message && touches(other, one.place))) return;
-      const part = message.sent.find(one.item.part).find((span) => span.start >= start && span.end <= end && isWhole(message.text, span));
-      const words = part ? plainWords(message.text.slice(part.start, part.end)) : '';
-      if (words) one.place = { ...one.place, ...part, words };
+  /** A line may hold several guesses. A named guess wins over the other words on that line.
+   * Even the last part left has a quote of its own, from this reading or the previous one. */
+  private partsOfAsk(one: Read, split: boolean): number[] {
+    const { message, start, end } = one.place;
+    const partOf = (text: string) => message.sent.find(text).find((span) => span.start >= start && span.end <= end && isWhole(message.text, span));
+    const part = (split || this.rules.some((rule) => rule.reading)) && one.item.part.trim() && partOf(one.item.part);
+    const use = (span: Span) => {
+      const words = plainWords(message.text.slice(span.start, span.end));
+      if (words) one.place = { ...one.place, ...span, words };
+    };
+    if (part) use(part);
+    const matches = this.rules.flatMap((rule, index) => {
+      if (part && !this.holds(one.place, rule)) return [];
+      const named = one.item.guesses.includes(index + 1);
+      return (named ? this.means(one, rule) : !one.item.guesses.length && this.holds(one.place, rule)) ? [index] : [];
     });
+    if (!part && message === this.asked && matches.length === 1) {
+      const quote = this.rules[matches[0]].reading?.quote;
+      const span = quote && partOf(quote);
+      if (span) use(span);
+    }
+    return matches;
   }
 
-  /** Where an item asks. A plan often names the sentences around it too, such as the default or one that explains it. */
+  /** The question can share its lines with a default or an explanation. */
   private asking({ lines, default: [without] }: Pick<PlanAnswer['items'][number], 'lines' | 'default'>): Place | undefined {
     const ask = lines.filter((line) => !without?.lines.includes(line));
     const places = this.own(ask.length ? ask : lines, true);
@@ -376,7 +400,12 @@ class Reader {
     const binds = isAccess || isBinding(this.rules[rule]);
     // That the agent needs the person is its own word there, and no reading takes that back. What only another reading found is none of it.
     if (is === 'no ask') return binds || (isCalledFor && !this.rules[rule].mark) ? [] : [{ rule, settledBy: null }];
-    const settledBy = is === 'settled' && settlingWords(this.question, line, this.question.asked, binds);
+    const ask = this.rules[rule];
+    const acts = (ask.hasDefault && !saysNoDefault(ask.defaultAction)) || ask.reading?.default?.waits === false || OBJECTION.test(loose(ask.ask).text);
+    const automatic = acts && Date.parse(ask.deadlineAt ?? '') > this.question.now;
+    const settledBy = is === 'settled' && settlingWords(this.question, line, this.question.asked, isAccess || asksForAccess(ask.ask) || automatic);
+    if (binds && settledBy && settledBy.by === 'agent' && (!sharesWord(settledBy.quote, ask.ask) ||
+      /\b(?:i|we)(?:['’]ll| will| am going to| are going to)\b/i.test(settledBy.quote))) return [];
     return settledBy ? [{ rule, settledBy }] : [];
   }
 
@@ -624,8 +653,10 @@ export const asksForSecret = (ask: string): boolean => asksForPassword([{ ask }]
  * What the agent does without an answer, what has a time, what goes outside, and what gives an access: a plan's word alone takes
  * none of it off a card.
  */
+export const asksForAccess = (ask: string) => asksForPassword([{ ask }]) || ACCESS.test(ask) ||
+  /\b(?:what(?: is|[’']s)|send|give|share|enter|paste|type|need|have|get) (?:me )?(?:your|the|a) (?:key|code)\b/i.test(ask);
 const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault || rule.deadlineAt) || isDecisionItemSensitive(rule) ||
-  asksForPassword([rule]) || ACCESS.test(rule.ask);
+  asksForAccess(rule.ask);
 const askFor = ({ what, to }: { what: keyof typeof BROUGHT_NAMES; to: string | null }): string => {
   if (what === 'link') return 'Give me the whole link.';
   if (what === 'file') return 'Tell me where the file is, with its full path or a link.';

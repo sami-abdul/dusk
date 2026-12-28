@@ -194,7 +194,7 @@ export class Conversation {
    * waiting notes cannot push an unfinished assistant line out of the window, and names user messages
    * that came only from older parts whose true written time T3 did not give.
    */
-  forReading(limit: number): Promise<ConversationPage & { unknownWritten: ReadonlySet<string> }> {
+  forReading(limit: number, askId?: string): Promise<ConversationPage & { unknownWritten: ReadonlySet<string> }> {
     return this.next(async (asked) => {
       await this.readNewest(asked);
       const writtenPlace = (line: ThreadMessageItem): Place => ({ createdAt: line.writtenAt ?? line.createdAt, id: line.id });
@@ -203,12 +203,15 @@ export class Conversation {
         .sort((a, b) => inOrder(writtenPlace(a), writtenPlace(b)));
       let more = false;
       try {
-        await this.readBack(asked, () => there().length >= limit, () => there().length > 0);
+        await this.readBack(asked, () => there().length >= limit && (!askId || this.lines.some((one) => one.id === askId)),
+          () => there().length > 0);
       } catch (error) {
         if (!there().length) throw error;
         more = true;
       }
-      const chosen = there().slice(-limit);
+      const known = there();
+      const at = askId ? known.findIndex((one) => one.id === askId) : -1;
+      const chosen = known.slice(at < 0 ? -limit : Math.max(0, Math.min(at, known.length - limit)));
       const unknownWritten = new Set(
         chosen.filter((line) => line.role === 'user' && !this.knownWritten.has(line.id)).map((line) => line.id)
       );
