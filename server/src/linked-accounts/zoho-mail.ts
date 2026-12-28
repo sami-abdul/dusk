@@ -380,8 +380,8 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
     let waitMs: number | undefined;
     const wanted = () => threads.map(waitsWith).filter((mail) => mail !== null).filter((mail) => !hasRow(mail.id) && !mind.known.has(mail.id)).sort((a, b) => b.at - a.at);
     const mayTry = (mail: ZohoListed) => (mind.failures.get(mail.id) ?? 0) < TRIES;
-    /** Whether a mail could be read, or its headers, and was not yet. */
-    const isUnsorted = (mail: ZohoListed) => Boolean(tried?.keeps || triedHeaders?.keeps) && !mind.known.has(mail.id) && mayTry(mail);
+    /** Whether nobody looked yet since the start what a mail says, or whether it may be read at all. */
+    const isUnsorted = (mail: ZohoListed) => !mind.known.has(mail.id) && mayTry(mail);
     const result = () => ({ tried, failed, waitMs, isUnsorted });
 
     const keep = (mail: ZohoListed, item: LinkedItem | null) => {
@@ -431,8 +431,8 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
     let isUnread: ((mail: ZohoListed) => boolean) | null = null;
     const isDueAgain = (trial: ZohoNotes['tried']) => !trial || deps.now() - trial.at >= DAY_MS;
     const isDue = isDueAgain(tried);
-    const unsorted = () => [...short.filter((mail) => !mind.sorted.has(mail.id) && mayTry(mail)), ...closed.filter(isUnsorted)];
-    const isOnShort = (isDue && short.length > 0) || (triedHeaders?.keeps ? unsorted().length > 0 : isDueAgain(triedHeaders) && short.length > 0);
+    const isOnShort = (isDue && short.length > 0) || closed.some(isUnsorted)
+      || (triedHeaders?.keeps ? short.some((mail) => !mind.sorted.has(mail.id) && mayTry(mail)) : isDueAgain(triedHeaders) && short.length > 0);
     if (!tried?.keeps && (wanted().length > 0 || isOnShort)) {
       const unread = () => readPage(ask, notes.mailbox, notes.inbox, { limit: ZOHO_MOST, unread: true, signal });
       try {
@@ -466,7 +466,8 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
       }
     }
     const longer = tried?.keeps || isUnread ? [...short, ...closed.filter(isUnsorted)].filter((mail) => (isUnread?.(mail)
-      ? triedHeaders?.keeps && !mind.sorted.has(mail.id)
+      // A closed one that may not be read keeps its first lines, so that it is not asked about at each look.
+      ? (triedHeaders?.keeps ? !mind.sorted.has(mail.id) : closed.includes(mail))
       : !mind.known.has(mail.id) || mind.known.get(mail.id)?.comms?.linkedReply?.firstLines)) : [];
     const seen = new Set<string>();
     let texts = 0;

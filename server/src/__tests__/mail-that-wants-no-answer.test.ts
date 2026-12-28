@@ -248,6 +248,19 @@ describe('What a restart, a gap and a failure leave behind', () => {
     expect([cards(), mails[3].unread]).toEqual([[], true]);
   });
 
+  it('brings no newsletter back that a failed trial told before a restart', async () => {
+    zoho.marks = zoho.marksByHeaders = true;
+    const mails = [1, 2, 3, 4].map((minutes) => zoho.mail({ subject: `Mail ${minutes}`, headers: LIST, at: Date.now() - minutes * MINUTE }));
+    await connected();
+    await look(DAY);
+    await look();
+    expect([cards(), mails.map(inComms)]).toEqual([[], [undefined, undefined, 'waiting', 'waiting']]);
+    await bench.restart();
+    await look();
+    await look();
+    expect(cards()).toEqual([]);
+  });
+
   it('shows a card in time though the mailbox does not answer after a restart', async () => {
     const slow = plan();
     slow.fails = { none: 'stopped', why: 'Stopped.' };
