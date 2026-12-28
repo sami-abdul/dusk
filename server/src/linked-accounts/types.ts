@@ -35,6 +35,8 @@ export interface LinkedCredentialSource {
 }
 
 export interface LinkedHttpRequest {
+  /** Return the redirect status for a moved entry. Never follow it. */
+  reportRedirect?: boolean;
   signal?: AbortSignal;
   url: string;
   method: 'GET' | 'POST';
