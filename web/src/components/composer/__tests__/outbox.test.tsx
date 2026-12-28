@@ -850,6 +850,24 @@ describe('Send, after words of the person were refused', () => {
     expect(said()).not.toMatch(/(?:first|second|third|fourth)-word/);
   });
 
+  it('never calls a word of the agent that was pressed the words of the person, and takes the same word typed for another answer', async () => {
+    const fix = { index: 0, choice: 'override' as const, overrideText: 'fix it', expectedAsk: 'Red or blue?' };
+    const stops = () => on(() => outgoing().forEach(({ id }) => change(id, (message) => ({ ...message, stopped: true, reason: 'Refused.' }))));
+    await show(one());
+    await on(() => pane.sendAtOnce([{ ...fix, quoted: true }]));
+    await stops();
+    const [{ id }] = outgoing();
+    await on(() => pane.sendAtOnce([fix]));
+    expect(outgoing()).toMatchObject([{ request: { options: { decisions: [{ overrideText: 'fix it' }] } } }]);
+    expect(outgoing()[0].id).not.toBe(id);
+    for (const { id: typed } of outgoing()) await on(() => take(typed));
+    await on(() => pane.sendAtOnce([{ ...fix, quoted: true }]));
+    await stops();
+    await on(() => pane.sendAtOnce([{ index: 0, choice: 'hold', until: null, expectedAsk: 'Red or blue?' }]));
+    expect(outgoing()).toMatchObject([{ request: { options: { decisions: [{ choice: 'hold' }] } } }]);
+    expect(outgoing()[0].replaced).toBeUndefined();
+  });
+
   it('takes a question with the same words at another place in the message for another one', async () => {
     const asks = (...places: [ask: string, place: number][]) => linked({ items: places.map(([ask, place]) =>
       ({ ...item(ask, ''), reading: { kind: 'ask', quote: 'Which colour?', nth: place, place, open: true, answers: [], number: null, default: null, brings: [], missing: null, about: '' } }) as never) });

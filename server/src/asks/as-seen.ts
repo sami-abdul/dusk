@@ -6,7 +6,7 @@ import { extractDecisionProgress, isAsSeen, type DecisionRequestPayload, type De
 import { hasWords, isAllOf } from './agents-words.js';
 import { allItems, asksOf, laidOn } from './laid.js';
 import { withReading } from './on-card.js';
-import { agentsWordsOf, numberOf, standingIn } from './places.js';
+import { agentsWordsOf, numbersIn, standingIn } from './places.js';
 import { asksForSecret } from './reading.js';
 import { placeOf, placesOf, plainWords, touches, type Span } from './words.js';
 
@@ -35,17 +35,20 @@ function wordsSeen(card: InboxCard, { expectedQuote, expectedAsk }: DecisionSele
 export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { expectedTextHash?: string }>(card: InboxCard, payload: Payload): Payload & Pick<DecisionRequestPayload, 'named' | 'onlyThisText'> {
   const shown = withReading(card).items;
   // A plan can word two questions the same, so the agent's words and their place have to be the same too.
-  // Where nobody can say the place, only the very reading that the page showed has the same question there.
-  const isItsQuote = ({ reading }: NeedsOperatorItem, { expectedQuote, expectedPlace, reading: seenIn }: DecisionSelectionInput) =>
+  // Where nobody can say the place, the question is the one of the page in the very reading that this showed. In another one it is
+  // when it has the same wording, number and order, and as many questions have its words as before.
+  const isItsQuote = ({ reading }: NeedsOperatorItem, { expectedQuote, expectedPlace, expectedApart, reading: seenIn }: DecisionSelectionInput) =>
     !reading || expectedQuote === undefined ||
-    (matchesCleanedMaskedText(reading.quote, expectedQuote) && reading.place === expectedPlace && (expectedPlace !== 0 || seenIn === laidOn(card)?.id));
-  const isPlaced = (one: DecisionSelectionInput) => (one.choice !== 'override' && one.choice !== 'hold') ||
+    (matchesCleanedMaskedText(reading.quote, expectedQuote) && reading.place === expectedPlace && (expectedPlace !== 0 || seenIn === laidOn(card)?.id || (expectedApart !== undefined && reading.apart === expectedApart)));
+  // A word of the agent that was pressed is a button. It is for the question as it stood there, and never goes to another one.
+  const isPlaced = (one: DecisionSelectionInput) => one.quoted || (one.choice !== 'override' && one.choice !== 'hold') ||
     (shown[one.index] && isAsSeen(shown[one.index], one) && isItsQuote(shown[one.index], one));
   if (payload.decisions.every(isPlaced)) return payload;
   const all = allItems(card);
   const words = all.map(agentsWordsOf);
   const body = stripMaskedMarkdownLinks(card.body);
   const standing = standingIn(body, all);
+  const numberOf = numbersIn(body);
   const { revisions } = extractDecisionProgress(card);
   const isSameText = payload.expectedAskMessageId !== undefined && (payload.expectedAskMessageId ?? null) === (card.askMessageId ?? null) &&
     payload.expectedTextHash === askTextHash(card);
@@ -103,11 +106,11 @@ export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { exp
     }
     // A card without questions asks what its message says. Words that move it to another day do not answer it.
     if (!all.length && (one.choice === 'hold' || movesItem(one.overrideText ?? '') || placeOf(seen, asksOf(card)[0].ask) === null)) markDone = false;
-    const number = numberOf(body, at);
+    const number = numberOf(at);
     const numbers = new Set([...about.map((index) => (all[index].reading ? all[index].reading.number : all[index].itemNumber)),
       ...card.items.filter(({ ask }) => placeOf(ask, seen)).map(({ itemNumber }) => itemNumber)].filter((other) => typeof other === 'number'));
     // The same words under one number are told apart by their order in the message.
-    const alike = spots.filter((spot) => numberOf(body, spot) === number);
+    const alike = spots.filter((spot) => numberOf(spot) === number);
     const free = settles.filter(isFree);
     named.push({
       index: Math.min(...(about.length ? about : [one.index])), choice: one.choice, overrideText: one.overrideText, until: one.until, settles: free,

@@ -5,7 +5,7 @@
  * Host settings such as file paths and tokens are not here. They stay in `server/src/types.ts`.
  */
 
-import type { AskItem, AskReading } from './contracts/asks.js';
+import type { AskItem, AskReading, OfferedAnswer } from './contracts/asks.js';
 import type { CommsPerson } from './contracts/comms.js';
 import type { ContextVisibilityState } from './contracts/contexts.js';
 import type { T3Health } from './contracts/environments.js';
@@ -91,6 +91,8 @@ export interface NeedsOperatorItem {
   onceMore?: boolean;
   /** Without a reading, the agent takes a step after "Done" that needs a second press. */
   confirmDone?: boolean;
+  /** Without a reading: the words in quotation marks that the agent asks for, each a button. Set when a card is shown, and not kept. */
+  words?: Pick<OfferedAnswer, 'label' | 'says' | 'confirm' | 'recommended'>[];
   deadlinePkt: string | null;
   deadlineAt?: string | null;
   /** When the person is needed for it, where somebody read that. It goes before `deadlineAt`, which the rules found. */

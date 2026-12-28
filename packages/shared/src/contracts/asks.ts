@@ -21,7 +21,7 @@ export type AnswerEffect = (typeof ANSWER_EFFECTS)[number];
 export const asksTwice = (effect: AnswerEffect): boolean => effect !== 'none' && effect !== 'here';
 
 /** What goes to the agent for an answer that needs no words of its own. */
-export const PLAIN_ANSWERS = { yes: 'Yes.', no: 'No.', yesToAll: 'Yes to all.', noToAll: 'No to all.', done: 'Done.' } as const;
+export const PLAIN_ANSWERS = { yes: 'Yes.', no: 'No.', yesToAll: 'Yes to all.', noToAll: 'No to all.', done: 'Done.', yesAsRecommended: 'Yes, as you recommend.', noAsRecommended: 'No, as you recommend.' } as const;
 
 /** An answer of one press. */
 export interface OfferedAnswer {
@@ -43,13 +43,15 @@ export interface OfferedAnswer {
   sent?: true;
   /** It says the same as the default, as "email" does beside "email, from tomorrow on". The card has one button for both. */
   asDefault?: true;
+  /** The agent says itself that it would take this one. Its button stands first. */
+  recommended?: true;
 }
 
-/** What the agent does when nobody answers. Its button is "Approve default". */
+/** What the agent does when nobody answers. Its button is "Approve default", and one that only waits has none. */
 export interface OfferedDefault extends Omit<OfferedAnswer, 'label' | 'sent' | 'asDefault'> {
   /** The agent's own words for it, as they stand in the message. */
   does: string;
-  /** It only waits. Approving that leaves things as they are, and the item is answered all the same. */
+  /** It only waits, so there is nothing to choose. A page from before that was known can still approve it. */
   waits: boolean;
   /** Names the words that it was cut from, each letter of them. `does` leaves out a link and a "*". Without it nobody can say whether another one is the same. */
   source?: string;
@@ -141,6 +143,11 @@ export interface AskItem {
    * so that it never goes to another question with the same words. Code sets it when a card is shown, and it is not kept.
    */
   place?: number;
+  /**
+   * With a `place` of 0: what tells it from the other questions with the same words. An answer brings it back too, and goes out after
+   * another reading when it is still the same. Missing when another one is worded the same. Code sets it when a card is shown.
+   */
+  apart?: string;
   /** It wants words or a value, which no button can give, also beside something to do: "Press it and tell me if it is any good." */
   open: boolean;
   /** Up to four, in the order of the message. */

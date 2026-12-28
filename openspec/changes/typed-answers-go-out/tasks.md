@@ -17,3 +17,5 @@
 - [x] 4.1 An answer to words that the message holds more than once goes to the question at the place that the person saw, or is refused.
 - [x] 4.2 An answer that found its question by the agent's words goes to no other text of the message.
 - [x] 4.3 No notice shows what was typed for a password, a key or a code.
+- [x] 4.4 A pressed word in quotation marks is a button, and is refused after another reading.
+- [x] 4.5 A question that did not change gets its answer, also where its words stand twice and nobody can say which place it is.

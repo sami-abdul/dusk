@@ -41,6 +41,7 @@ const quotes = ({ items, metadata }: InboxCard, of: 'items' | 'held') =>
 async function readTwice(where: Where, first: Cut, then: Cut, list = LIST, answers?: ReturnType<typeof answerPlan>) {
   const d = await shop(where, true, list, answers?.readAnswer);
   const laid = () => (d.inbox.store.getCardById(shown.id)!.metadata.askReading as LaidReading | undefined);
+  await vi.waitFor(() => expect(d.asked).toHaveLength(1));
   d.says(first);
   await vi.waitFor(async () => expect((await d.card()).askReading).toBeDefined());
   const shown = await d.card();
@@ -114,6 +115,74 @@ describe.each(['a paired machine', 'this computer'] as const)('an answer to a ca
     d.holds({ ...LIST, text: LIST.text.replace(FRAME, 'a date for the window'), createdAt: now, updatedAt: now });
     for (const given of [TYPED, PUT_OFF]) expect(await d.decideOn(d.shown, { index, ...given })).toMatch(/^409: /);
     expect(d.sent()).toEqual([]);
+  });
+});
+
+describe.each(['a paired machine', 'this computer'] as const)('a word of the agent that is a button, on a card of %s', { timeout: 60_000 }, (where) => {
+  const FIX = 'Say "fix it" to have the repair built.';
+  const REPAIR: Cut = (say) => [item(say(FIX), { guesses: [1], ask: 'Shall the agent build the repair?', answers: [{ says: 'fix it', effect: 'here' }] }), nora(say)];
+  const PRESSED = { index: 0, choice: 'override', overrideText: 'fix it', quoted: true };
+  const TYPED_BESIDE = { index: 1, ...TYPED };
+
+  /** The page shows the words of the rules, and the plan reads the card after that. */
+  async function readSince() {
+    const d = await shop(where, true, { ...LIST, text: LIST.text.replace(LINE, FIX) });
+    await vi.waitFor(() => expect(d.asked).toHaveLength(1));
+    const shown: InboxCard = await d.card();
+    expect(shown.items.map(({ ask, reading, words }) => [ask, reading, words?.map(({ says }) => says)])).toEqual([[FIX, undefined, ['fix it']], [DAY, undefined, undefined]]);
+    const unread = d.inbox.store.getCardById(shown.id)!.metadata;
+    d.says(REPAIR);
+    await vi.waitFor(async () => expect((await d.card()).askReading).toBeDefined());
+    const { metadata } = d.inbox.store.getCardById(shown.id)!;
+    const has = (which: InboxCard['metadata']) => {
+      d.inbox.store.updateCardMetadata(shown.id, { ...metadata, askReading: undefined, ...which });
+      d.inbox.store.updateCardStatus(shown.id, 'open');
+    };
+    return { ...d, shown, unread: () => has(unread), read: () => has(metadata) };
+  }
+
+  it('is refused once the plan has read the card, alone and with a typed answer beside it, and that one goes out by itself', async () => {
+    const d = await readSince();
+    expect(await d.decideOn(d.shown, PRESSED)).toMatch(/^409: /);
+    for (const both of [[PRESSED, TYPED_BESIDE], [TYPED_BESIDE, PRESSED]]) expect(await d.decideOn(d.shown, ...both)).toMatch(/^409: /);
+    expect([d.sent(), quotes(await d.card(), 'items')]).toEqual([[], []]);
+
+    expect(await d.decideOn(d.shown, TYPED_BESIDE)).toBe('sent');
+    expect(lastSent(d)).toBe('2. Answer: Take the first one.');
+    expect(quotes(await d.card(), 'items')).toEqual([DAY]);
+    // The same word is an answer of one's own when somebody typed it.
+    expect(await d.decideOn(d.shown, { ...PRESSED, quoted: undefined })).toBe('sent');
+    expect(lastSent(d)).toMatch(/Answer: fix it$/);
+  });
+
+  it('is refused when the plan reads the card while it is on its way, and what was typed goes out', async () => {
+    const d = await readSince();
+    const press = (...answers: Record<string, unknown>[]) => {
+      d.unread();
+      const get = Store.prototype.getCardById;
+      let isRead = false;
+      const spy = vi.spyOn(Store.prototype, 'getCardById').mockImplementation(function (this: Store, id) {
+        const found = get.call(this, id);
+        if (!isRead && id === d.shown.id) {
+          isRead = true;
+          d.read();
+        }
+        return found;
+      });
+      return d.decideOn(d.shown, ...answers).finally(() => spy.mockRestore());
+    };
+    expect(await press(PRESSED)).toMatch(/^409: /);
+    expect(await press(PRESSED, TYPED_BESIDE)).toMatch(/^409: /);
+    expect(d.sent()).toEqual([]);
+    expect(await press(TYPED_BESIDE)).toBe('sent');
+    expect(d.sent()).toHaveLength(1);
+  });
+
+  it('goes out while no plan has read the card', async () => {
+    const d = await readSince();
+    d.unread();
+    expect(await d.decideOn(d.shown, PRESSED, TYPED_BESIDE)).toBe('sent');
+    expect(lastSent(d)).toBe('1. Answer: fix it\n2. Answer: Take the first one.');
   });
 });
 
@@ -207,6 +276,39 @@ describe.each(['a paired machine', 'this computer'] as const)('words that the me
     for (const given of [TYPED, PUT_OFF]) expect(await d.decideOn(d.shown, { index: placeOf(d.shown, 'shed'), ...given })).toMatch(/^409: /);
     expect(d.sent()).toEqual([]);
   });
+});
+
+describe.each(['a paired machine', 'this computer'] as const)('a question that did not change, on a card of %s', { timeout: 60_000 }, (where) => {
+  const COLOUR = 'Which colour gets the door?';
+  const door = (say: At, kind: 'ask' | 'do') => item(say(COLOUR), { kind, ask: kind === 'do' ? 'Pick a colour for the door.' : 'Which colour?', words: true });
+  const once = (say: At) => [item(say('Needs operator').slice(0, 1), { guesses: [1], ask: 'Which day suits Nora best?', words: true })];
+  const twice = (say: At) => ['day', 'hour'].map((of, at) => item(say('Which day and hour'), { guesses: at ? [] : [1], ask: `Which ${of}?`, words: true }));
+  const ends = (ask: string) => `NEEDS YOU\nNeeds operator: ${ask}\nDefault: wait`;
+
+  it.each<[string, string, Cut, string]>([
+    ['the agent asks it in its report and once more at the end', `The hall is done.\n${DAY}\n${COLOUR}\n\n${ends(DAY)}`, once, 'Nora'],
+    ['the agent quotes its words above', `> ${DAY}\n\nI do not know that. ${COLOUR}\n\n${ends(DAY)}`, once, 'Nora'],
+    ['it shares its sentence with another one', `Done.\n${COLOUR}\n\n${ends('Which day and hour?')}`, twice, 'hour'],
+  ])('gets its typed answer when the plan reads another one anew, where %s', async (_, text, asks, words) => {
+    const d = await readTwice(where, (say) => [door(say, 'ask'), ...asks(say)], (say) => [door(say, 'do'), ...asks(say)], { ...ASKS, text });
+    const [index, now] = [placeOf(d.shown, words), await d.card()];
+    expect([d.shown, now].map(({ items }) => items[index].reading?.place)).toEqual([0, 0]);
+    expect(await d.decideOn(d.shown, { index, ...TYPED })).toBe('sent');
+    const { items, metadata } = await d.card();
+    expect(Object.keys((metadata.answeredDecisions as { items: object }).items).map((at) => items[Number(at)].ask)).toEqual([d.shown.items[index].ask]);
+  });
+});
+
+it('sends no typed answer to another question that has the wording of the one that the person saw', { timeout: 60_000 }, async () => {
+  const COLOUR = 'Which colour?';
+  const text = `NEEDS YOU\nNeeds operator:\n1. ${['hall', 'barn', 'shed'].map((of) => `The ${of} is next. ${COLOUR}`).join(' ')}\nDefault: wait`;
+  const one = (say: At, of: string, ask: string, guesses: number[] = []) => item(say(`The ${of} is`).map((line) => line + 1), { guesses, ask, words: true });
+  const d = await readTwice('a paired machine', (say) => [one(say, 'shed', COLOUR, [1])], (say) => [one(say, 'hall', COLOUR, [1]), one(say, 'shed', 'Pick a colour for the shed.')], { ...ASKS, text });
+  const now: InboxCard = await d.card();
+  const seen = { ...d.shown, items: [{ ...d.shown.items[0], context: now.items[0].context }] };
+  expect([seen, now].map(({ items: [{ ask, reading }] }) => [ask, reading?.place])).toEqual([[COLOUR, 0], [COLOUR, 0]]);
+  expect(await d.decideOn(seen, { index: 0, ...TYPED })).toMatch(/^409: /);
+  expect(d.sent()).toEqual([]);
 });
 
 it('sends words that nobody can place only while the card has the very reading that the person saw', { timeout: 60_000 }, async () => {

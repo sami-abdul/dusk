@@ -45,7 +45,7 @@ function messagesOf(card: InboxCard): Message[] {
     const sent = request.to === 'decide' ? request.options : null;
     const failed = stopped && !mayHaveArrived;
     const stands = stopped ? (mayHaveArrived ? 'Not confirmed' : 'Not sent') : isHeld(message, mine) ? 'Waiting' : undefined;
-    const hasExtras = Boolean(sent?.note || sent?.attachments?.length || sent?.lane || sent?.decisions.some(({ overrideText }) => overrideText));
+    const hasExtras = Boolean(sent?.note || sent?.attachments?.length || sent?.lane || sent?.decisions.some(({ overrideText, quoted }) => overrideText && !quoted));
     return {
       id,
       answers: sent?.decisions,
@@ -64,11 +64,11 @@ function messagesOf(card: InboxCard): Message[] {
 }
 
 /** What the agent gets of some answers. */
-const said = (answers: DecisionSelection[]) => JSON.stringify(answers.map(({ index, choice, offered, until, overrideText }) => [index, choice, offered, until, overrideText]));
+const said = (answers: DecisionSelection[]) => JSON.stringify(answers.map(({ index, choice, offered, until, overrideText, quoted }) => [index, choice, offered, until, overrideText, quoted]));
 /** What their questions were when they were given. The server refuses an answer for good once that is no longer so. */
 const given = (answers: DecisionSelection[]) => JSON.stringify(answers.map(
-  ({ reading, expectedAsk, expectedContext, expectedQuote, expectedPlace, expectedDefaultAction, expectedPriorAnsweredAt }) =>
-    [reading, expectedAsk, expectedContext, expectedQuote, expectedPlace, expectedDefaultAction, expectedPriorAnsweredAt]
+  ({ reading, expectedAsk, expectedContext, expectedQuote, expectedPlace, expectedApart, expectedDefaultAction, expectedPriorAnsweredAt }) =>
+    [reading, expectedAsk, expectedContext, expectedQuote, expectedPlace, expectedApart, expectedDefaultAction, expectedPriorAnsweredAt]
 ));
 
 /** How long a button says that nothing was sent where nothing waits to be sent: as long as the notice that says why. */

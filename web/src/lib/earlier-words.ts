@@ -29,9 +29,13 @@ const NAMES_SECRET = /pass(?:word|phrase|code|key|wort)|kennwort|(?:keys?|codes?
 /** Stands in a notice for what was typed there. */
 const LEFT_OUT = '[an answer about a password, a key or a code]';
 
-/** What the person typed in these answers, for a notice. Of a question about a password, a key or a code it says only that there was one. */
+/**
+ * What the person typed in these answers, for a notice. A word of the agent that they pressed is none of it, and of a question about
+ * a password, a key or a code it says only that there was an answer.
+ */
 export function typedIn(answers: readonly DecisionSelection[], items: InboxCard['items']): (string | undefined)[] {
   return answers.map((one) => {
+    if (one.quoted) return undefined;
     const asked = [one.expectedQuote, one.expectedAsk, ...aboutNow(one, items).flatMap((at) => [items[at]?.ask, items[at]?.reading?.quote])];
     return one.overrideText && asked.some((words) => words && NAMES_SECRET.test(words)) ? LEFT_OUT : one.overrideText;
   });

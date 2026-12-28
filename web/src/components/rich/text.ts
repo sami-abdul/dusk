@@ -47,7 +47,7 @@ export function askWords(body: string, decisions: readonly Pick<NeedsOperatorIte
 
   // Of what the agent wrote with a question that a plan has read, its row shows only a part.
   const listed = decisions.map(({ reading, ...item }) =>
-    wordsIn([item.ask, ...(reading ? [reading.about, reading.wrote] : [item.context]), item.defaultAction, item.defaultNote, item.beside].join(' ')));
+    wordsIn([item.ask, ...(reading ? [reading.about, reading.wrote, reading.default?.does] : [item.context]), item.defaultAction, item.defaultNote, item.beside].join(' ')));
   let inDefault = false;
   /** The first line below all that the list says. */
   let end = 0;

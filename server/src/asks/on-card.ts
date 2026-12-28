@@ -24,7 +24,7 @@ function remembered<Asked extends unknown[], Found>(find: (...asked: Asked) => F
 }
 /** The agent's words for the rows of a card. */
 const wordsBeside: (...asked: Parameters<typeof agentsWords>) => AgentsWords[] = remembered(agentsWords);
-const placesIn = remembered((body: string, items: NeedsOperatorItem[]) => standingIn(body, items).map(({ place }) => place));
+const placesIn = remembered((body: string, items: NeedsOperatorItem[]) => standingIn(body, items).map(({ place, apart }) => ({ place, apart })));
 /** The places of items, those that wait before those that have an answer. */
 const waitingFirst = (places: Iterable<number>, answered: Record<string, unknown>) =>
   [...places].sort((a, b) => Number(Boolean(answered[a])) - Number(Boolean(answered[b])));
@@ -53,9 +53,11 @@ export function withReading(card: InboxCard): InboxCard {
     items[read[place]] = { ...item, context: context || undefined, reading: { ...item.reading!, ...(wrote && { wrote }) } };
   });
   // The words of a plan can change with each reading, so the places go by those of the agent.
-  placesIn(stripMaskedMarkdownLinks(card.body), allItems(card)).forEach((place, index) => {
+  placesIn(stripMaskedMarkdownLinks(card.body), allItems(card)).forEach(({ place, apart }, index) => {
     const { reading } = items[index];
-    if (reading && place !== undefined) items[index] = { ...items[index], reading: { ...reading, place } };
+    // Of two that a page words the same, nobody can say which one the person saw.
+    const isAlone = reading && !items.some((other, at) => at !== index && other.reading?.quote === reading.quote && other.ask === items[index].ask && (other.context ?? '') === (items[index].context ?? ''));
+    if (reading && place !== undefined) items[index] = { ...items[index], reading: { ...reading, place, ...(isAlone && apart && { apart }) } };
   });
   const { id, title, by, at } = laid;
   const facts = card.metadata.askRead as AskRead | undefined;

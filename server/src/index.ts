@@ -3853,14 +3853,14 @@ export async function createApp(opts?: {
         return reply.code(409).send({ error: `Card is already ${card.status}` });
       }
       // What somebody typed there goes out. A button is for what the card showed before.
-      if (!arrived && isClosedByReading(card) && pressed.decisions.some(({ choice }) => choice !== 'override')) {
+      if (!arrived && isClosedByReading(card) && pressed.decisions.some(({ choice, quoted }) => choice !== 'override' || quoted)) {
         return reply.code(409).send(closedMeanwhile(card));
       }
       const decideRequestKey = clientRequestKey(body.clientRequestId, 'decide', id);
       const expectedItemHashes = hashesOf(all);
-      const read = body.decisions.flatMap(({ index, choice }) => ((choice === 'offered' || index >= card.items.length) && all[index] ? [index] : []));
-      // One's own words and "Not now" go out whatever a plan reads meanwhile. A button is for what was on the screen.
-      const isTyped = pressed.decisions.length > 0 && pressed.decisions.every(({ choice }) => choice === 'override' || choice === 'hold');
+      const read = body.decisions.flatMap(({ index, choice, quoted }) => ((choice === 'offered' || quoted || index >= card.items.length) && all[index] ? [index] : []));
+      // One's own words and "Not now" go out whatever a plan reads meanwhile. A button, also one for a quoted word, is for what was on the screen.
+      const isTyped = pressed.decisions.length > 0 && pressed.decisions.every(({ choice, quoted }) => (choice === 'override' && !quoted) || choice === 'hold');
       const hasOtherReading = (now: InboxCard | null) => !now || laidOn(now)?.id !== laidOn(card)?.id;
       const isReadAnew = (now: InboxCard | null) => !isTyped && read.length > 0 && hasOtherReading(now);
       const isSameAsk = (now: InboxCard | null): now is InboxCard => isTyped && now !== null && (now.askMessageId ?? null) === expectedAskMsgId &&

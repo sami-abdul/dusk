@@ -3,9 +3,9 @@
 ### Requirement: Typed Answers Outlast Another Reading
 An answer in the person's own words, and a "Not now", SHALL go out while the agent's ask is the same message with the same text, however the plan has cut it into questions since the person saw it. When the card no longer has that question as one, the reply SHALL name the agent's words that the person had before them, with the number of the question where it has one. The server SHALL take those words from the agent's message. What the page sends SHALL only find them there, and when they are not in it the answer SHALL be refused. This SHALL hold over a link and through T3 on this computer, and also when the plan reads the card while the answer is on its way.
 
-Where the message holds these words more than once, the answer SHALL go to the question at the place where the person saw it, as its number and its order among those with the same words tell. The reply SHALL say that number or that order. When the place is not certain, the answer SHALL be refused. The place of a question in the list of the card SHALL decide nothing once the plan has read the card again.
+Where the message holds these words more than once, the answer SHALL go to the question at the place where the person saw it, as its number and its order among those with the same words tell. The reply SHALL say that number or that order. When the place is not certain, the answer SHALL go out only to a question that did not change, with as many questions in its words as before, and SHALL be refused otherwise. The place of a question in the list of the card SHALL decide nothing once the plan has read the card again.
 
-On the card such an answer SHALL settle, or put off, each question whose words lie within what was answered. A question that also asks something else SHALL stay open. A press of an answer that the plan offered, of a default, of an approval or of "Done" SHALL stay refused after another reading. A question for a password or a key SHALL keep its own rules.
+On the card such an answer SHALL settle, or put off, each question whose words lie within what was answered. A question that also asks something else SHALL stay open. A press of an answer that the plan offered, of a word in quotation marks that the agent asked for, of a default, of an approval or of "Done" SHALL stay refused after another reading. A question for a password or a key SHALL keep its own rules.
 
 #### Scenario: Two parts became one question
 - **WHEN** the person types an answer to one part of a question, and the plan has joined the parts by then
@@ -23,6 +23,10 @@ On the card such an answer SHALL settle, or put off, each question whose words l
 - **WHEN** the person presses an answer that the plan offered, and the plan has read the card again by then
 - **THEN** nothing goes out
 
+#### Scenario: A quoted word after another reading
+- **WHEN** the agent asks to hear "fix it", the person presses that word before the plan has read the card, and the plan has worded the question anew by then
+- **THEN** nothing goes out, neither the word nor an answer typed beside it, and the card asks again
+
 #### Scenario: Words that the agent never wrote
 - **WHEN** an answer names words that are not in the agent's message
 - **THEN** nothing goes out
@@ -34,6 +38,10 @@ On the card such an answer SHALL settle, or put off, each question whose words l
 #### Scenario: Two questions in the same words
 - **WHEN** the agent asks "Which day?" for the hall and for the barn, the person answers for the hall, and the plan has read the card again by then
 - **THEN** the answer goes out for the hall alone, and the question for the barn stays open
+
+#### Scenario: Another question was read anew
+- **WHEN** the agent asks "Which day?" in its report and once more at the end, the person answers it, and the plan has read only another question of the card anew by then
+- **THEN** the answer goes out for this question
 
 #### Scenario: Nobody can tell which question it was
 - **WHEN** the agent asks "Which day?" three times, the card that the person saw had two of them, and the plan has read the card again by then

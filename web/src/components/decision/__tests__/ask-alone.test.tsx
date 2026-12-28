@@ -365,14 +365,16 @@ describe('several questions', () => {
   });
 
   it('takes every default at one press only when each question has one that is safe, and else chooses those', async () => {
-    const other = read('And the colour?', { default: { ...EMAIL, does: 'wait', says: 'Go with your default: wait', waits: true } });
+    const other = read('And the colour?', { default: { ...EMAIL, does: 'blue', says: 'Go with your default: blue' } });
     const all = await questions(asked([REVIEW, other]));
     const send = byAttr(all.panel.view(), 'onAction') as unknown as { onAction: () => Promise<void> };
     await act(async () => send.onAction());
     expect(all.sent.mock.calls[0][0].map(({ index, offered }) => [index, offered])).toEqual([[0, 'default'], [1, 'default']]);
     await unmountAll();
     clearAllScopedDrafts();
-    const some = await questions(asked([REVIEW, other, LIVE]));
+    // One that only waits is nothing to take, and stays open.
+    const waits = read('And the size?', { default: { ...EMAIL, does: 'wait', says: 'Go with your default: wait', waits: true } });
+    const some = await questions(asked([REVIEW, other, LIVE, waits]));
     expect(hasAttr(some.panel.view(), 'onAction')).toBe(false);
     await click(byAttr(some.panel.view(), 'data-safe-defaults'));
     expect([some.sent.mock.calls, some.selections().map(({ offered }) => offered)]).toEqual([[], ['default', 'default']]);
