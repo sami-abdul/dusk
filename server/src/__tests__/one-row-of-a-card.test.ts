@@ -51,6 +51,15 @@ describe('words that were typed on one row of a card', () => {
     expect(now().status).toBe('open');
   });
 
+  it('can move a question of the row that was answered before, and none of another row', async () => {
+    const { reads, answered, sends } = await poster();
+    const press = { index: 0, choice: 'override', overrideText: 'Red', expectedAsk: COLOUR };
+    expect(await sends('decide', { decisions: [press], questions: [0, 1], waitedMs: 0 })).toMatchObject({ status: 200 });
+    expect(answered()).toEqual([0]);
+    await sends('reply', { message: 'Move the colour to next Tuesday', questions: [0, 1], markDone: false });
+    expect(reads.asked.at(-1)!.question.items.map(({ ask }) => ask)).toEqual([COLOUR, SIZE]);
+  });
+
   it('are about all open questions of a row that has several', async () => {
     const { reads, answered, sends } = await poster();
     await sends('reply', { message: 'Red and large', questions: [0, 1], markDone: false });

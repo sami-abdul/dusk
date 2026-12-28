@@ -497,6 +497,17 @@ describe('an ask for a later day', () => {
     expect(await look('2026-12-30T12:00:00Z')).toEqual([]);
   });
 
+  it('alerts for a question on its day also when the person gave another one of the card a new day after that hour', async () => {
+    const items = [itemOf(null, { ask: 'Pick a colour' }), itemOf(on(TUESDAY), { ask: 'Print the list' })];
+    ask('a', [], { items, threadTitle: 'New site' });
+    expect(await look()).toHaveLength(1);
+    const card = store.getCardById('a')!;
+    const movedAt = `${TUESDAY}T09:00:20.000Z`;
+    store.updateCardMetadata('a', { ...card.metadata, answeredDecisions: { askMessageId: card.askMessageId, items: {}, revisions: { 0: movedAt },
+      moved: { 0: { day: '2026-12-31', at: null, is: 'from', quote: '', messageId: null, saidBy: 'person', movedAt, itemHash: hashDecisionItem(items[0]) } } } });
+    expect(await look(`${TUESDAY}T09:01:00Z`)).toEqual(['New site: Print the list: Needed today. Print the list']);
+  });
+
   it('names the early deadline on the evening before it, and not the question beside it that waits now', async () => {
     const at = `${TUESDAY}T07:00:00.000Z`;
     ask('a', [], { threadTitle: 'New site', dueAt: at, items: [itemOf(null, { ask: 'Pick a colour' }), itemOf(on(TUESDAY, '07:00'), { ask: 'Pay the printer', deadlineAt: at })] });

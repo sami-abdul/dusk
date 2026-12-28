@@ -897,6 +897,16 @@ describe('a card with questions for several days', () => {
     expect(queue().selectedCount).toBe(1);
   });
 
+  it('says in the notice of a ticked card that its questions for other days went along', async () => {
+    const save = vi.spyOn(api, 'batchSetCardStatus').mockResolvedValue({ snapshot: snapshotOf(poster()), previousStates: [{ id: 'a' }, { id: 'poster' }] } as never);
+    await mount(poster());
+    await act(async () => queue().onToggleSelectMode());
+    for (const id of ['a', 'poster']) await act(async () => queue().onToggleSelected(id));
+    await act(async () => queue().onBatch('hidden'));
+    expect(toast.toasts()[0].description).toBe('Their questions for other days went with them.');
+    save.mockRestore();
+  });
+
   it('opens each row with its questions, and leads from one to another', async () => {
     await mount(poster());
     await press('poster~2');
@@ -941,6 +951,17 @@ describe('a card with questions for several days', () => {
     expect([openRow(), detail().card.part?.shows, mounted()]).toEqual(['poster~1', [1], other]);
     await receive(list([asks('Which colour?', late), asks('Print it?', late)]));
     expect([keys(), openRow(), mounted()]).toEqual([['a', 'poster'], 'poster', other]);
+  });
+
+  it('does not start the open card anew with each reading once its thread went to another group', async () => {
+    const list = poster();
+    await mount(list, WS.studio);
+    await press('poster~2');
+    const start = mounted();
+    await receive(move(list, 'poster'));
+    expect([detail().card.id, mounted()]).toEqual(['poster', start]);
+    await receive(move(list, 'poster'));
+    expect([detail().card.id, mounted()]).toEqual(['poster', start]);
   });
 
   it('keeps a row that words settled open while the person is still at it, and one that a press answered not', async () => {

@@ -59,7 +59,7 @@ import {
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useIsAtIt } from '@/lib/still-open';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
-import { groupOpenCards, openPlacesOf, rowKey, sortOpenCards, type CardPart, type CardRow } from '@/lib/urgency';
+import { groupOpenCards, openPlacesOf, rowKey, rowsOfCard, sortOpenCards, type CardPart, type CardRow } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
 
 /** A link to a card, or to the row of it that has this question. */
@@ -508,10 +508,12 @@ export function InboxView({
     if (batchBusy) return;
     setBatchBusy(true);
     const ticked = selectedVisibleIds.flatMap((id) => snapshot.cards.find((card) => card.id === id) ?? []);
+    const goesAlong = !ticked.some((card) => rowsOfCard(card).length > 1) ? undefined
+      : ticked.length === 1 ? 'Its questions for other days went with it.' : 'Their questions for other days went with them.';
     await moveCards(ticked, to, {
       show: onSnapshot,
       snoozedUntil,
-      also: to === 'done' || to === 'hidden' ? leftBehind(ticked) : undefined,
+      also: [to === 'done' || to === 'hidden' ? leftBehind(ticked) : undefined, goesAlong].filter(Boolean).join(' ') || undefined,
       // What could not be moved stays ticked for another try.
       onMoved: (ids) => {
         setSelectedIds((now) => new Set([...now].filter((id) => !ids.includes(id))));
@@ -614,7 +616,7 @@ export function InboxView({
   /** The card stays as it is on the page while its row gets or loses questions, and starts anew for another row. */
   const last = openRef.current;
   const sameRow = Boolean(activeCard && last?.id === activeCard.id &&
-    (!last.row || activeCard.status !== 'open' || activeCard === settledRow || rowAgain(statusScopedCards, last.row) === activeCard));
+    (!last.row || activeCard.status !== 'open' || activeCard === settledRow || activeCard === movedCard || rowAgain(statusScopedCards, last.row) === activeCard));
   const mount = (last?.mount ?? 0) + (sameRow ? 0 : 1);
   const placeSnapRef = useRef({ placeKey, statusScopedCards, activeCard, stays: movedCard ?? closedCard ?? settledRow });
   placeSnapRef.current = { placeKey, statusScopedCards, activeCard, stays: movedCard ?? closedCard ?? settledRow };

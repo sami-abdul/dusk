@@ -101,6 +101,8 @@ export interface Beside {
   pressed: Readonly<Record<number, string | null>>;
   /** The words may move an item although it has an answer. So the card waits for them, and they are read for each item. */
   mayMove: boolean;
+  /** No button went out with the words. They were typed on one row of a card, and `pressed` only names the items of its other rows. */
+  wordsAlone?: boolean;
   /** The person typed a move on one of the items itself. Its day can stand in the line below, and behind the number of the item nothing else tells that. */
   movesOne?: boolean;
 }
@@ -195,7 +197,7 @@ interface Going {
   isForIt?: true;
   asks: Map<string, OpenAsk>;
   /** What the person pressed in the same message, by the marks of the items. */
-  beside: { toRead: ReadonlySet<string>; pressed: ReadonlyMap<string, string | null> } & Pick<Beside, 'mayMove' | 'movesOne'> | null;
+  beside: { toRead: ReadonlySet<string>; pressed: ReadonlyMap<string, string | null> } & Pick<Beside, 'mayMove' | 'movesOne' | 'wordsAlone'> | null;
   /** Once all of its card is answered, that is open for these words alone, and closes when they move nothing. */
   isWaitedFor: boolean;
   numbered: Numbered | null;
@@ -413,7 +415,7 @@ export class AnswerReader {
    */
   begin(card: InboxCard, text: string, writtenAt: string, ruled: WordRule, beside: Beside | null = null): WordsOnTheirWay {
     const moves = mayMoveSome(text, beside);
-    const rule = moves && !beside ? { ...ruled, closes: false } : ruled;
+    const rule = moves && (!beside || beside.wordsAlone) ? { ...ruled, closes: false } : ruled;
     const one = this.isAnswerable(card) ? this.start(card, { messageId: null, text, at: writtenAt }, rule, { beside }) : null;
     const keepsOpen = moves || (one !== null && (this.openCount(card) > 1 || namesDay(text)));
     if (one) one.byRule!.waits = keepsOpen;
@@ -1032,7 +1034,7 @@ export class AnswerReader {
       threadId, messageId, text, wordsHash: hashOf(text), writtenAt: at, sentAt: at, since: new Date().toISOString(), ask, after, stoppedFor, isForIt,
       asks: new Map([ask, ...(also ? [also] : [])].map((each) => [each.askMessageId!, each])),
       beside: beside && {
-        mayMove: beside.mayMove, movesOne: beside.movesOne, toRead: new Set(items.filter(({ index }) => beside.toRead.includes(index)).map(({ mark }) => mark)),
+        mayMove: beside.mayMove, movesOne: beside.movesOne, wordsAlone: beside.wordsAlone, toRead: new Set(items.filter(({ index }) => beside.toRead.includes(index)).map(({ mark }) => mark)),
         pressed: new Map(items.filter(({ index }) => index in beside.pressed).map(({ index, mark }) => [mark, beside.pressed[index]])),
       },
       // Dusk can have stopped while a plan read them. What was pressed beside them is on the card then.
@@ -1080,7 +1082,7 @@ export class AnswerReader {
     const closedWith = isClosedByWords(card) && closedAt(card) <= written ? closedByWords(card)!.words : null;
     const { items: answers, revisions } = extractDecisionProgress(card);
     const settled = new Map(itemsOf(card).map(({ index, mark }) => [mark, answers[index] && { ...answers[index], answeredAt: revisions[index] ?? answers[index].answeredAt }]));
-    const mayMove = one.isWaitedFor || (!beside && movesAway(ownWords(text)));
+    const mayMove = one.isWaitedFor || ((!beside || beside.wordsAlone) && movesAway(ownWords(text)));
     const items = itemsOf(ask).flatMap((item): AskedItem[] => {
       const button = beside?.pressed.get(item.mark);
       if (button === null) return beside!.toRead.has(item.mark) ? [{ ...item, settledBy: null }] : [];

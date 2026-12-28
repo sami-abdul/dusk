@@ -891,7 +891,9 @@ export function App() {
     if (isTypingTarget(field)) (field as HTMLElement).blur();
     // What the notice tells of went along to the newer ask of its thread.
     const card = snapshot?.cards.find(({ id }) => id === cardId);
-    handleJumpToCard((card && nextAskOf(card, snapshot!.cards)?.id) ?? cardId, question);
+    const next = card && nextAskOf(card, snapshot!.cards)?.id;
+    // The place of a question is that on its own card.
+    handleJumpToCard(next ?? cardId, next && next !== cardId ? undefined : question);
   }, [snapshot, handleJumpToCard]);
 
   // Undo opens the card it brings back, but never at the cost of a selection, a file that waits to be

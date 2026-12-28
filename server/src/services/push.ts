@@ -15,7 +15,7 @@ import { stands } from '../t3-host/asks.js';
 import { linkedSource } from '../t3-host/linked-source.js';
 import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
 import { askDay, askedByDay, askedForItsDay, goesOn } from './alert-days.js';
-import { extractDecisionProgress } from './decisions.js';
+import { extractDecisionProgress, hashDecisionItem } from './decisions.js';
 import { PageAlerts, type Asked } from './page-alerts.js';
 
 /**
@@ -210,9 +210,15 @@ function namingDue(card: InboxCard, now: number): InboxCard {
   const words = card.threadTitle ? `${card.threadTitle}: ${ask.ask}` : ask.ask;
   return { ...card, title: words, summary: ask.ask, items: [ask, ...card.items.filter((item) => item !== ask)] };
 }
-/** What the person opened again or gave another day themself is no news to them. A later question on the same card is. */
-const isKnownSince = (card: InboxCard, time: number): boolean =>
-  [card.reopenedAt ?? '', ...Object.values(extractDecisionProgress(card).moved ?? {}).map(({ movedAt }) => movedAt)].some((at) => Date.parse(at) >= time);
+/**
+ * What the person opened again or gave another day themself is no news to them. A later question on the same card is. `asked` are the
+ * questions that the alert would be for.
+ */
+function isKnownSince(card: InboxCard, time: number, asked?: InboxCard['items']): boolean {
+  const hashes = asked && new Set(asked.map((item) => hashDecisionItem(item)));
+  const moves = Object.values(extractDecisionProgress(card).moved ?? {}).filter(({ itemHash }) => !hashes || hashes.has(itemHash));
+  return [card.reopenedAt ?? '', ...moves.map(({ movedAt }) => movedAt)].some((at) => Date.parse(at) >= time);
+}
 
 /**
  * A card with what is new about it: what it asks, or that the day has come for which it asks it. `askCreatedAt` is
@@ -453,7 +459,7 @@ export class PushService {
       if (!day || day.waits || day.alertsAt > nowDate.getTime() || !asks.some((key) => this.store.hasPushBeenSent(waitsKey(day.names, key)))) continue;
       const keys = asks.map((key) => dayKey(day.names, key));
       const since = Math.max(day.alertsAt, Date.parse(card.askCreatedAt));
-      if (keys.some((key) => this.store.hasPushBeenSent(key)) || isKnownSince(card, since)) continue;
+      if (keys.some((key) => this.store.hasPushBeenSent(key)) || isKnownSince(card, since, part.items)) continue;
       return { ...namingDue(part, nowDate.getTime()), askCreatedAt: new Date(since).toISOString(), day: day.names, keys };
     }
     return null;

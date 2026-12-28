@@ -4,6 +4,7 @@ import { plainWords } from '@dusk/shared/markdown';
 import { isNeededTodayOrOverdue, neededTogether, neededWords, whenCardNeeded } from '@dusk/shared/when-needed';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { newerInThread } from '@/components/inbox/NewerInThread';
+import { lastShown } from '@/components/inbox/queue-place';
 import { createToaster, toast } from '@/components/liquid-glass/glass-toast';
 import { usePageAlerts } from '@/hooks/usePageAlerts';
 import { chosenAlerts } from '@/lib/alert-choice';
@@ -80,6 +81,13 @@ function rowOfDay(card: InboxCard, day: string): CardRow {
   }) ?? card;
 }
 
+/** Whether the open card shows this one, or this row of it. Another row of the card has only a line that leads to it. */
+function isOnScreen(card: CardRow, openCardId: string | null): boolean {
+  if (card.id !== openCardId) return false;
+  const { row } = lastShown;
+  return !card.part || row?.cardId !== card.id || openPlacesOf(card).some((place) => row.questions.includes(place));
+}
+
 /**
  * Tells of each card that newly needs the person while the page is in view, or whose day has come, with the way to it.
  * Several are one notice. It goes once they are dealt with, on whatever device, or on the screen.
@@ -120,7 +128,7 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
       if (whole?.status === 'open') {
         const card = news.day ? rowOfDay(whole, news.day) : whole;
         const ask = `${asking(card).askCreatedAt} ${news.day ?? ''}`;
-        if (card.id === openCardId || card.id === inStrip) told.current.set(id, ask);
+        if (isOnScreen(card, openCardId) || card.id === inStrip) told.current.set(id, ask);
         if (told.current.get(id) !== ask && (!news.day || (news.due ??= dueOf(card)) === dueOf(card))) {
           news.ask = ask;
           if (news.day) ofTheDay.add(card);
@@ -174,7 +182,13 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
   const latest = useRef(update);
   latest.current = update;
 
-  usePageAlerts({ shows: (id) => linkedCard(snapshot?.cards ?? [], id)?.id === openCardId, covered }, (cardIds, days) => {
+  usePageAlerts({
+    shows: (id, day) => {
+      const card = linkedCard(snapshot?.cards ?? [], id);
+      return card !== undefined && isOnScreen(day ? rowOfDay(card, day) : card, openCardId);
+    },
+    covered,
+  }, (cardIds, days) => {
     for (const id of cardIds) fresh.current.set(id, { at: Date.now(), day: days[id] });
     latest.current();
   }, () => {

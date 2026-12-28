@@ -2245,7 +2245,7 @@ export async function createApp(opts?: {
         store.replyLeavesOpen(card.threadId!, messageId, null);
         finish(card, note, at);
       },
-    }, questions?.length ? { toRead: questions, mayMove: false, pressed: leftAlone(card, questions) } : null));
+    }, questions?.length ? { toRead: questions, mayMove: false, wordsAlone: true, pressed: leftAlone(card, questions) } : null));
 
   /** Whether a card still shows the items its sender saw, as the rules found them. In which words a plan has read them is all the same here. */
   const showsSameItems = (card: InboxCard, { expectedItems, expectedItemHashes }: Pick<CardReply, 'expectedItems' | 'expectedItemHashes'>) =>
