@@ -120,6 +120,12 @@ describe.each(placesOf)('a thread %s', (_, place) => {
     expect(text).not.toMatch(/harbour7lamp|4268|648|913/);
   });
 
+  it.each(['Needs operator: 1. The PIN of the till.\n2. Which colour?', 'NEEDS YOU\nNeeds operator:\n1. The door code.\n2. Which colour?'])('keeps the answer to an item that wants a secret to itself: %s', async (asks) => {
+    const thread = await place([said('asks', 'assistant', asks, 0), said('gives', 'user', 'It is the orange one, 4672.', 1), said('done', 'assistant', 'The orange door is open.', 2)]);
+    expect((await thread.search('orange', never)).hits.map(({ key }) => key)).toEqual(['done']);
+    expect(await thread.open('gives', never)).toEqual([]);
+  });
+
   it('reads on behind many longer numbers to the one that is meant', async () => {
     const thread = await place([said('meant', 'assistant', 'WEB-63: the gate opens on Friday.', 0), ...Array.from({ length: 75 }, (_, at) => said(`other-${at}`, 'assistant', 'WEB-630 waits.', at + 1))]);
     const { hits, heldBy, incomplete } = await thread.search('WEB-63', never);

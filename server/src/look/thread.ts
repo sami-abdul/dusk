@@ -1,11 +1,11 @@
 import { isCut } from '@dusk/shared/long-text';
-import { withoutSecrets } from '../answers/question.js';
-import { asksForAccessBefore } from '../asks/reading.js';
+import { asksForAccess, asksForSecretItem } from '../asks/reading.js';
+import { parseClosingBlock } from '../collectors/t3.js';
 import { inOrder } from '../t3-host/conversation.js';
 import type { ThreadMessageItem } from '../types.js';
 import { THREAD } from './look.js';
 import { MOST_HITS, type LookHits, type LookMessage, type LookPlace, type Writer } from './places.js';
-import { HIDDEN, holdsWord, searchWords, wordsAround } from './words.js';
+import { holdsWord, searchWords, strictly, wordsAround } from './words.js';
 
 /**
  * What stood before a message when it was written. `agents` is all that the agent had written since the person's third message before,
@@ -22,8 +22,6 @@ export const REPLIES = 3;
 export const MOST_BEFORE = 120;
 /** A reply shorter than this can be an access and little else, so it goes nowhere when nobody can say what it answers. */
 const SHORT_REPLY = 200;
-/** A PIN or a code, also in two parts. */
-const DIGITS = /(?<!\d)\d(?:[\s-]?\d){3,7}(?!\d)/g;
 
 /** One thread from its first message to its last, wherever T3 keeps it. Each part of it throws when T3 does not answer. */
 export interface ThreadSource {
@@ -62,8 +60,8 @@ export function threadPlace(source: ThreadSource): LookPlace {
     return lines.flatMap((line) => {
       if (line.role !== 'user') return [line];
       const asked = before.get(line.id)?.agents;
-      if (asked) return asksForAccessBefore(asked) ? [] : [line];
-      return line.text.trim().length < SHORT_REPLY ? [] : [{ ...line, text: withoutSecrets(line.text, true).replace(DIGITS, HIDDEN) }];
+      if (asked) return asksBefore(asked) ? [] : [line];
+      return line.text.trim().length < SHORT_REPLY ? [] : [{ ...line, text: strictly(line.text) }];
     });
   };
   const asMessage = (line: ThreadMessageItem): LookMessage => ({ id: line.id, by: writerOf(line), who: null, at: line.writtenAt ?? line.createdAt, text: line.text, title: null, url: null, ...(isCut(line.text) && { incomplete: 'the middle of a very long message' }) });
@@ -82,7 +80,7 @@ export function threadPlace(source: ThreadSource): LookPlace {
         done += MOST_READ;
       }
       const isWhole = ids.length <= done;
-      const isUnsure = unseen().some((word) => !isWhole || cut.includes(word));
+      const isUnsure = unseen().some((word) => !isWhole || cut.includes(word) || lines.some(({ line }) => isCut(line.text)));
       // Once each entry was read, the count is the one of the word itself.
       const counts = Object.fromEntries(words.map((word) => {
         const real = lines.filter(({ held }) => held.includes(word)).length;
@@ -136,6 +134,14 @@ export function readThread(lines: readonly ThreadMessageItem[]): ThreadSource {
   };
 }
 
+/** Whether one of these messages asks for an access, in its sentences or in an item of its closing lines, as a card has them. */
+const asksBefore = (messages: readonly string[]): boolean => messages.some((text) => {
+  if (asksForAccess(text)) return true;
+  const at = text.search(/^[*_ \t]*needs operator\b/im);
+  const closing = parseClosingBlock(text) ?? (at < 0 ? null : parseClosingBlock(`NEEDS YOU\n${text.slice(at)}`));
+  return Boolean(closing?.items.some(asksForSecretItem));
+});
+
 /** What the agent wrote before a message and after the person's third one before it, the newest first. */
 export function agentsBefore(earlier: readonly ThreadMessageItem[]): string[] {
   return earlier.slice(thirdBefore(earlier) + 1).filter(({ role }) => role === 'assistant').map(({ text }) => text).reverse();
@@ -143,7 +149,7 @@ export function agentsBefore(earlier: readonly ThreadMessageItem[]): string[] {
 /** The newest of these, or undefined when not all can be looked at. A question for an access among the ones that were read is known all the same. */
 export function knownBefore(agents: readonly string[], isAll = true): readonly string[] | undefined {
   const newest = agents.slice(0, MOST_BEFORE);
-  return (isAll && agents.length <= MOST_BEFORE) || asksForAccessBefore(newest) ? newest : undefined;
+  return (isAll && agents.length <= MOST_BEFORE) || asksBefore(newest) ? newest : undefined;
 }
 /** The place of that third message, or -1. */
 export const thirdBefore = (earlier: readonly ThreadMessageItem[]): number => earlier.flatMap((line, at) => (writerOf(line) === 'person' ? [at] : [])).at(-REPLIES) ?? -1;

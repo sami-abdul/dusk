@@ -99,12 +99,25 @@ function greets(words: string, name: string): boolean {
   return Boolean(greeting && first) && new RegExp(String.raw`^[^\p{L}\p{N}]*(\p{L}[\p{L}\p{N}\p{M}'-]*)`, 'u').exec(text.slice(greeting!.length))?.[1] === first;
 }
 
-const GREETS = new RegExp(String.raw`^[^\p{L}\n]*${HELLO}[ \t,]+(\p{L}[^\n,.:;!?]*)`, 'gimu');
-const NOBODY = /^(?:all|team|everyone|everybody|there|folks|zusammen)$/i;
-/** Whom the lines of a text greet by name, and where. "Hi, here is the text for Nora" greets nobody by name, and "Hi all" neither. */
+const GREETS = new RegExp(String.raw`(?:^[^\p{L}\n]*|[:"'\u201c\u201e\u00ab\u2018][ \t]*)${HELLO}([ \t,*_]+)(\p{L}[\p{L}\p{M}'\u2019-]*)(?=[ \t]*(.?))`, 'gimu');
+const NOBODY = /^(?:all|alle|both|team|everyone|everybody|there|again|folks|guys|zusammen|grüße|grüsse)$/i;
+/** The first names that a text greets, and where. "Hi, here is the text for Nora" greets nobody by name, and "Hi all" neither. In small letters only "hi nora," does. */
 export function greeted(text: string): { name: string; at: number }[] {
-  return [...text.matchAll(GREETS)].map(({ index, 1: words }) => ({ name: words.trim().split(/\s+/).slice(0, 4).join(' '), at: index }))
-    .filter(({ name }) => /^\p{Lu}/u.test(name) && !NOBODY.test(name.split(' ')[0]));
+  return [...text.matchAll(GREETS)].flatMap(({ index, 1: gap, 2: name, 3: next }) =>
+    ((/^\p{Lu}/u.test(name) || (!gap.includes(',') && /^,?$/.test(next))) && !NOBODY.test(name) ? [{ name: name.toLowerCase(), at: index }] : []));
+}
+
+/** The head of a mail in two of its lines. One of them says from whom or when it came: "To" and "Subject" alone also stand above a draft. */
+const [MARKS, CAME, HEAD] = ['[>*_ \\t]*', '(?:from|von|date|datum|sent|gesendet)[*_]*:', '(?:from|von|date|datum|sent|gesendet|to|an|cc|subject|betreff)[*_]*:'];
+const PASSED_ON = new RegExp(String.raw`^${MARKS}(?:-*[ \t]*(?:forwarded message|weitergeleitete nachricht)\b|${CAME}.*\n${MARKS}${HEAD}|${HEAD}.*\n${MARKS}${CAME})`, 'im');
+const BY_ANOTHER_AGENT = /^\[T3 Code: [^\]\n]*\bnot the user\.?\]/im;
+/** The words of somebody else below the head of a mail that was passed on, down to the closing lines, and those below T3's line about another agent. */
+export function passedOn(text: string): Span[] {
+  const cited = new Set(citedParts(text).map(({ start }) => start));
+  const mail = PASSED_ON.exec(text)?.index;
+  const agent = BY_ANOTHER_AGENT.exec(text)?.index;
+  const lines = [...text.matchAll(/^.*$/gm)].map(({ index: at, 0: line }) => ({ at, line })).filter(({ at }) => at > (mail ?? 0) && !cited.has(at));
+  return [...(mail === undefined ? [] : [{ start: mail, end: Math.min(closingAt(lines), text.length) }]), ...(agent === undefined ? [] : [{ start: agent, end: text.length }])];
 }
 
 /** "Here is the text for Nora:", with the text behind it or below. */
