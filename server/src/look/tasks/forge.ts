@@ -66,7 +66,7 @@ export function forge({ credential: c, get, tool, allows }: Reader): Source {
     } else if (!tool) {
       for (const kind of ['issues', 'merge_requests']) yield* byPage(kind + '?scope=all&state=all&search=' + encodeURIComponent(words));
     } else {
-      for await (const project of byTool('list_projects', {}, 'projects')) {
+      for await (const project of byTool('list_projects', { archived: 'include' }, 'projects')) {
         const repo = str(project.fullPath ?? project.path_with_namespace);
         if (!repo || !validRepo(repo, true) || !allows({ key: '', repository: domain + '/' + repo.toLowerCase(), messages: [] })) continue;
         const args = { project_id: repo, search: words, state: 'all' };

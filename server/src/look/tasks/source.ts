@@ -1,5 +1,6 @@
 import { withoutSecrets } from '../../answers/question.js';
-import { asksForSecret } from '../../asks/reading.js';
+import { cleanOf } from '../words.js';
+import { asksForAccess } from '../../asks/reading.js';
 import { withoutLinksAndKeys } from '../../services/automation-llm.js';
 import { rec, str } from '../../linked-accounts/ask.js';
 import type { LinkedCredential } from '../../linked-accounts/types.js';
@@ -62,21 +63,25 @@ export function message(key: string, title: string, url: string | null, me: stri
   text: string, at: unknown, program = false): LookMessage {
   const user = rec(author);
   const who = str(user.name) ?? str(user.displayName) ?? str(user.display_name) ?? str(user.login) ?? str(user.username);
-  const uid = id(user.id ?? user.accountId ?? user.account_id ?? author);
+  const uid = id(user.id ?? user.accountId ?? user.account_id ?? author)?.replace(/^gid:\/\/gitlab\/User\//, '');
   const bot = program || user.bot || user.is_bot || user.isBot || user.accountType === 'app' || user.type === 'Bot' || who?.endsWith('[bot]');
-  return { id: key, title, url, who: who ? safe(who) : null, by: !bot && uid && uid === me ? 'person' : 'other', at: str(at), text };
+  return { id: key, title, url, who: who ? safe(who) : null, by: !bot && uid && uid === me?.replace(/^gid:\/\/gitlab\/User\//, '') ? 'person' : 'other', at: str(at), text };
 }
 
 /** Redact before caching or extracting a snippet. Comments come in several lists, sometimes newest first. */
-export function clean(entry: Entry, missingBefore = false): Entry {
+export function clean(entry: Entry): Entry {
   const [first, ...rest] = entry.messages;
   const ordered = [first, ...rest.sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''))];
-  let privateReply = false;
+  let access: 'waiting' | 'replied' | undefined;
   const messages: LookMessage[] = [];
   for (const row of ordered) {
-    const hide = privateReply || (row !== first && missingBefore && row.by === 'person');
-    privateReply = asksForSecret(row.text) || /\b(?:password|passcode|sign[ -]?in|log[ -]?in|(?:the|your|verification|access|api) (?:code|key))\b/i.test(row.text);
-    const text = hide ? '' : safe(row.text);
+    if (row.by === 'person' && (access || (row !== first && first.incomplete))) {
+      access = 'replied';
+      continue;
+    }
+    if (row.by !== 'person' && access === 'replied') access = undefined;
+    if (asksForAccess(row.text) || /\bwhich (?:code did you get|key opens)\b/i.test(row.text)) access = 'waiting';
+    const text = cleanOf(safe(row.text), row.by);
     if (text.trim()) messages.push({ ...row, text });
   }
   return { ...entry, messages };

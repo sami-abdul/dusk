@@ -36,7 +36,7 @@ export function jira({ credential: c, tool, get, allows }: Reader): Source {
   const viewer = async (site: Site) => tool ? c.account : id(rec(await get(site.base + '/rest/api/3/myself', headers)).accountId);
   const issues = (site: Site, jql: string, opening = false) => pages(async (cursor) => {
     const wanted = opening && tool ? [...fields, 'comment'] : fields;
-    const token = cursor ? { nextPageToken: cursor } : {};
+    const token: Record<string, string> = cursor ? { nextPageToken: cursor } : {};
     const raw = rec(tool ? await tool('searchJiraIssuesUsingJql', { cloudId: site.cloudId, jql, fields: wanted, maxResults: 100, ...token })
       : await get(site.base + '/rest/api/3/search/jql?' + new URLSearchParams({ jql, fields: wanted.join(','), maxResults: '100', ...token }), headers));
     return { rows: rows(rec(raw.issues).nodes ?? raw.issues), next: str(raw.nextPageToken) };
@@ -91,8 +91,6 @@ export function jira({ credential: c, tool, get, allows }: Reader): Source {
             if (tool) {
               if (missing > 0 || !Array.isArray(page.comments)) {
                 Object.assign(first, { incomplete: missing > 0 ? missing + ' comments are missing from Jira.' : 'Jira gave no comment list.' });
-                // An earlier exchange can be absent from this page.
-                found.messages = found.messages.filter((row) => row === first || row.by !== 'person');
               }
               break;
             }
