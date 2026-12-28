@@ -254,15 +254,18 @@ export class Conversation {
   messagesByIds(
     ids: readonly string[],
     budgetMs: number,
-    justRead = false
+    forReading = false
   ): Promise<{ texts: Map<string, { role: ThreadMessageItem['role']; text: string }>; timedOut: boolean }> {
     const wanted = new Set(ids);
+    // The reading has just refreshed the projection. A queued note is not a reply to the agent.
+    if (forReading) for (const line of this.waiting) wanted.delete(line.id);
     if (wanted.size === 0) return Promise.resolve({ texts: new Map(), timedOut: false });
     const deadline = now() + Math.max(1, budgetMs);
     return this.next(async (asked) => {
       const collect = () => {
         const found = new Map<string, { role: ThreadMessageItem['role']; text: string }>();
-        for (const l of [...this.lines, ...this.waiting]) {
+        for (const l of forReading ? this.lines : [...this.lines, ...this.waiting]) {
+          if (forReading && (l.deliveryState === 'queued' || this.waiting.some((one) => one.id === l.id))) continue;
           if (wanted.has(l.id)) found.set(l.id, { role: l.role, text: asWholeText(l.text) });
         }
         return found;
@@ -271,7 +274,7 @@ export class Conversation {
       if (now() >= deadline) return { texts: collect(), timedOut: true };
       let timedOut = false;
       try {
-        if (!justRead) await this.readNewest(asked);
+        if (!forReading) await this.readNewest(asked);
         if (collect().size < wanted.size) {
           if (now() >= deadline) {
             timedOut = true;
