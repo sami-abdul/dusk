@@ -13,8 +13,13 @@ const say = (words: object) => window.parent.postMessage(words, T3_WINDOW);
 export function openInThisWindow(href: string): boolean {
   const [, machine, thread] = /^t3code:\/\/threads\/([^/?#]+)\/([^/?#]+)$/.exec(href) ?? [];
   if (!machine || !thread || !isInsideT3()) return false;
-  say({ type: 'command-inbox:thread', machine: decodeURIComponent(machine), thread: decodeURIComponent(thread) });
-  return true;
+  try {
+    say({ type: 'command-inbox:thread', machine: decodeURIComponent(machine), thread: decodeURIComponent(thread) });
+    return true;
+  } catch {
+    // No name of T3's, such as a lone "%". The browser says what it makes of that.
+    return false;
+  }
 }
 
 /** Tells T3 that this page is here, now and when asked, since a frame does not say what it holds. Leads links to threads there. */

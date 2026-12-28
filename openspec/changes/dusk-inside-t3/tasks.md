@@ -7,5 +7,10 @@
 - [x] 2.2 Write the command: find the installed version, fetch that tag, build, and leave the old build alone when anything fails.
 
 ## 3. The trial
-- [ ] 3.1 Try it in the real desktop app on a Mac and on Linux with made-up data.
+- [x] 3.1 Try it in the real desktop app on a Mac and on Linux with made-up data.
 - [x] 3.2 Try the patch and the build on the stable versions and ten nightlies of December.
+
+## 4. What an outside reader found
+- [x] 4.1 Stop before a file or link in the folder that the command did not make, one run at a time, always a whole build.
+- [x] 4.2 Give the build only a list of names from the terminal, and never advise to change who owns a folder.
+- [x] 4.3 Take reading the clipboard from the frame, and open threads only for a page that answered since it was loaded.

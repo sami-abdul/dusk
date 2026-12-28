@@ -16,7 +16,7 @@ Dusk SHALL let T3's desktop app, at `t3code://app`, show its page in a frame, an
 - **THEN** T3 opens the thread in the same window
 
 ### Requirement: T3's interface with one more entry
-`scripts/inside-t3.sh` SHALL build T3's own interface, from the tag of the installed version in T3's public repository, with an entry in the sidebar that opens Dusk. It SHALL say which commit it builds, keep everything in a folder of its own, change nothing in T3's folders and ask for no password. It SHALL replace a build only with a complete new one.
+`scripts/inside-t3.sh` SHALL build T3's own interface, from the tag of the installed version in T3's public repository, with an entry in the sidebar that opens Dusk. It SHALL say which commit it builds, keep everything in a folder of its own, change nothing in T3's folders and ask for no password. It SHALL replace a build only with a complete new one, run once at a time in a folder, and give the build no more of the terminal than its folders, language, proxies and certificates.
 
 #### Scenario: The first run
 - **WHEN** a person runs the command on a computer with T3's desktop app
@@ -29,6 +29,14 @@ Dusk SHALL let T3's desktop app, at `t3code://app`, show its page in a frame, an
 #### Scenario: The entry does not fit
 - **WHEN** a version of T3 has changed where the entry goes, or the build fails
 - **THEN** the command says so and leaves the old build as it was
+
+#### Scenario: Something of the person's in the folder
+- **WHEN** the folder holds a file or a link that the command did not make, where a new build would remove or follow it
+- **THEN** the command names the first one and builds nothing
+
+#### Scenario: A run that was cut off
+- **WHEN** a run ends at any point, also by a loss of power
+- **THEN** the next run first puts a whole build and its receipt in place, and nothing locks it out
 
 #### Scenario: Dusk does not answer
 - **WHEN** a person opens the entry and Dusk does not answer

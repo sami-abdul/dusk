@@ -1700,7 +1700,8 @@ export async function createApp(opts?: {
   app.addHook('onSend', async (req, reply, payload) => {
     const policy = String(reply.getHeader('content-security-policy') ?? "frame-src 'none'");
     const isPage = !req.routeOptions.url?.startsWith('/api') && String(reply.getHeader('content-type')).startsWith('text/html');
-    if (!policy.includes('frame-ancestors')) reply.header('Content-Security-Policy', `${policy}; frame-ancestors ${isPage ? T3_WINDOW : "'none'"}`);
+    // "Not modified" names no type, and the browser goes on with what the page came with.
+    if (reply.statusCode !== 304 && !policy.includes('frame-ancestors')) reply.header('Content-Security-Policy', `${policy}; frame-ancestors ${isPage ? T3_WINDOW : "'none'"}`);
     reply.headers(NOT_FOR_OTHER_PAGES);
     return payload;
   });

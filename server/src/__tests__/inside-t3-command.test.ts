@@ -1,14 +1,15 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { T3_WINDOW } from '@dusk/shared/types';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import ts from 'typescript';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /* What `scripts/inside-t3.sh` does with T3's source and its own folder. The build itself needs T3's real source. */
 
 const REPO = path.resolve(import.meta.dirname, '../../..');
-const { putIn, replace, urlHere } = await import(path.join(REPO, 'scripts/lib/inside-t3.mjs'));
+const { putIn, urlHere } = await import(path.join(REPO, 'scripts/lib/inside-t3.mjs'));
 const SIDEBAR = 'apps/web/src/components/sidebar/SidebarChrome.tsx';
 /** The two places in T3's sidebar that the entry goes after. */
 const PLACES = `import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
@@ -62,19 +63,6 @@ describe('The entry in T3\'s sidebar', () => {
   });
 });
 
-describe('The folder that T3 is given', () => {
-  it('gets a whole new build under the same name, and keeps the old one when there is none', () => {
-    const ready = path.join(dir, 'interface');
-    put('interface/index.html', 'old');
-    expect(() => replace(path.join(dir, 'none'), ready)).toThrow();
-    expect(read('interface/index.html')).toBe('old');
-    put('made/index.html', 'new');
-    replace(path.join(dir, 'made'), ready);
-    expect(read('interface/index.html')).toBe('new');
-    expect(fs.readdirSync(dir)).toEqual(['interface']);
-  });
-});
-
 describe('The command', () => {
   /** Runs it with a git that answers as `script` says. */
   const run = (script: string, ...args: string[]) => {
@@ -87,7 +75,8 @@ describe('The command', () => {
 
   it('leaves the old build when a version cannot be fetched or built', () => {
     put('kept/interface/index.html', 'old');
-    put('kept/made.json', JSON.stringify({ version: '0.1.17', commit: 'abc', added: 'x' }));
+    put('kept/.made-by-inside-t3', '');
+    put('kept/made.json', JSON.stringify({ version: '0.1.17', commit: 'abc', added: 'x', files: ['index.html'] }));
     const kept = path.join(dir, 'kept');
     const none = run('case "$*" in *fetch*) echo "fatal: couldn\'t find remote ref refs/tags/v9.9.9" >&2; exit 128;; esac', '--version', '9.9.9', '--folder', kept);
     expect(none.status).toBe(1);
@@ -143,5 +132,163 @@ describe('The command', () => {
 
   it('knows T3\'s window by the same address as the server', () => {
     expect(fs.readFileSync(path.join(REPO, 'scripts/lib/inside-t3.mjs'), 'utf8')).toContain(`const T3_WINDOW = '${T3_WINDOW}';`);
+  });
+});
+
+describe('The folder of the command', () => {
+  /** A made-up T3 with two versions, and an npm that brings a program which "builds" the version it stands in. */
+  const setUp = () => {
+    const git = (...args: string[]) => {
+      const { status, stderr } = spawnSync('git', ['-c', 'user.name=Sample', '-c', 'user.email=sample@example.test', ...args], { cwd: path.join(dir, 't3'), encoding: 'utf8' });
+      if (status !== 0) throw new Error(stderr);
+    };
+    put(`t3/${SIDEBAR}`, PLACES);
+    for (const file of ['apps/web/src/routes/_chat.tsx', 'apps/desktop/src/app/DesktopCustomFrontend.ts']) put(`t3/${file}`, '');
+    put('t3/package.json', '{"packageManager":"pnpm@10.0.0"}');
+    put('t3/.gitignore', 'node_modules\n');
+    git('init', '--quiet');
+    for (const version of ['0.1.18', '0.1.19']) {
+      put('t3/apps/web/version', version);
+      git('add', '.');
+      git('commit', '--quiet', '-m', version);
+      git('tag', `v${version}`);
+    }
+    put('.gitconfig', `[url "file://${dir}/t3"]\n\tinsteadOf = https://github.com/pingdotgg/t3code.git\n`);
+    put('bin/npm', `#!/bin/sh
+mkdir -p node_modules/vite-plus/bin
+cat > node_modules/vite-plus/bin/vp <<'JS'
+const fs = require('node:fs');
+fs.writeFileSync('${dir}/names', Object.keys(process.env).join(' '));
+fs.mkdirSync('dist');
+fs.copyFileSync('version', 'dist/index.html');
+JS
+if [ -e ${dir}/hold ]; then touch ${dir}/held; while [ -e ${dir}/hold ]; do sleep 0.05; done; fi
+`);
+    fs.chmodSync(path.join(dir, 'bin/npm'), 0o755);
+  };
+  const command = (version: string) => [path.join(REPO, 'scripts/inside-t3.sh'), '--version', version, '--folder', path.join(dir, 'made'), '--again'];
+  const env = () => ({ HOME: dir, PATH: `${dir}/bin:${path.dirname(process.execPath)}:/usr/bin:/bin`, COMMAND_INBOX_PORT: '1' });
+  const build = (version: string, more: Record<string, string> = {}) => spawnSync('sh', command(version), { encoding: 'utf8', env: { ...env(), ...more } });
+  const built = () => [read('made/interface/index.html'), JSON.parse(read('made/made.json')).version];
+
+  it('keeps every file and every link that the command did not make', () => {
+    setUp();
+    expect(build('0.1.18').stderr).toBe('');
+    for (const file of ['source/note', 'source/apps/web/note', 'source/package.json', 'interface/note', 'interface.old/note']) {
+      const before = fs.existsSync(path.join(dir, 'made', file)) ? read(`made/${file}`) : null;
+      put(`made/${file}`, 'mine');
+      const { status, stderr } = build('0.1.19');
+      expect([status, stderr], file).toEqual([1, expect.stringContaining(`made/${file} is not from this command`)]);
+      expect(read(`made/${file}`)).toBe('mine');
+      if (before === null) fs.rmSync(path.join(dir, 'made', file));
+      else put(`made/${file}`, before);
+    }
+    fs.rmSync(path.join(dir, 'made/interface.old'), { recursive: true });
+    for (const name of ['source', 'interface', 'interface.old', 'packages', 'made.json', 'last-build.log']) {
+      const [file, aside] = [path.join(dir, 'made', name), path.join(dir, 'aside')];
+      const had = fs.existsSync(file);
+      if (had) fs.renameSync(file, aside);
+      put('mine/note', 'mine');
+      fs.symlinkSync(path.join(dir, 'mine'), file);
+      expect(build('0.1.19').stderr, name).toContain(`made/${name} is a link`);
+      expect(fs.readdirSync(path.join(dir, 'mine'))).toEqual(['note']);
+      fs.unlinkSync(file);
+      if (had) fs.renameSync(aside, file);
+    }
+    expect(built()).toEqual(['0.1.18', '0.1.18']);
+    expect(build('0.1.19').stderr).toBe('');
+    expect(built()).toEqual(['0.1.19', '0.1.19']);
+  }, 60_000);
+
+  it('takes no folder for its own because of a made.json', () => {
+    put('made/made.json', '{"added":"x"}');
+    put('made/source/note', 'mine');
+    expect(build('0.1.18').stderr).toContain('has other files in it');
+    expect(read('made/source/note')).toBe('mine');
+  });
+
+  it('builds once at a time, and says so to a second run', async () => {
+    setUp();
+    put('hold', '');
+    const first = spawn('sh', command('0.1.18'), { env: env(), stdio: 'ignore' });
+    const ended = new Promise((resolve) => first.on('close', resolve));
+    await vi.waitFor(() => expect(fs.existsSync(path.join(dir, 'held'))).toBe(true), 10_000);
+    expect(build('0.1.19').stderr).toContain('Another run of this command builds in');
+    fs.rmSync(path.join(dir, 'hold'));
+    expect(await ended).toBe(0);
+    expect(built()).toEqual(['0.1.18', '0.1.18']);
+  }, 30_000);
+
+  it('has a whole build after a run that was cut off anywhere, and after a full disk', () => {
+    setUp();
+    put('fault.cjs', `const fs = require('node:fs');
+const { renameSync, writeFileSync } = fs;
+fs.renameSync = (from, to) => { renameSync(from, to); if (to.endsWith(process.env.CUT)) process.kill(process.pid, 'SIGKILL'); };
+fs.writeFileSync = (file, ...more) => { if (process.env.CUT === 'full' && String(file).endsWith('.new')) throw new Error('ENOSPC'); return writeFileSync(file, ...more); };
+`);
+    const cut = (at: string) => build('0.1.19', { CUT: at, NODE_OPTIONS: `--require=${dir}/fault.cjs` });
+    // The first build of all has none before it.
+    cut('/interface');
+    build('9.9.9');
+    expect(built()).toEqual(['0.1.19', '0.1.19']);
+    for (const [at, then] of [['/interface.old', '0.1.18'], ['/interface', '0.1.19'], ['/made.json', '0.1.19'], ['full', '0.1.18']] as const) {
+      expect(build('0.1.18').stderr, at).toBe('');
+      const { stderr } = cut(at);
+      if (at === 'full') expect(stderr).toContain('Your build for 0.1.18 is as it was.');
+      expect(build('9.9.9').stderr, at).toContain('has published no source');
+      expect(built(), at).toEqual([then, then]);
+    }
+  }, 60_000);
+
+  it('goes on after a git that was cut off between two versions', () => {
+    setUp();
+    build('0.1.18');
+    put('made/source/.git/changing', 'refs/tags/v0.1.18');
+    put('made/source/.git/index.lock', '');
+    put('made/source/apps/web/version', 'half');
+    expect(build('0.1.19').stderr).toBe('');
+    expect(built()).toEqual(['0.1.19', '0.1.19']);
+  }, 30_000);
+
+  it('gives the build only the names on its list', () => {
+    setUp();
+    build('0.1.18', { VERCEL_URL: 'x', EXPO_PUBLIC_KEY: 'x', VITE_KEY: 'x', SECRET: 'x', https_proxy: 'http://127.0.0.1:1', no_proxy: '*', LC_ALL: 'C' });
+    const names = read('names').split(' ');
+    expect(names).toEqual(expect.arrayContaining(['HOME', 'PATH', 'https_proxy', 'no_proxy', 'LC_ALL', 'APP_VERSION']));
+    expect(names.filter((name) => /VERCEL|EXPO|VITE|SECRET|COMMAND_INBOX|GIT|SSH/.test(name))).toEqual([]);
+  });
+
+  it('asks for another folder where it cannot write, and never for another owner', () => {
+    fs.mkdirSync(path.join(dir, 'made'), { mode: 0o555 });
+    const { stderr } = build('0.1.18');
+    expect(stderr).toContain('Name an empty or a new folder with --folder.');
+    expect(stderr).not.toContain('chown');
+  });
+});
+
+describe('The page in T3\'s window', () => {
+  it('opens threads only for a page that said it is there since the last load', () => {
+    const text = fs.readFileSync(path.join(REPO, 'scripts/inside-t3/companion.tsx'), 'utf8');
+    const logic = ts.transpile(text.slice(text.indexOf('let state:'), text.indexOf('export function CompanionPage')), { target: ts.ScriptTarget.ESNext });
+    const listeners: Record<string, () => void> = {};
+    const frame = { contentWindow: { postMessage: () => {} }, addEventListener: (name: string, listener: () => void) => { listeners[name] = listener; }, allow: '' };
+    const place = { append: () => {}, moveBefore: () => {} };
+    const page = { createElement: (name: string) => (name === 'iframe' ? frame : place), body: { appendChild: () => place } };
+    const opened: string[] = [];
+    const { theFrame, hear, load } = new Function('window', 'document', 'ADDRESS', 'COMPANION', 'opened', `${logic}; openThread = (machine, thread) => opened.push(thread); return { theFrame, hear, load };`)(
+      { setTimeout: () => 1, clearTimeout: () => {}, addEventListener: () => {} }, page, 'http://127.0.0.1:1', 'Product', opened);
+    const say = (type: string, thread?: string) => hear({ source: frame.contentWindow, origin: 'http://127.0.0.1:1', data: { type: `command-inbox:${type}`, machine: 'laptop', thread } });
+    theFrame();
+    expect(frame.allow).toBe('microphone; clipboard-write; fullscreen');
+    say('thread', 'before it spoke');
+    say('here');
+    say('thread', 'one');
+    listeners.load!();
+    say('thread', 'from the next page');
+    say('here');
+    say('thread', 'two');
+    load();
+    say('thread', 'after another load');
+    expect(opened).toEqual(['one', 'two']);
   });
 });

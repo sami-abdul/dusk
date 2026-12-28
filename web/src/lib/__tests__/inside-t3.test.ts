@@ -47,6 +47,18 @@ describe('The page in the window of T3', () => {
     expect(said).toHaveBeenCalledTimes(2);
   });
 
+  it('leaves a press on a name that nobody can read to the browser', () => {
+    vi.stubGlobal('Element', Link);
+    const { said, listeners } = pageIn('t3code://app');
+    speakToT3();
+    for (const href of ['t3code://threads/laptop/%', 't3code://threads/%ZZ/one']) {
+      const press = pressOn(href);
+      listeners.click!(press);
+      expect(press.preventDefault, href).not.toHaveBeenCalled();
+    }
+    expect(said).toHaveBeenCalledTimes(1);
+  });
+
   it('says that it is here when that window asks, and to nobody else', () => {
     const { said, listeners } = pageIn('t3code://app');
     speakToT3();

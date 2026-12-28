@@ -39,6 +39,8 @@ let frame: HTMLIFrameElement | undefined;
 let outOfSight: HTMLElement;
 let openThread: (environmentId: string, threadId: string) => void = () => {};
 let patience: number | undefined;
+/** Whether the page that was loaded last said that it is there. Another one opens no threads. */
+let answered = false;
 
 function waitForIt(ms: number) {
   window.clearTimeout(patience);
@@ -47,11 +49,13 @@ function waitForIt(ms: number) {
 
 /** Asks what the frame holds now. The browser's own error page says nothing. */
 function ask() {
+  answered = false;
   waitForIt(3_000);
   frame!.contentWindow?.postMessage({ type: "command-inbox:there" }, ADDRESS);
 }
 
 function load() {
+  answered = false;
   become("opening");
   waitForIt(15_000);
   frame!.src = ADDRESS;
@@ -61,8 +65,9 @@ function hear({ data, origin, source }: MessageEvent) {
   if (source !== frame?.contentWindow || origin !== ADDRESS) return;
   if (data?.type === "command-inbox:here") {
     window.clearTimeout(patience);
+    answered = true;
     become("here");
-  } else if (data?.type === "command-inbox:thread") {
+  } else if (answered && data?.type === "command-inbox:thread") {
     const { machine, thread } = data;
     if (typeof machine === "string" && typeof thread === "string") openThread(machine, thread);
   }
@@ -74,7 +79,7 @@ function theFrame() {
   outOfSight.hidden = true;
   frame = document.createElement("iframe");
   frame.title = COMPANION;
-  frame.allow = "microphone; clipboard-read; clipboard-write; fullscreen";
+  frame.allow = "microphone; clipboard-write; fullscreen";
   frame.className = "min-h-0 w-full flex-1 border-0";
   window.addEventListener("message", hear);
   outOfSight.append(frame);
