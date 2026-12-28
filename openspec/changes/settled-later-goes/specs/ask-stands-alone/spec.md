@@ -41,7 +41,7 @@ A new reading SHALL keep answered rows settled. The plan SHALL see each row by i
 - **WHEN** the check has no room, fails or returns an unusable answer for the first time
 - **THEN** Dusk saves the reading and shows its buttons, dates and texts. It keeps the card open, saves no verdict and retries after the usual pause
 
-#### Scenario: Two unusable answers
-- **WHEN** the ending check twice gives no usable answer about a message
+#### Scenario: A question too long to send or two unusable answers
+- **WHEN** the question exceeds 24,000 characters or the ending check twice gives no usable answer about a message
 - **THEN** the old card stays open with its buttons, no new card appears and checking stops for that version of the message, even across a restart
 - **AND** only an explicit empty quote means the check found nothing

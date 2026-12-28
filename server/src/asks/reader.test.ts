@@ -1613,6 +1613,36 @@ it('checks at most two later messages, newest first, stopping each conversation 
   expect(box.now(card).status).toBe('open');
 });
 
+it('does not retry a later question whose quoted text exceeds the limit', async () => {
+  const list = '{"size": "small", "count": "42"}\n'.repeat(210);
+  const text = 'Only the owner can unlock the shelf.';
+  const read = vi.fn(async () => ({ data: { quote: '' }, by: 'plan' }));
+  const box = inbox({ endings: { canRead: () => true, mayRead: () => () => true, candidates: () => [], read } });
+  const start = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  try {
+    const card = await shop(box, [['person', 'Both are done.'], list, list, list, list, text]);
+    await box.says((at) => ({ ...BOTH(at), items: [item(at(text), { kind: 'do' })] }));
+    expect(new AskReadings(box.store.db).discovery('shop', 'message-6', endingHash(text))).toMatchObject({ unusable: true });
+    clock.mockReturnValue(start + 3_600_000);
+    await box.look();
+    expect(box.asked).toHaveLength(1);
+    expect(read).not.toHaveBeenCalled();
+    expect(box.now(card).status).toBe('open');
+  } finally { clock.mockRestore(); }
+});
+
+it('keeps a scheduled action open when the agent reports a decision', async () => {
+  const verify = vi.fn(async () => ({ data: { pairs: [{ pair: 1, is: 'over' }] }, by: 'plan' }));
+  const box = inbox({ verify });
+  const ask = 'I will publish the new menu at 16:00 unless you object.';
+  const line = 'The menu is ready.';
+  const card = await shop(box, [line], { summary: ask, body: ask, items: [rule(ask, { deadlineAt: '2026-12-24T11:00:00Z' })] });
+  await box.says((at) => ({ guesses: [settled(1, at(line))] }));
+  expect(verify).not.toHaveBeenCalled();
+  expect(box.now(card).status).toBe('open');
+});
+
 it('keeps a later request after two unusable checks until a person answers', async () => {
   const text = 'Only the owner can unlock the shelf.';
   const read = vi.fn(async () => ({ data: { quote: 'Words from another message.' }, by: 'plan' }));

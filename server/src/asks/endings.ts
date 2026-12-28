@@ -36,7 +36,6 @@ export function endingQuestion(messages: ThreadMessage[], id: string) {
   if (!question) return null;
   const shown = question.messages.slice(-12).map(({ by, sent }) => ({ by, text: sent.text }));
   const prompt = CHECK + JSON.stringify(shown);
-  if (prompt.length > 24_000) return null;
   const verified = (quote: string) => question.messages[question.asked].sent.exactQuote(quote);
   return { prompt, verified };
 }
@@ -117,8 +116,13 @@ export class Endings {
     const thread = await one.conversation();
     if (!thread || !stillWanted()) return false;
     const question = endingQuestion(thread, id);
+    if (!question) return false;
+    if (question.prompt.length > 24_000) {
+      this.store.asksRead.remember(threadId, id, digest, null);
+      return true;
+    }
     const times = this.room();
-    if (!question || !times || !this.takeTurn(threadId)) return false;
+    if (!times || !this.takeTurn(threadId)) return false;
     this.store.setMeta(COUNTS, JSON.stringify([...times, Date.now()]));
     const answer = await this.deps.read(question.prompt, { key: 'ending\n' + key, workspace, groupId, signal: this.signal, stillWanted })
       .catch(() => ({ none: 'failed' as const }));

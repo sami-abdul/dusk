@@ -692,12 +692,12 @@ export const asksForSecretItem = ({ ask }: { ask: string }): boolean =>
   NAMED_SECRET.test(ask.trim());
 
 const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault || rule.deadlineAt) || isDecisionItemSensitive(rule) ||
-  asksForPassword([rule]) || ACCESS.test(rule.ask) || /\b(?:pay|refund)\b/i.test(rule.ask) || OBJECTION.test(rule.ask) || rule.reading?.default?.waits === false;
+  asksForPassword([rule]) || ACCESS.test(rule.ask) || /\b(?:pay|refund)\b/i.test(rule.ask) || OBJECTION.test(rule.ask.toLowerCase()) || rule.reading?.default?.waits === false;
 
 /** A quote by the agent needs a second reading for a binding row. Some rows always need the person. */
 export function checkAgentLine(question: AskQuestion, rule: NeedsOperatorItem, number: number) {
   if (!isBinding(rule) || question.isAccess || asksForPassword([rule]) || ACCESS.test(rule.ask) || asksForAccess(rule.ask)) return;
-  const acts = OBJECTION.test(rule.ask) || rule.reading?.default?.waits === false ||
+  const acts = OBJECTION.test(rule.ask.toLowerCase()) || rule.reading?.default?.waits === false ||
     (rule.hasDefault && !saysNoDefault(rule.defaultAction) && !ownDefault(rule)?.rests);
   if (acts || settlingWords(question, number, question.asked, 'verified')?.by !== 'agent') return;
   const { message: { text }, span } = question.sentences[number - 1];
