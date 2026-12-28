@@ -59,7 +59,7 @@ On a card with two or more questions the digits pick one and no longer change th
 | Key | What it does |
 |---|---|
 | `1` `…` `9` | Pick a question, on a card with two or more |
-| `D` | Choose the first answer, such as the default |
+| `D` | Choose the first answer |
 | `O` | Write your own answer |
 | `H` | Not now, and until when |
 | `⇧D` | Choose every safe default |

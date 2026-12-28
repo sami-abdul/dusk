@@ -167,6 +167,56 @@ export function onlyRests(raw: string): boolean {
         ![NAMES_A_DAY, UNTIL_SOMETHING, COMES_BY_ITSELF].some((more) => more.test(clause))));
 }
 
+/** The person says or gives something: "you decide", "your yes". "Your files are deleted" and "you lose it" are none. */
+const THEIR_WORD =
+  "(?:(?:you|the operator)(?:'ve| have| had)? (?:(?:first|either|can|do|explicitly|also) )?" +
+  '(?:say|said|answer|decid|approv|agree|confirm|repl|respond|tell|told|cho|pick|ok|want|giv|gave|ask|object|disagree|mind|let|writ|wrote|look|see|read|review|check|sign|(?:are|come|came) (?:back|here))[a-z]*\\b|' +
+  '(?:your|the operator\'s) (?:(?:next|final|clear|explicit|own|written) )?(?:yes|no|ok|okay|word|answer|reply|response|approval|decision|go|go-ahead|confirmation|choice|permission|consent|say|say-so|input|feedback|sign-off)(?=[.!;]*$| (?:is (?:here|in)|comes|arrives|on|to|for|about|here)\\b))';
+/** "Until you decide", with nothing behind it. A date, a time or "and then" there is more than waiting. */
+const UNTIL_THEY_SAY = new RegExp(`\\b(?:until|till) ${THEIR_WORD}(?!.*(?:\\d|\\b(?:and|or|then|but)\\b))[^.!?;:,]{0,60}$`, 'i');
+/** "Neither is sent without your yes" and "nothing goes out before you say so", where the first half says that nothing is done. */
+const WITHOUT_THEIR_WORD = new RegExp(`\\b(?:before|unless|without) ${THEIR_WORD}(?!.*(?:\\d|\\b(?:and|or|then|but)\\b))[^.!?;:,]{0,60}$`, 'i');
+/** What an agent does, or what happens. Only a "no" to one of these leaves all as it is: "nothing blocks it" and "no review is needed" do not. */
+const DEED =
+  '(?:(?:done|do|live|out|used?|using|mail|text|act)\\b|(?:happen|chang|send|sent|build|built|start|begin|began|begun|merg|publish|delet|remov|pay|paid|buy|bought|order|releas|deploy|mov|writ|post|book|mak|made|' +
+  'ship|push|launch|touch|shar|sign|spen|upload|install|renam|replac|creat|add|edit|updat|charg|refund|transfer|archiv|overwrit|migrat|submit|revok|rotat|grant|giv|schedul|continu|proceed|e-?mail|messag|contact|invit|print|fix|repair|draft|ask)[a-z]*\\b)';
+/** What is spoken of, where no article stands before it: "PR 12", "both pages". "Say it" and "publish what" are steps. */
+const BARE_SUBJECT = `(?!(?:say|assume|treat|mark|claim|note|explain|warn|${STEP.slice(3, -1)})\\b)(?:(?!(?:that|which|who|whom|what|where|when|while|if|as|not|is|are|am|will|it|this|they|these|those|we|i|he|she|the|an?|your|my|our)\\b)[\\w.#-]+ ){1,3}`;
+const IS = "(?:(?:is|are|gets?|will(?: be)?|goes|go|has been|have been) )?";
+/** The "no" has to be about the step itself. "Merge with no review" and "delete what is not in use" do something. */
+const NOT_DONE = new RegExp(
+  `^(?:(?:please|just|simply|then|so) )?(?:(?:do not|don't|never|not) (?:yet )?${DEED}|` +
+  `(?:neither|none|nobody|nothing)(?: (?:else|more|new|further|of (?:it|this|that|them|these|both)))? ${IS}${DEED}|` +
+  `no (?!longer\\b)(?:(?!that\\b|which\\b|who\\b)[\\w-]+ ){0,3}?(?:${IS}${DEED})|` +
+  `(?:(?:i'm|we're|it's|they're|that's) not|(?:i|we) (?:cannot|can't|can not|am not)|` +
+  `(?:(?:it|this|that|they|these|those|both|all|i|we) |(?:the|your|my|our|any|each|every) (?:(?!that\\b|which\\b|who\\b|not\\b|is\\b|are\\b)[\\w.#-]+ ){1,3}|${BARE_SUBJECT})(?:(?:is|are|will|do|does|goes|go)(?: not|n't)|won't|never)) (?:(?:yet|be|get|being) ){0,2}${DEED})`, 'i'
+);
+/** A second half tells of something else: "nothing is sent so the branch gets merged". */
+const TELLS_MORE = /\b(?:and|but|then|so|because|since|as|while|which) |:|\b(?:is|are|gets?|goes?|will|won't)\b.*\b(?:is|are|gets?|goes?|will)\b/i;
+const SAYS_NO = /\b(?:neither|none|nothing|nobody|no|not|never|cannot)\b|n't\b/i;
+/** What is not kept or stopped until then goes on or goes away. */
+const NOT_A_REST = /\b(?:stop|end|ceas|quit|rest|paus|wait|hold|held|keep|kept|leav|left|sav(?:e|ing)|stay|remain|refus|if|block|prevent|delay|cancel)[a-z]*\b/i;
+const STAYS = /^(?:(?:please|just|simply|i|we|i'll|we'll|the agent|will|and) )*(?:keep|leave)s?\b(?! up\b)|\b(?:stays?|remains?|(?:is|are) (?:kept|left))\b/i;
+/** "Keep on paying" and "keep the ads running" go on with something. */
+const GOES_ON_WITH = /\b(?!(?:(?:every|any|some|no)?thing|pending|waiting|missing|existing|building|meeting|listing|setting|heading|string|spring)\b)[a-z]+ing\b/i;
+/** Why it stays so, or what happens beside it. */
+const FOR_A_REASON = /\b(?:so|because|since|while) (?=\S)|:/i;
+
+/**
+ * Whether a default leaves all as it is for as long as the person says nothing: "keep it due today until you decide", "neither is built
+ * until you say so". Such a line is filed as a default, and answers are kept by its words, so only who shows or takes it asks this.
+ */
+export function waitsForTheirWord(raw: string | null | undefined): boolean {
+  const text = (raw ?? '').replace(/\s+/g, ' ').replace(/[\u2018\u2019]/g, "'").replace(/[*_`]/g, '').trim();
+  const [first, ...more] = text.split(/(?<=[.!?;])\s+/).map((one) => one.replace(/[\s.!;]+$/, ''));
+  if (!first || text.endsWith('…') || first.includes(',') || AGENT_ACTS.test(text) || NAMES_A_STEP.test(text)) return false;
+  const [half] = first.split(new RegExp(`\\b(?:until|till|before|unless|without) (?=${THEIR_WORD})`, 'i'));
+  const rests = SAYS_NO.test(half)
+    ? NOT_DONE.test(half) && ![TELLS_MORE, NOT_A_REST].some((more) => more.test(half)) && (UNTIL_THEY_SAY.test(first) || WITHOUT_THEIR_WORD.test(first))
+    : STAYS.test(half) && ![GOES_ON_WITH, FOR_A_REASON].some((more) => more.test(half)) && UNTIL_THEY_SAY.test(first);
+  return rests && more.every((one) => HOW_THINGS_ARE.test(one) && ![NAMES_A_DAY, UNTIL_SOMETHING, COMES_BY_ITSELF].some((other) => other.test(one)));
+}
+
 /** "n/a", "tbd", "no default" and a bare "none" or "nothing" say that there is none. */
 const SAYS_NONE = /^(?:(?:n\s*\/\s*a|not applicable|tbd|to\s+be\s+(?:decided|determined)|undecided|no default)\b|(?:none|nothing)[.!;,:\s]*$)/;
 
@@ -181,14 +231,15 @@ export interface OwnDefault {
 }
 
 /**
- * A default that names no step to approve, such as "wait" or "none, because main is red". The person can agree with it
- * all the same. Null when the default is a step, and when there is none.
+ * A default that names no step to approve, such as "wait", "none, because main is red" or "keep it until you decide". One that
+ * rests is no choice, and the page has no button for it. Null when the default is a step, and when there is none.
  */
 export function ownDefault(item: Pick<NeedsOperatorItem, 'hasDefault' | 'defaultAction' | 'defaultNote'>): OwnDefault | null {
   const line = item.hasDefault ? item.defaultAction.trim() : '';
   const text = line || (item.defaultNote ?? '').trim();
-  if (!text || proposedDefaultAction(line) || saysNoDefault(text)) return null;
-  return { text, rests: onlyRests(text) };
+  const waits = waitsForTheirWord(text);
+  if (!text || (proposedDefaultAction(line) && !waits) || saysNoDefault(text)) return null;
+  return { text, rests: waits || onlyRests(text) };
 }
 
 /** What the agent reads when the person agrees with its default to wait. It never says that something was done. */

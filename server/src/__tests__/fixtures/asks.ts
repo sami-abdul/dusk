@@ -16,7 +16,7 @@ type Item = PlanAnswer['items'][number];
 export type At = (words: string, last?: string) => number[];
 
 export const item = (lines: number[], more: Partial<Item> = {}): Item => ({
-  kind: 'ask', ask: 'Shall it go on?', about: '', lines, part: '', guesses: [], answers: [], words: false, default: [], brings: [], needed: [], urgency: 'normal', ...more,
+  kind: 'ask', ask: 'Shall it go on?', about: '', lines, part: '', guesses: [], answers: [], recommends: [], words: false, default: [], brings: [], needed: [], urgency: 'normal', ...more,
 });
 export const when = ([line, ...more]: number[], day: string, time = '', is: 'by' | 'from' = 'by'): Item['needed'] => [{ is, day, line, time, more }];
 
