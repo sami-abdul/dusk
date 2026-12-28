@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { T3_WINDOW } from '@dusk/shared/types';
 import { createApp } from '../index.js';
 import { apiRoutes } from './api-routes.js';
 
@@ -36,9 +37,18 @@ afterEach(async () => {
 });
 
 describe('Pages of other sites', () => {
-  it('can show nothing of Dusk in a frame', async () => {
+  it('can show nothing of Dusk in a frame, and T3\'s desktop app its page alone', async () => {
+    for (const url of ['/', '/index.html', '/workstreams', '/?card=one']) {
+      const page = await app.inject({ url, headers: { host: '127.0.0.1:8471' } });
+      expect(page.statusCode, url).toBe(200);
+      // One address and no list: neither http, https, file, a whole scheme nor another program is in it.
+      expect(page.headers['content-security-policy'], url).toBe(`frame-src 'none'; frame-ancestors ${T3_WINDOW}`);
+      // For a browser that does not know the line above.
+      expect(page.headers['x-frame-options'], url).toBe('DENY');
+      expect(page.headers['cross-origin-resource-policy'], url).toBe('same-origin');
+    }
     for (const [url, status] of [
-      ['/', 200], ['/index.html', 200], ['/workstreams', 200], ['/assets/index-abc12345.js', 200], ['/assets/gone.js', 404],
+      ['/assets/index-abc12345.js', 200], ['/assets/gone.js', 404],
       ['/api/health', 200], ['/api/snapshot', 200], ['/api/none', 404], ['/api/media?path=/none.svg', 404],
       ['/api/connectors/linear/sign-in/return', 400], ['/api/connectors/linear/oauth/callback', 400],
     ] as const) {

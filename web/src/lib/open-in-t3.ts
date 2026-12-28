@@ -2,6 +2,7 @@ import { createContext, useContext } from 'react';
 import { BRAND } from '@dusk/shared/brand';
 import { isPhone, T3_ON_THE_WEB, type OpenInT3, type RouteKind, type T3Health } from '@dusk/shared/types';
 import { onDuskComputer } from './dusk-computer';
+import { openInThisWindow } from './inside-t3';
 import { thisDevice } from './this-device';
 
 /*
@@ -55,7 +56,7 @@ export interface ThreadLink {
 /** Opens it as a press on a link does. */
 export function follow({ href, target }: ThreadLink): void {
   if (target) window.open(href, target, 'noopener,noreferrer');
-  else window.location.assign(href);
+  else if (!openInThisWindow(href)) window.location.assign(href);
 }
 
 export interface OpenThread {
