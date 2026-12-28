@@ -41,9 +41,9 @@ export function whatsappPlaces(intake: Pick<WhatsAppIntake, 'isChosen' | 'find' 
             title: chat.kind === 'group' ? `${chat.name} (group)` : chat.name, url: null,
             gaps: [
               ...(at >= LINES_BEFORE ? [{ after: -Infinity, upTo: timeOf(messages[0].sentAt, Infinity) }] : []),
-              // One of the same second as the last one can be missing too.
               // Nobody can say what came before one without a time.
               ...(undated.length >= LINES_BEFORE || messages[at].sentAt === null ? [ANYWHERE] : []),
+              // One of the same second as the last one can be missing too.
               ...(messages.length > at + LINES_BEHIND ? [{ after: timeOf(messages.at(-1)!.sentAt, -Infinity) - 1, upTo: Infinity }] : []),
             ],
             lines: [...messages.map(({ fromMe, sender, text, sentAt }, index): Line => ({

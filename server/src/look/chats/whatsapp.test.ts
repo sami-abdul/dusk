@@ -142,6 +142,19 @@ describe('WhatsApp in a look', () => {
     expect(whatsappPlaces(intake, whose)(cardOf('hidden'))).toEqual([]);
   });
 
+  it('keeps back what somebody of another client wrote in a group that names none', async () => {
+    const file = write([[3, 0, 'Production is up.', 0, 1], [3, 0, 'Production is down.', 0, 2]]);
+    choose(CONTOSO);
+    const inGroup = async (name: string) => {
+      const db = new DatabaseSync(file);
+      db.exec(`UPDATE ZWACHATSESSION SET ZPARTNERNAME = '${name}' WHERE Z_PK = 3; INSERT OR REPLACE INTO ZWAGROUPMEMBER VALUES (2, '15550100010@s.whatsapp.net', 'Lee Contoso', 'Lee')`);
+      db.close();
+      return (await place().search('production', never)).hits.map(({ who }) => who).toSorted();
+    };
+    expect(await inGroup('Launch')).toEqual(['Dana Reyes']);
+    expect(await inGroup('Northwind launch')).toEqual(['Dana Reyes', 'Lee Contoso']);
+  });
+
   it('shows no code, no password and no answer to a question for one', async () => {
     write([
       [1, 0, '482 913 is your code for Northwind Bank. Production stays up.'], ...small(1, 12),

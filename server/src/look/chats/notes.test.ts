@@ -98,11 +98,11 @@ describe('the notes in a look', () => {
   });
 
   it('counts the subject of each message of Missive', async () => {
-    const messages = (subject: string) => json({ messages: [
-      { id: '1', subject, body: '', delivered_at: 1_770_000_000, from_field: { address: 'kim@northwind.example' } }, { id: '2', subject: 'Shop', body: ANSWER, delivered_at: 1_770_000_100, from_field: { address: 'me@studio.example' } },
+    const messages = (subject: string, own: string) => json({ messages: [
+      { id: '1', subject, body: '', delivered_at: 1_770_000_000, from_field: { address: 'kim@northwind.example' } }, { id: '2', subject: own, body: ANSWER, delivered_at: 1_770_000_100, from_field: { address: 'me@studio.example' } },
     ] });
-    for (const [subject, hits] of [[QUESTION, 0], ['Shop', 1]] as const) {
-      write('2026-03-02-shop-missive-101500.md', `---\ntitle: "Shop"\nsource: missive\n---\n\n${messages(subject)}\n`);
+    for (const [subject, own, hits] of [[QUESTION, 'Shop', 0], ['Shop', QUESTION, 0], ['Shop', 'Shop', 1]] as const) {
+      write('2026-03-02-shop-missive-101500.md', `---\ntitle: "Shop"\nsource: missive\n---\n\n${messages(subject, own)}\n`);
       expect(await shown()).toBe(hits);
     }
   });

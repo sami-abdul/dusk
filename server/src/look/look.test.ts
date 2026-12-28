@@ -587,6 +587,22 @@ describe('what may no longer be shown', () => {
     expect(prompts.at(-1)).not.toContain('what runs in production');
   });
 
+  it('is a reason to ask the plan again when the look comes back to a place that is still being read', async () => {
+    const { state, chat } = chosen();
+    const slow = placeOf('slow', 'Slow', []);
+    const reading = { ...slow, search: async (find: string, signal: AbortSignal) => ({ ...await slow.search(find, signal), more: true, againMs: 7_000 }) };
+    const { prompts, run } = lookOf([placeOf(THREAD, 'Thread', []), chat, reading], (_, step) => (step === 1 ? search('production terms') : step === 2 ? search('terms') : ABSENT));
+    await expect(run()).rejects.toBeInstanceOf(LookWaits);
+    const asked = prompts.length;
+    await expect(run()).rejects.toBeInstanceOf(LookWaits);
+    expect(prompts).toHaveLength(asked);
+    state.isChosen = false;
+    await expect(run()).rejects.toBeInstanceOf(LookWaits);
+    expect(prompts.length).toBeGreaterThan(asked);
+    expect(prompts[asked - 1]).toContain('what runs in production');
+    expect(prompts.slice(asked).join()).not.toContain('what runs in production');
+  });
+
   it('ends the reading of a place as soon as the look has its answer', async () => {
     let own: AbortSignal | undefined;
     const slow = { ...placeOf('slow', 'Slow', []), search: async (_: string, signal: AbortSignal) => { own = signal; throw new PlaceUnread('Slow could not be read.'); } };

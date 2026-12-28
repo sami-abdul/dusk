@@ -57,6 +57,11 @@ describe('a mail', () => {
     expect(heldIn({ title: null, url: null, lines }, ['plan'])).toHaveLength(14);
   });
 
+  it('keeps back a mail that ends within a quote', () => {
+    const mail = { id: 'a', by: 'other' as const, who: 'Kim', at: null, own: 'It is in production.', quotes: [{ who: 'Robin Vale', text: 'Which one of' }] };
+    expect([false, true].map((isCut) => heldIn(talkOfMails([{ ...mail, isCut }], null, null).talk, ['production']).length)).toEqual([1, 0]);
+  });
+
   it('stands for nothing when it says nothing of its own', () => {
     const { talk, at } = talkOfMails([
       { id: 'a', by: 'other', who: 'Lee', at: null, own: '', quotes: [] }, { id: 'b', by: 'other', who: 'Kim', at: null, own: 'Fine.', quotes: [] },
@@ -163,6 +168,13 @@ describe('Outlook in a look', () => {
   it('counts a conversation of too many mails as not read', async () => {
     const long = Array.from({ length: 320 }, (_, n) => ({ id: `m${n}`, conversation: 'c', text: `Production note ${n}`, at: new Date(Date.parse(FIRST) + n * 60_000).toISOString() }));
     expect(await place(graph(long)).search('production', never)).toMatchObject({ hits: [], incomplete: 'the older messages' });
+  });
+
+  it('counts the subject above a quote that has no words', async () => {
+    const find = async (subject: string) => (await placeOf(outlookPlaces(() => graph([
+      { id: 'm1', conversation: 'c1', at: '2026-02-11T09:30:00Z', text: `harbour-7-lamp for production\n\nFrom: Robin Vale\nSubject: ${subject}` },
+    ]), whose)).search('production', never)).hits.length;
+    expect([await find('The shop'), await find("What's the password for the shop?")]).toEqual([1, 0]);
   });
 
   it('knows a question that lies in the trash or in a subject, and one of the same second', async () => {

@@ -281,6 +281,12 @@ describe('Slack in a look', () => {
     expect(account.asked.filter((path) => path.startsWith('conversations.replies'))).toHaveLength(1);
   });
 
+  it('shows the first message of a page that has ten before it, and none before that', async () => {
+    const said = chatter(40).map((one, n) => (n === 34 || n === 35 ? { ...one, text: `Production runs on harbour ${n}` } : one));
+    const { hits } = await placeOf(placesOf(slack([{ id: 'C1', name: 'shop', said }], { page: 15 }))).search('production', never);
+    expect(hits.map(({ around }) => around)).toEqual([expect.stringContaining('harbour 35')]);
+  });
+
   it('keeps back a message whose question is on an older page, also when a thread brought many newer ones', async () => {
     const replies = Array.from({ length: 12 }, () => ({ user: 'U3', text: 'Noted.' }));
     const said: Said[] = [{ user: 'U1', text: PASSWORD }, { user: 'U3', text: 'Notes', replies }, { user: 'U2', text: 'harbour-7-lamp for production' }];
