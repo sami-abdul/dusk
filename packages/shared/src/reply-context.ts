@@ -125,6 +125,8 @@ const ASKS_LINE = /^\W*Needs operator\W*:/i;
 const LIST_LINE = /^\s*(?:[-*\u2022]|\d{1,2}[.)])\s/;
 const isList = (rows: string[]): boolean => LIST_LINE.test(rows[0]) && rows.every((row) => LIST_LINE.test(row) || /^\s/.test(row));
 const RULE = /^\s*([-*_])(?:\s*\1){2,}\s*$/;
+/** No letter of any script stands behind the colon. */
+const ENDS_WITH_COLON = /:[^\p{L}\p{N}_:]*$/u;
 /** What stands below a line with a colon is the agent's own only where that line says so. */
 const OWN_ABOVE = /\b(?:I|my|we|our|recommend\w*|recommendation|suggest\w*|proposal|plan|result|status|summary|next|options?|why|changes?|in short|problem|reason|background)\b/i;
 const OTHERS_ABOVE = /\b(?:wrote|writes?|said|says|asked|asks|replied|answered|sent|e-?mail|mail|message|letter|reply|text|draft|quote|note|post|schrieb|schreibt|sagte|fragte|nachricht|brief|entwurf)\b/i;
@@ -175,7 +177,7 @@ function ownParagraphs(message: string): string[][] {
     else if (isBlock || others) continue;
     else if (rows.some((row) => LETTER.test(row))) others = 'rest';
     else {
-      const colon = rows.findIndex((row) => /:\W*$/.test(row) && (OTHERS_ABOVE.test(row) || !OWN_ABOVE.test(row)));
+      const colon = rows.findIndex((row) => ENDS_WITH_COLON.test(row) && (OTHERS_ABOVE.test(row) || !OWN_ABOVE.test(row)));
       const below = colon < 0 ? undefined : rows[colon + 1];
       const isOthers = colon >= 0 && OTHERS_ABOVE.test(rows[colon]);
       const said = (below === undefined || (LIST_LINE.test(below) && !isOthers) ? rows : rows.slice(0, colon + 1)).filter((row) => !/^\s*[>|]/.test(row));

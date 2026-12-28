@@ -104,6 +104,7 @@ describe('the line above a reply', () => {
 
   it('has the agent\'s own words below its own headline, and nothing where there are none', () => {
     expect(line(card([item(GO)], { body: closing(`My recommendation:\n\n${SHOP}`) }), [0])).toContain(`About: ${SHOP}`);
+    expect(line(card([item(GO)], { body: closing(`Итог: проверено.\n\n${SHOP}`) }), [0])).toContain(`About: ${SHOP}`);
     expect(line(card([item(GO)], { body: closing('Done.') }), [0])).toBe(`[Re: ${GO} | ${FROM}]`);
     expect(line(card([item(GO)]), [0])).toBe(`[Re: ${GO} | ${FROM}]`);
   });
