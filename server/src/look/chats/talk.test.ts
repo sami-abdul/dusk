@@ -180,11 +180,22 @@ describe('a code', () => {
   });
 });
 
-it('gives everything else a turn while it reads a long text', async () => {
-  const text = `production\n${'08:15 ok\n'.repeat(30_000)}`;
+it('gives everything else a turn before and behind each text whose reading took a moment', async () => {
+  // The clock moves by itself here, so it is the same on a slow and on a fast machine.
+  let time = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => (time += 50));
   let turnsOfOthers = 0;
-  const others = setInterval(() => { turnsOfOthers += 1; }, 1);
-  await search(talkOf(Array.from({ length: 4 }, () => text)));
-  clearInterval(others);
-  expect(turnsOfOthers).toBeGreaterThan(3);
+  let next: NodeJS.Immediate;
+  const others = () => {
+    turnsOfOthers += 1;
+    next = setImmediate(others);
+  };
+  next = setImmediate(others);
+  try {
+    expect(await shown(talkOf(['production 1', 'production 2', 'production 3', 'production 4']))).toHaveLength(4);
+  } finally {
+    clearImmediate(next);
+    clock.mockRestore();
+  }
+  expect(turnsOfOthers).toBe(2 * 4);
 });
