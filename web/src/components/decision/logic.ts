@@ -941,7 +941,7 @@ export function selectionFor(row: RowModel, answer: Answer, draft: DecisionDraft
   const seen = {
     expectedAsk: entry?.baseAsk ?? rowAskText(row),
     expectedContext: entry?.baseContext ?? rowContextText(row),
-    ...(row.reading && { expectedQuote: row.reading.quote }),
+    ...(row.reading && { expectedQuote: row.reading.quote, ...(row.reading.place !== undefined && { expectedPlace: row.reading.place }) }),
     ...(expectedHash && { expectedItemHash: expectedHash }),
     // What the person says here counts more than their earlier words that settled it.
     expectedPriorAnsweredAt: settledByWords(row) ? rowRevision(row)

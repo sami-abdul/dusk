@@ -136,6 +136,11 @@ export interface AskItem {
   wrote?: string;
   /** Which one it is of those with the same words, from 1 on, so that no two items of a card have the same `itemPrefix`. */
   nth?: number;
+  /**
+   * Which of the places in the message that hold these words it is from, from 1 on, or 0 when nobody can say. An answer brings it back,
+   * so that it never goes to another question with the same words. Code sets it when a card is shown, and it is not kept.
+   */
+  place?: number;
   /** It wants words or a value, which no button can give, also beside something to do: "Press it and tell me if it is any good." */
   open: boolean;
   /** Up to four, in the order of the message. */

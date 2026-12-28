@@ -155,6 +155,67 @@ it('lets a line of the note with the number of a question count more than what w
   expect(quotes(await d.card(), 'items')).toEqual([FRAME]);
 });
 
+/** The hall and the barn, which the agent asks about in the same words. */
+const SAME = 'Which day and which colour?';
+type Halves = [name: string, list: string, line: string, starts: string[]];
+const TWICE: Halves[] = [
+  ['their numbers', `The hall:\n1. ${SAME}\nThe barn:\n2. ${SAME}`, `2, “${SAME}”: `, ['1. Which', '2. Which']],
+  ['their order', `1. The hall is next. ${SAME}\n2. The barn is later. ${SAME}`, `On “${SAME}” (2): `, ['The hall is', 'The barn is']],
+];
+describe.each(['a paired machine', 'this computer'] as const)('words that the message holds twice, on a card of %s', { timeout: 60_000 }, (where) => {
+  const needs = (list: string): Said => ({ ...ASKS, text: `NEEDS YOU\nNeeds operator:\n${list}\nDefault: wait` });
+  /** The question of each place, as one or in these parts. */
+  const asking = (starts: string[], parts = ['']): Cut => (say) => starts.flatMap((start, at) => {
+    const line = say(start).map((one) => (start.includes('Which') ? one : one + 1));
+    return parts.map((words) => item(line, { part: words, guesses: [at + 1], ask: `${words || 'Both'} for the ${at ? 'barn' : 'hall'}?`, words: true }));
+  });
+
+  it.each(TWICE)('get their answer at the place that the person saw, by %s', async (_, list, line, starts) => {
+    const d = await readTwice(where, asking(starts), asking(starts, ['Which day', 'which colour']), needs(list));
+    const barn = { index: placeOf(d.shown, 'barn') };
+    const settled = (card: InboxCard, of: 'items' | 'held') => Object.keys((card.metadata.answeredDecisions as Record<string, object>)[of]).map((index) => card.items[Number(index)].ask).sort();
+    // Neither a page that says nothing of the place nor one that cannot tell it has it sent.
+    for (const expectedPlace of [undefined, 0]) expect(await d.decideOn(d.shown, { ...barn, ...TYPED, expectedPlace })).toMatch(/^409: /);
+    expect(await d.decideOn(d.shown, { ...barn, ...TYPED })).toBe('sent');
+    expect(lastSent(d)).toBe(`${line}Answer: Take the first one.`);
+    expect(settled(await d.card(), 'items')).toEqual(['Which day for the barn?', 'which colour for the barn?']);
+    d.resets();
+    expect(await d.decideOn(d.shown, { ...barn, ...PUT_OFF })).toBe('sent');
+    expect(settled(await d.card(), 'held')).toEqual(['Which day for the barn?', 'which colour for the barn?']);
+    expect(d.sent()).toHaveLength(2);
+  });
+
+  const COLOUR = 'Which colour?';
+  const THREE = needs(`1. Pick a name, and pick a day.\n2. The hall is next. ${COLOUR} The barn is later. ${COLOUR} The shed is last. ${COLOUR}`);
+  const colour = (say: At, of: string, guess: number, ask = 'Which colour for the') => item(say(`The ${of} is`).map((one) => one + 1), { guesses: [guess], ask: `${ask} ${of}?`, words: true });
+  const name = (say: At, words: string, guesses: number[]) => item(say('Pick a name'), { part: words, guesses, ask: words || 'Pick a name and a day.', words: true });
+
+  it('get it also when a question before them went, and the next one has their place in the list', async () => {
+    const d = await readTwice(where, (say) => [name(say, 'Pick a name', [1]), name(say, 'pick a day', []), ...['hall', 'barn', 'shed'].map((of) => colour(say, of, 2))],
+      (say) => [name(say, '', [1, 3]), ...['hall', 'barn', 'shed'].map((of, at) => ({ ...colour(say, of, [2, 4, 5][at], 'Pick a colour for the'), kind: 'do' as const }))], THREE);
+    expect(await d.decideOn(d.shown, { index: placeOf(d.shown, 'barn'), ...TYPED })).toBe('sent');
+    expect(lastSent(d)).toBe(`On “${COLOUR}” (2): Answer: Take the first one.`);
+    const { items, metadata } = await d.card();
+    expect(Object.keys((metadata.answeredDecisions as { items: object }).items).map((index) => items[Number(index)].ask)).toEqual(['Pick a colour for the barn?']);
+  });
+
+  it('get none while the plan had left out one of them, since nobody can tell which it was', async () => {
+    const d = await readTwice(where, (say) => [name(say, '', [1]), colour(say, 'hall', 2), colour(say, 'shed', 2)],
+      (say) => [name(say, '', [1]), colour(say, 'hall', 2, 'Pick a colour for the'), colour(say, 'barn', 0), colour(say, 'shed', 3, 'Pick a colour for the')].map((one) => ({ ...one, guesses: one.guesses.filter(Boolean) })), THREE);
+    expect(d.shown.items.map(({ reading }) => reading?.place)).toEqual([undefined, 0, 0]);
+    for (const given of [TYPED, PUT_OFF]) expect(await d.decideOn(d.shown, { index: placeOf(d.shown, 'shed'), ...given })).toMatch(/^409: /);
+    expect(d.sent()).toEqual([]);
+  });
+});
+
+it.each(['a paired machine', 'this computer'] as const)('is refused for a part on %s once the agent changed its text, also where that still has the words', { timeout: 60_000 }, async (where) => {
+  const d = await readTwice(where, PARTS, JOINED);
+  const now = new Date().toISOString();
+  d.holds({ ...LIST, text: `Nora chose for me: ${LINE}\n\nNEEDS YOU\nNeeds operator:\n1. ${DAY}\nDefault: wait`, createdAt: now, updatedAt: now });
+  for (const words of ['epic', 'frame']) expect(await d.decideOn(d.shown, { index: placeOf(d.shown, words), ...TYPED })).toMatch(/^409: /);
+  expect(d.sent()).toEqual([]);
+});
+
 it('leaves a question for a password to its own rules', { timeout: 60_000 }, async () => {
   // A plan never cuts one of these, so only what the agent wrote can differ.
   const d = await shop('a paired machine', false, { ...LIST, text: LIST.text.replace(LINE, `Send me the password of the shop, and ${FRAME}.`) });

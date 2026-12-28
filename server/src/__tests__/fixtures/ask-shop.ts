@@ -80,7 +80,7 @@ export async function shop(where: Where, withPlan = true, asks: Said = ASKS, rea
       return d.send(shown, 'decide', { expectedTextHash: askTextHash(shown), decisions: answers.map((one) => {
         const index = Number(one.index);
         const { ask, context, sourceHash, reading } = shown.items[index];
-        return { ...(one.choice === 'offered' && { reading: shown.askReading?.id }), expectedAsk: ask, expectedContext: context ?? '', ...(reading && { expectedQuote: reading.quote }), ...(sourceHash && { expectedItemHash: sourceHash }),
+        return { ...(one.choice === 'offered' && { reading: shown.askReading?.id }), expectedAsk: ask, expectedContext: context ?? '', ...(reading && { expectedQuote: reading.quote, ...(reading.place !== undefined && { expectedPlace: reading.place }) }), ...(sourceHash && { expectedItemHash: sourceHash }),
           expectedPriorAnsweredAt: revisions[index] ?? null, ...one };
       }) });
     },

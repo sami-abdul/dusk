@@ -824,6 +824,48 @@ describe('Send, after words of the person were refused', () => {
     expect(outgoing()).toMatchObject([{ request: { options: { decisions: [{ expectedQuote: 'a date for the frame' }] } } }]);
   });
 
+  it('never shows what was typed for a password in a notice, and still offers the rest', async () => {
+    const asked = linked({ items: [item('Send me the password of the shop.', ''), item('Which day?', '')], body: 'Send me the password of the shop. Which day?' });
+    const said = () => JSON.stringify([cardToast.success, cardToast.info, cardToast.warning].flatMap((one) => vi.mocked(one).mock.calls));
+    await show(asked);
+    await type(0, 'first-word');
+    await type(1, 'Friday');
+    await sendAll();
+    await refuse();
+    await type(0, 'second-word');
+    await type(1, 'Monday');
+    await sendAll();
+    expect(outgoing().map(({ replaced }) => replaced)).toEqual(['Friday']);
+    // The same when the notice brings one back.
+    await refuse();
+    await type(0, 'third-word');
+    await type(1, 'Monday');
+    await write('Look at the door too.');
+    expect(await sendAll()).toBe(true);
+    await refuse();
+    await type(0, 'fourth-word');
+    expect(await sendAll()).toBe(false);
+    await bringBack();
+    expect(box()).toEqual({ note: 'Look at the door too.', choices: [[0, 'override', 'fourth-word'], [1, 'override', 'Monday']] });
+    expect(said()).not.toMatch(/(?:first|second|third|fourth)-word/);
+  });
+
+  it('takes a question with the same words at another place in the message for another one', async () => {
+    const asks = (...places: [ask: string, place: number][]) => linked({ items: places.map(([ask, place]) =>
+      ({ ...item(ask, ''), reading: { kind: 'ask', quote: 'Which colour?', nth: place, place, open: true, answers: [], number: null, default: null, brings: [], missing: null, about: '' } }) as never) });
+    let now = 10_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => (now += LOOK_MS));
+    await show(asks(['The hall?', 1], ['The barn?', 2], ['The shed?', 3]));
+    await refused('Red', 1);
+    expect(outgoing()).toMatchObject([{ request: { options: { decisions: [{ expectedQuote: 'Which colour?', expectedPlace: 2 }] } } }]);
+    // The barn has another place in the list by now, and the shed has its old one.
+    await show(asks(['The barn?', 2], ['The shed?', 3]));
+    expect([...pane.standing.keys()]).toEqual([0]);
+    await type(1, 'Blue');
+    await sendAll();
+    expect(outgoing().map(saidIn)).toEqual([['1: Red'], ['1: Blue']]);
+  });
+
   it('never calls a button sent for a part of a question whose whole answer is on its way', async () => {
     const [EPIC, FRAME] = ['A date for the epic', 'a date for the frame'];
     const part = (ask: string, quote: string) => ({ ...item(ask, ''), reading: { kind: 'ask', quote, open: true, answers: [], number: 1, default: null, brings: [], missing: null, about: '' } }) as never;

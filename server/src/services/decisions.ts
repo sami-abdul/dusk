@@ -51,6 +51,8 @@ export interface DecisionRequestPayload {
   mayMove?: boolean;
   /** Answers to words of the agent that the card shows as other questions by now. Never from a page. */
   named?: readonly NamedAnswer[];
+  /** One of the answers found its question by the agent's words, so it goes to no other text of the message. Never from a page. */
+  onlyThisText?: true;
 }
 
 /** An answer in the person's own words, or "Not now", to something that is no question of its own any more. */

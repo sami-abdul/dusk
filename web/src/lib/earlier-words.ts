@@ -11,12 +11,25 @@ const plain = (words = ''): string => ` ${words.toLowerCase().replace(/[^\p{L}\p
  * The questions of the card that an answer is about by now. A plan can have cut the agent's message another way since it was
  * given, and then these are the questions that lie within its words, or that its words lie within.
  */
-export function aboutNow({ index, expectedQuote, expectedAsk }: DecisionSelection, items: InboxCard['items']): number[] {
+export function aboutNow({ index, expectedQuote, expectedPlace, expectedAsk }: DecisionSelection, items: InboxCard['items']): number[] {
   const seen = plain(expectedQuote ?? expectedAsk);
   const asks = items.map(({ ask, reading }) => plain(reading?.quote ?? ask));
-  if (!seen.trim() || asks[index] === seen) return [index];
+  const isIt = (at: number) => asks[at] === seen && items[at].reading?.place === expectedPlace;
+  if (!seen.trim() || isIt(index)) return [index];
+  // The same words can stand at several places, and then the place tells the question.
+  const moved = expectedPlace ? asks.findIndex((_, at) => isIt(at)) : -1;
+  if (moved >= 0) return [moved];
   const about = asks.flatMap((ask, at) => (ask.trim() && (seen.includes(ask) || ask.includes(seen)) ? [at] : []));
   return about.length > 0 ? about : [index];
+}
+
+/** Wider than what the server takes for such a question: a password in a notice is worse than words that nobody can copy there. */
+const NAMES_SECRET = /pass(?:word|phrase|code|key|wort)|kennwort|(?<![\p{L}])(?:passwd|pwd|pw|pass|keys?|codes?|tokens?|secrets?|credentials?|2fa|mfa|otp|pins?|log[\s-]?ins?|sign[\s-]?ins?)(?!\p{L})|(?:schlüssel|codes?|daten)(?!\p{L})/iu;
+
+/** What the person typed in these answers, for a notice. Nothing that was typed for a password, a key or a code. */
+export function typedIn(answers: readonly DecisionSelection[], items: InboxCard['items']): (string | undefined)[] {
+  return answers.filter((one) => ![one.expectedQuote, one.expectedAsk, ...aboutNow(one, items).flatMap((at) => [items[at]?.ask, items[at]?.reading?.quote])]
+    .some((words) => words && NAMES_SECRET.test(words))).map(({ overrideText }) => overrideText);
 }
 
 /** Those of the older texts, oldest first, that none of the newer ones has. */

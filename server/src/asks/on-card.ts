@@ -1,23 +1,30 @@
 import { createHash } from 'node:crypto';
 import { hashDecisionItem } from '@dusk/shared/decisions';
 import type { AskItem, AskRead, InboxCard, NeedsOperatorItem } from '@dusk/shared/types';
+import { stripMaskedMarkdownLinks } from '../collectors/t3-sign-in-links.js';
 import { extractDecisionProgress, withTheirDays } from '../services/decisions.js';
 import { agentsWords, type AgentsWords, type FiledAsk, type PlanRow } from './agents-words.js';
 import { allItems, asksOf, laidOn, PLAIN, whatSays, type FoundItem, type LaidReading, type ReadWords } from './laid.js';
+import { standingIn } from './places.js';
 import { asksForSecret, defaultOfRule, type ReadAsk } from './reading.js';
 import { loose, plainWords } from './words.js';
 
 /** For so many cards they are kept, the ones wanted last. */
 const MOST_KEPT = 300;
-const kept = new Map<string, AgentsWords[]>();
-/** The agent's words for the rows of a card. Every look at the inbox wants the same ones, and they take a millisecond a card. */
-function wordsBeside(...asked: Parameters<typeof agentsWords>): AgentsWords[] {
-  const key = JSON.stringify(asked);
-  const words = kept.get(key) ?? agentsWords(...asked);
-  kept.delete(key);
-  if (kept.set(key, words).size > MOST_KEPT) kept.delete(kept.keys().next().value!);
-  return words;
+/** Every look at the inbox wants the same of a card, and it takes a millisecond a card. */
+function remembered<Asked extends unknown[], Found>(find: (...asked: Asked) => Found): (...asked: Asked) => Found {
+  const kept = new Map<string, Found>();
+  return (...asked) => {
+    const key = JSON.stringify(asked);
+    const found = kept.get(key) ?? find(...asked);
+    kept.delete(key);
+    if (kept.set(key, found).size > MOST_KEPT) kept.delete(kept.keys().next().value!);
+    return found;
+  };
 }
+/** The agent's words for the rows of a card. */
+const wordsBeside: (...asked: Parameters<typeof agentsWords>) => AgentsWords[] = remembered(agentsWords);
+const placesIn = remembered((body: string, items: NeedsOperatorItem[]) => standingIn(body, items).map(({ place }) => place));
 /** The places of items, those that wait before those that have an answer. */
 const waitingFirst = (places: Iterable<number>, answered: Record<string, unknown>) =>
   [...places].sort((a, b) => Number(Boolean(answered[a])) - Number(Boolean(answered[b])));
@@ -44,6 +51,11 @@ export function withReading(card: InboxCard): InboxCard {
   wordsBeside(filed, rows, own > 0).forEach(({ context, wrote }, place) => {
     const { [read[place]]: item } = items;
     items[read[place]] = { ...item, context: context || undefined, reading: { ...item.reading!, ...(wrote && { wrote }) } };
+  });
+  // The words of a plan can change with each reading, so the places go by those of the agent.
+  placesIn(stripMaskedMarkdownLinks(card.body), allItems(card)).forEach((place, index) => {
+    const { reading } = items[index];
+    if (reading && place !== undefined) items[index] = { ...items[index], reading: { ...reading, place } };
   });
   const { id, title, by, at } = laid;
   const facts = card.metadata.askRead as AskRead | undefined;

@@ -17,7 +17,7 @@ import type { DecisionDraftState } from '@/components/decision/useDecisionDraft'
 import type { AgentStart, DecisionSelection, ExpectedReplyItem, ReplyAttachment } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { fileKey } from '@/lib/draft-store';
-import { aboutNow, notIn, offersCopy } from '@/lib/earlier-words';
+import { aboutNow, notIn, offersCopy, typedIn } from '@/lib/earlier-words';
 import type { Source } from '@/lib/environments-api';
 import { isFinishedCard } from '@/lib/finished-card';
 import { askOf, filesOf, isHeld, putBack, send as keepMessage, take, useOutgoing, type Outgoing } from '@/lib/outgoing';
@@ -133,7 +133,7 @@ function besideBox(message: Outgoing, { rows, note }: DecisionDraft, card: Inbox
       ...message, draft: JSON.stringify({ ...stored, rows: Object.fromEntries(left) }),
       request: { ...request, options: { ...request.options, decisions: decisions.filter((one) => !isDouble(one)) } },
     },
-    older: notIn([note, ...Object.values(rows).map(({ text }) => text)], doubled.map(({ overrideText }) => overrideText)),
+    older: notIn([note, ...Object.values(rows).map(({ text }) => text)], typedIn(doubled, card.items)),
   };
 }
 

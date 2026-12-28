@@ -1385,8 +1385,8 @@ export async function createApp(opts?: {
       confirmSent?: boolean;
       /** The places of the items whose answer goes by what a plan read of them. The message still has to say that. */
       read?: number[];
-      /** The words of the agent that an answer names. */
-      names?: NeedsOperatorItem[];
+      /** An answer found its question by the agent's words, so it is for this very text of the message. */
+      onlyThisText?: boolean;
     }
   ): Promise<boolean> {
     if (!card.threadId || !card.askMessageId || card.sourceRef !== `t3:${card.threadId}`) {
@@ -1479,9 +1479,7 @@ export async function createApp(opts?: {
     const says = whatSays(bodyText);
     const asked = allItems(card);
     const gone = bodyText === card.body ? undefined : opts.read?.find((index) => !says(asked[index]));
-    // An answer names the words of a link without its address.
-    const saysNamed = whatSays(stripMaskedMarkdownLinks(bodyText));
-    if (bodyText !== card.body && opts.names?.some((one) => !saysNamed(one))) {
+    if (bodyText !== card.body && opts.onlyThisText) {
       reply.code(409).send({ error: 'The agent changed its questions meanwhile. Look at them again before you send.', dispatchFailedBeforeDelivery: true });
       return true;
     }
@@ -3959,7 +3957,7 @@ export async function createApp(opts?: {
             selectedIndices: body.decisions.map(({ index }) => index),
             defaultsTaken,
             read,
-            names: body.named?.map(({ asked }) => asked),
+            onlyThisText: body.onlyThisText,
             checkAllItems: body.decisions.length === 0 && !body.named,
             rejectAppendedItems: composed.allResolved || body.mayMove,
           }))

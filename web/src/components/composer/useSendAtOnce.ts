@@ -3,7 +3,7 @@ import { readAnswered } from '@/components/decision/logic';
 import type { DecisionSelection } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { fileKey } from '@/lib/draft-store';
-import { aboutNow, notIn } from '@/lib/earlier-words';
+import { aboutNow, notIn, typedIn } from '@/lib/earlier-words';
 import { asOne } from '@/lib/every-window';
 import { askOf, change, filesOf, isHeld, outgoing, sendAgain, take } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
@@ -54,7 +54,7 @@ function messagesOf(card: InboxCard): Message[] {
       note: sent?.note,
       files: sent?.attachments?.length ?? 0,
       lane: sent?.lane,
-      typed: [message.replaced, ...(sent?.decisions.map(({ overrideText }) => overrideText) ?? [])],
+      typed: [message.replaced, ...typedIn(sent?.decisions ?? [], card.items)],
       stands,
       why: (stopped ? message : mine.find((one) => one.stopped))?.reason,
       again: failed && !hasExtras ? () => sendAgain(id) : undefined,
@@ -67,8 +67,8 @@ function messagesOf(card: InboxCard): Message[] {
 const said = (answers: DecisionSelection[]) => JSON.stringify(answers.map(({ index, choice, offered, until, overrideText }) => [index, choice, offered, until, overrideText]));
 /** What their questions were when they were given. The server refuses an answer for good once that is no longer so. */
 const given = (answers: DecisionSelection[]) => JSON.stringify(answers.map(
-  ({ reading, expectedAsk, expectedContext, expectedQuote, expectedDefaultAction, expectedPriorAnsweredAt }) =>
-    [reading, expectedAsk, expectedContext, expectedQuote, expectedDefaultAction, expectedPriorAnsweredAt]
+  ({ reading, expectedAsk, expectedContext, expectedQuote, expectedPlace, expectedDefaultAction, expectedPriorAnsweredAt }) =>
+    [reading, expectedAsk, expectedContext, expectedQuote, expectedPlace, expectedDefaultAction, expectedPriorAnsweredAt]
 ));
 
 /** How long a button says that nothing was sent where nothing waits to be sent: as long as the notice that says why. */
@@ -145,7 +145,7 @@ export function useSendAtOnce(
     if (unconfirmed) return warn(unconfirmed);
     const onItsWay = earlier.findLast(({ stands }) => !stands);
     // A second press on the same question is no new answer. One on a question that a plan cut out of it since is, and it did not go out.
-    const again = (one: DecisionSelection) => onItsWay!.answers!.some((sent) => sent.index === one.index && sent.expectedQuote === one.expectedQuote);
+    const again = (one: DecisionSelection) => onItsWay!.answers!.some((sent) => sent.index === one.index && sent.expectedQuote === one.expectedQuote && sent.expectedPlace === one.expectedPlace);
     if (onItsWay) return withBox || !selections.every(again) ? warn(onItsWay) : undefined;
     if (last && !withBox && dirty) return warn(last, 'Your earlier message and what stands in the box go out together.');
 

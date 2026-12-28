@@ -731,6 +731,7 @@ export const cardDecideRequestSchema = z.object({
         expectedAsk: z.string().max(4000).optional(),
         expectedContext: z.string().max(4000).nullable().optional(),
         expectedQuote: z.string().max(4000).optional(),
+        expectedPlace: z.number().int().min(0).optional(),
         expectedItemHash: z.string().max(64).optional(),
         expectedPriorAnsweredAt: z.string().max(128).nullable().optional(),
       })
