@@ -5,7 +5,6 @@ import { formatWhenChip, whenItemNeeded, type DueChipInfo } from '@/lib/urgency'
 import {
   agreesToWait,
   asLabel,
-  askedWords,
   doneAnswerText,
   isImplicitReferenceApproval,
   isPlainQuestion,
@@ -1288,26 +1287,6 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
 }
 
 /**
- * The ask text for the first selected decision row (in item order), used as the `[Re: ...]`
- * context prefix when previewing or dispatching `/decide` selections so partial answers and
- * reopened overrides always reference the item being answered, never an unselected card summary.
- */
-export function selectedDecisionAsk(
-  rows: Pick<RowModel, 'index' | 'ask' | 'reading'>[],
-  selections: Pick<DecisionSelection, 'index'>[]
-): string | null {
-  if (selections.length === 0) return null;
-  const byIndex = new Map(rows.map((row) => [row.index, row]));
-  const ordered = selections.slice().sort((a, b) => a.index - b.index);
-  for (const selection of ordered) {
-    const row = byIndex.get(selection.index);
-    const ask = row && askedWords(row).trim();
-    if (ask) return ask;
-  }
-  return null;
-}
-
-/**
  * True when the active decision surface spans more than one item (`|unansweredIndices ∪ selectedIndices| > 1`),
  * matching the server's `[Re: ...]` reply-context rule when reopening an answered item alongside an unanswered one.
  */
@@ -1323,17 +1302,6 @@ export function hasMultipleDecisionAsksInPlay(
     active.add(sel.index);
   }
   return active.size > 1;
-}
-
-export function decisionContextCard<
-  T extends { summary: string; title: string; buriedTurns: number; askCreatedAt: string },
->(
-  card: T,
-  rows: Pick<RowModel, 'index' | 'ask'>[],
-  selections: Pick<DecisionSelection, 'index'>[]
-): T {
-  const ask = selectedDecisionAsk(rows, selections);
-  return ask ? { ...card, summary: ask } : card;
 }
 
 type Typed = Pick<DecisionSelection, 'choice' | 'overrideText'>;

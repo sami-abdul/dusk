@@ -537,6 +537,7 @@ export const api = {
         lane: opts.lane ?? null,
         expectedAskMessageId: opts.expectedAskMessageId,
         expectedTextHash: opts.expectedTextHash,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         ...(opts.expectedItems && opts.expectedItems.length > 0
           ? { expectedItems: opts.expectedItems }
           : {}),
@@ -594,6 +595,7 @@ export const api = {
         decisions: payload.decisions,
         expectedAskMessageId: payload.expectedAskMessageId,
         expectedTextHash: payload.expectedTextHash,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         note: payload.note?.trim() ? payload.note.trim() : undefined,
         lane: payload.lane ?? null,
         attachments: payload.attachments ?? [],

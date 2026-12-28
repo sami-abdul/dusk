@@ -35,7 +35,6 @@ import {
   buildRowModels,
   buildSelections,
   choicesFor,
-  decisionContextCard,
   emptyDraft,
   hasMultipleDecisionAsksInPlay,
   isRowDraftStale,
@@ -300,6 +299,9 @@ function makeSnapshot(overrides: Partial<DashboardSnapshot> = {}): DashboardSnap
     },
   };
 }
+
+/** When the agent of `makeCard` asked, as the line above a reply says it. */
+const asked = ' | From your message of 20 December, 07:00 PKT.';
 
 /** The reply box of a card with what is stored for it, outside the pane. */
 function replyTo(card: InboxCard, send: (message: Composed) => void, includeAskContext = false): CardReplyState {
@@ -1897,7 +1899,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       reopened: [],
     });
     expect(item4Only.previewText).toBe(
-      '[Re: Who is on call during the window?]\n\n4. Answer: On-call engineer A'
+      `[Re: Who is on call during the window?${asked}]\n\n4. Answer: On-call engineer A`
     );
     expect(item4Only.outgoingText).toBe(item4Only.previewText);
 
@@ -1914,7 +1916,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       reopened: [0],
     });
     expect(reopenItem1.previewText).toBe(
-      '[Re: Pick deployment region for release]\n\n1. Answer: ap-south'
+      `[Re: Pick deployment region for release${asked}]\n\n1. Answer: ap-south`
     );
     expect(reopenItem1.outgoingText).toBe(reopenItem1.previewText);
 
@@ -1938,12 +1940,12 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       reopened: [],
     });
     expect(items2And4.previewText).toBe(
-      '[Re: Confirm rollback window before deploy]\n\n2. Default: Keep 30 minute window\n4. Answer: On-call engineer A'
+      `[Re: Confirm rollback window before deploy${asked}]\n\n2. Default: Keep 30 minute window\n4. Answer: On-call engineer A`
     );
     expect(items2And4.outgoingText).toBe(items2And4.previewText);
 
-    // 4. Long selected ask is capped cleanly to 100 chars matching server withReplyContext
-    const longAsk = 'Select the exact deployment verification window ' + 'x'.repeat(80);
+    // 4. A long ask is whole up to 300 letters, and ends there
+    const longAsk = 'Select the exact deployment verification window ' + 'x'.repeat(280);
     const longCard = makeCard({
       id: 'card-r2-long-ask',
       askMessageId: 'ask-long-1',
@@ -1953,8 +1955,6 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
         { ask: longAsk, defaultAction: 'B', hasDefault: true, reversible: true, deadlinePkt: null },
       ],
     });
-    const ctxCard = decisionContextCard(longCard, buildRowModels(longCard), [{ index: 1 }]);
-    expect(ctxCard.summary).toBe(longAsk);
     writeCardDraft(
       decisionDraftStorageKey(longCard.id),
       JSON.stringify({
@@ -1964,7 +1964,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
         note: '',
       })
     );
-    expect(replyTo(longCard, send, true).previewText).toBe(`[Re: ${longAsk.slice(0, 100)}]\n\n2. Default: B`);
+    expect(replyTo(longCard, send, true).previewText).toBe(`[Re: ${longAsk.slice(0, 300)}${asked}]\n\n2. Default: B`);
   });
 });
 
@@ -2428,7 +2428,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       },
       reopened: [0],
     });
-    expect(reopenedSelected.previewText).toBe('[Re: Pick deployment region]\n\n1. Answer: eu-west');
+    expect(reopenedSelected.previewText).toBe(`[Re: Pick deployment region${asked}]\n\n1. Answer: eu-west`);
     expect(reopenedSelected.outgoingText).toBe(reopenedSelected.previewText);
 
     // Reopened item 0 unselected (modern reopen stamped baseAnsweredAt: t1), answering only item 1 -> neither preview nor dispatch adds [Re: ...]
@@ -2468,7 +2468,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
         },
       ]
     );
-    expect(takeAllBoth.outgoingText).toBe('[Re: Pick deployment region]\n\n1. Default: us-east\n2. Default: alerts');
+    expect(takeAllBoth.outgoingText).toBe(`[Re: Pick deployment region${asked}]\n\n1. Default: us-east\n2. Default: alerts`);
   });
 
   it('6. renders raw CSV/HTML in a <pre> fallback alongside an in-flow Retry/Reload notice when lazy preview chunks fail', () => {

@@ -320,6 +320,9 @@ function startOf(text: string): string {
 }
 
 /** The question of an item as the agent knows it: in its own words, never in the sentence that a plan made of them. */
+export const quotedAsk = ({ ask, reading }: { ask: string; reading?: AskItem }): string => reading?.quote ?? ask;
+
+/** The same as replies quoted it before they had room for all of it. */
 export const askedWords = ({ ask, reading }: { ask: string; reading?: AskItem }): string => (reading ? startOf(reading.quote) : ask);
 
 /** What the agent hears once a message to a person went out. A text that the person changed goes back as a whole. */

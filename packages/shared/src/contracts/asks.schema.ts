@@ -35,6 +35,7 @@ export const missingThingSchema = z.object({
 
 export const askItemSchema = z.object({
   kind: z.enum(ASK_ITEM_KINDS),
+  isPrivate: z.literal(true).optional(),
   number: z.number().nullable(),
   sharesNumber: z.literal(true).optional(),
   oneOfSeveral: z.boolean(),
@@ -53,6 +54,7 @@ export const askItemSchema = z.object({
 export const askReadingSchema = z.object({
   id: z.string(),
   title: z.string(),
+  isPrivate: z.literal(true).optional(),
   needsYou: z.boolean(),
   by: z.string(),
   at: z.string(),

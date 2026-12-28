@@ -4092,7 +4092,7 @@ if (args[0] === 'sql') {
         expect(ctxAmber, `${key}: distinct`).not.toBe(ctxBirch);
         expect(ctxAmber, `${key}: contains Amber`).toContain('Amber');
         expect(ctxBirch, `${key}: contains Birch`).toContain('Birch');
-        expect(formatReplyContextSummary(askAmber).length, `${key}: bounded`).toBeLessThanOrEqual(100);
+        expect(formatReplyContextSummary(askAmber).length, `${key}: bounded`).toBeLessThanOrEqual(300);
 
         // Sending Amber's scoped reply in T3 resolves ONLY Amber and leaves Birch open!
         const res = evaluateT3ThreadAsks({

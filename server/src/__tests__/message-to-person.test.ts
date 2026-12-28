@@ -341,6 +341,9 @@ describe('syncBroughtDrafts, findDraftForMessage, and channel matching', () => {
     expect(holdsDraft(message, draft)).toBe(true);
     expect(holdsDraft({ text: '> Different words.' }, draft)).toBe(false);
     expect(judgeDraft({ ...draft, threadId: 't1', sourceMessageId: 'm1' }, { words: message, live: true }, []).verdict).toBe('send');
+    // Of a later reply the notice shows the person's words, not the line above them.
+    const later = { kind: 'user' as const, id: 'm2', at: null, row: 2, text: `[Re: Go? | About: ${'The quotes for Friday. '.repeat(9)}| From your message of 28 December, 15:37 PKT.]\n\nWait, which venue?` };
+    expect(judgeDraft({ ...draft, threadId: 't1', sourceMessageId: 'm1' }, { words: message, live: true }, [later])).toMatchObject({ verdict: 'ask', later: { excerpt: 'Wait, which venue?' } });
   });
 });
 

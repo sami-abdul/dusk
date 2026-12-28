@@ -16,6 +16,7 @@
 import { writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
+import { withoutReplyContext } from '@dusk/shared/reply-context';
 import type { InboxCard, Needed, NeedsOperatorItem } from '@dusk/shared/types';
 import { readClosingAsk, readPlainQuestion } from '../collectors/closing-card.js';
 import { readPlainAsk } from '../collectors/plain-ask.js';
@@ -103,7 +104,8 @@ async function fromT3(config: RuntimeConfig): Promise<Ask[]> {
       .filter(({ messageId }) => messageId && (!cards || cards.byMessage.has(messageId)))
       .sort((a, b) => b.createdAtMs - a.createdAtMs);
     const thread = messages.filter(({ text }) => text?.trim()).map((one): ThreadMessage => ({
-      id: one.message_id, by: one.role === 'assistant' ? 'agent' : one.created_by === 'user' && !isScheduledPrompt(one.message_id) ? 'person' : 'other', text: one.text!, at: one.created_at,
+      id: one.message_id, by: one.role === 'assistant' ? 'agent' : one.created_by === 'user' && !isScheduledPrompt(one.message_id) ? 'person' : 'other',
+      text: one.role === 'user' ? withoutReplyContext(one.text!) : one.text!, at: one.created_at,
     }));
     const newer = new Map<string, Card>();
     waiting.forEach((ask, index) => {
