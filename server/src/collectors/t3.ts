@@ -4042,9 +4042,9 @@ export async function messagesForReading(config: RuntimeConfig, threadId: string
   if (!isValidThreadId(threadId) || !isMessageId(askId) || !Number.isSafeInteger(recent) || recent <= 0) return null;
   const thread = sqlId(threadId);
   const ask = sqlId(askId);
-  // An omitted message can ask for access even if a later scheduled run said nothing about it.
-  // Check only for possible requests here. No extra text leaves the history reader.
-  const hints = ['pass', 'kennwort', 'pw', 'code', 'key', 'pin', 'secret', 'token', 'credential', 'otp', '2fa', 'mfa', 'sign in', 'log in', 'login', 'sign-in', 'zugang', 'anmeld', 'schlüssel'];
+  // Keep all agent messages between the previous person and the replies, including scheduled checks.
+  // A long gap should never crowd out the replies themselves.
+  const maxEarlier = 128;
   const rows = await runT3Sql<{ message_id: string; gap: number }>(config, `WITH words AS (
       SELECT message_id, created_at, role, json_extract(payload_json, '$.runId') AS run,
         role = 'user' AND json_extract(payload_json, '$.createdBy') = 'user'
@@ -4063,18 +4063,16 @@ export async function messagesForReading(config: RuntimeConfig, threadId: string
       UNION SELECT (SELECT message_id FROM words WHERE role = 'assistant' AND run = r.run
         ORDER BY created_at DESC, message_id DESC LIMIT 1) FROM replies r
       UNION SELECT ${ask} AS message_id
-    ), skipped AS (
-      SELECT created_at FROM orchestration_v2_projection_messages
-      WHERE thread_id = ${thread} AND role = 'assistant' AND message_id NOT IN (SELECT message_id FROM chosen WHERE message_id IS NOT NULL)
-        AND created_at <= (SELECT MAX(created_at) FROM words WHERE person)
-        AND (${hints.map((hint) => `json_extract(payload_json, '$.text') LIKE '%${hint}%'`).join(' OR ')})
+    ), earlier AS (
+      SELECT message_id FROM words WHERE role = 'assistant'
+        AND created_at <= (SELECT MAX(created_at) FROM replies)
+        AND created_at >= COALESCE((SELECT MAX(created_at) FROM words
+          WHERE person AND created_at < (SELECT MIN(created_at) FROM replies)), '')
+      ORDER BY created_at DESC, message_id DESC LIMIT ${maxEarlier + 1}
     )
-    SELECT w.message_id, CASE WHEN w.person THEN EXISTS (
-      SELECT 1 FROM skipped WHERE created_at <= w.created_at AND created_at >= COALESCE(
-        (SELECT MAX(created_at) FROM words WHERE person AND created_at < w.created_at), '')
-    ) ELSE 0 END AS gap FROM words w WHERE message_id IN (SELECT message_id FROM chosen)`, 100, ['message_id', 'gap']);
+    SELECT message_id, person AND (SELECT COUNT(*) FROM earlier) > ${maxEarlier} AS gap FROM words
+    WHERE message_id IN (SELECT message_id FROM chosen UNION SELECT message_id FROM earlier)`, recent + maxEarlier + 64, ['message_id', 'gap']);
   const unknownPrevious = new Set(rows.rows.filter(({ gap }) => Number(gap)).map(({ message_id }) => message_id));
-
   const ids = rows.rows.flatMap(({ message_id }) => message_id && isMessageId(message_id) ? [sqlId(message_id)] : []);
   if (!ids.length) {
     const page = await getThreadTimelineMessagesWithMeta(config, threadId, recent);

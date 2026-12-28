@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { itemPrefix } from '@dusk/shared/decisions';
 import type { NeedsOperatorItem } from '@dusk/shared/types';
 import { askQuestion, asWritten, type AskQuestion, type PlanAnswer, type ThreadMessage } from '../asks/question.js';
-import { readAnswer, type ReadAsk } from '../asks/reading.js';
+import { asksForAccess, asksForAccessBefore, readAnswer, type ReadAsk } from '../asks/reading.js';
 import { SentText } from '../asks/words.js';
 import { setPersonTimeZone } from '../person-time.js';
 import { answerTo, conversation, item, when, type At, type Said } from './fixtures/asks.js';
@@ -315,7 +315,7 @@ describe('what the rules found in the message', () => {
   });
 
   it.each([
-    'What is the password of the till?', 'What is the API key for the shop?', 'Give me the token of the test shop.', 'Can you sign in to the bank once more?', 'Which code did the bank send you, the 6-digit code?',
+    'What is the password of the till?', 'What is the API key for the shop?', 'Give me the token of the test shop.', 'Which code did the bank send you, the 6-digit code?',
     'Send me the credentials for the printer.', 'Wie sind die Zugangsdaten?', 'What is the code from the text message?', 'Type the code from your bank app.', 'Paste the Stripe key here.', 'What is the client secret?',
     'Your phone shows a code, which one is it?',
   ])('stays until the person settles it, when it is about an access: %s', (ask) => {
@@ -1099,12 +1099,10 @@ describe('what an older message contributes to the card', () => {
   });
 });
 
-it.each(['What is the password?', 'Please send the API key.', 'What is the verification code?', 'What is the code?', 'What is your key?', 'Sign in to the shop.', 'Which code did you get?', 'Which key opens the vault?', 'I need the PIN of the till.'])('leaves out older replies to %s', (access) => {
+it.each(['What is the password?', 'Please send the API key.', 'What is the verification code?', 'What is the code?', 'What is your key?', 'Which code did you get?', 'Which key opens the vault?', 'I need the PIN of the till.'])('leaves out older replies to %s', (access) => {
   for (const reply of ['cedar', 'It is cedar and clover.']) {
     const thread = conversation(access, ['other', 'Scheduled check.'], 'All green.', ['person', reply], 'What about the shop?');
-    for (const input of [thread, [{ ...thread[3], unknownPrevious: true }, thread[4]]]) {
-      expect(askAbout(input).prompt).not.toContain('cedar');
-    }
+    expect(askAbout(thread).prompt).not.toContain('cedar');
   }
 });
 
@@ -1150,4 +1148,62 @@ describe('what confirms an action that needs the person', () => {
       read(thread, () => ({ guesses: [{ guess: 1, is: 'settled', line: index + 1 }] }), { card: 0, rules: [rule(ask, bind)] }).gone);
     expect(gone).toHaveLength(['short name and subject', 'nothing else needed'].includes(name) ? 1 : 0);
   });
+});
+
+it.each([
+  'What is the password of the shop?', 'I need the PIN of the till.', 'Which key opens the vault?',
+  'Send me the six-digit code from your phone.', 'Give me the code that the shop shows.',
+  'Needs operator: the password of the till.', 'Bitte gib mir das Passwort der Kasse.',
+  'Please enter the device code.', 'What is your pairing code?', 'Could you share the access key?',
+])('finds a direct request in one sentence of a report: %s', (request) => {
+  expect(asksForAccess('All checks pass. ' + request + ' I can wait.')).toBe(true);
+});
+
+it.each([
+  'Shall I rotate the API key?', 'Which code path do you want?', 'Bare mode needs an API key, so I run it in print mode.',
+  'I never need your password.', 'Send me the user number, not the password.', 'The token count went up. Shall I look?',
+  'The reply with the token was lost.', 'Renew the shop sign-in before Friday.', 'Sign in to the shop.',
+  'The password has changed. What is the colour?', '> What is the password?', 'They asked “What is your password?”',
+  '| Send me the token | Notes |', '`Enter your password.`', '```\nWhat is your password?\n```',
+])('keeps a reply when a report mentions access in passing: %s', (report) => {
+  expect(asksForAccess(report)).toBe(false);
+});
+
+it('keeps ordinary words, ticket numbers, times and sizes with missing or earlier context', () => {
+  const reply = 'See WEB-63 and #123, P2, 9am on 2026-12-28, v2.1.4, 40MB. Use harbour-7-lamp.';
+  const thread = conversation('What is the password?', ['person', 'cedar'], 'Thanks.', ['person', reply]);
+  for (const input of [thread, [thread[2], { ...thread[3], unknownPrevious: true }]]) {
+    expect(askAbout(input).messages.at(-1)?.text).toBe(reply.replace('harbour-7-lamp', '[redacted]'));
+  }
+});
+
+it('a sign-in instruction needs the person but their answer is ordinary text', () => {
+  const ask = 'Can you sign in to the bank once more?';
+  const reply = 'I have signed in.';
+  const thread = conversation(ask, 'All done.', ['person', reply]);
+  const given = { rules: [rule(ask)], card: 0 };
+  expect(askAbout(thread, given).prompt).toContain(reply);
+  expect(read(thread, (at) => ({ guesses: [{ guess: 1, is: 'settled', line: at('All done')[0] }] }), given).gone).toEqual([]);
+});
+
+it.each(['merged', 'deployed', 'applied', 'granted', 'signed', 'booked', 'answered', 'replied', 'taken', 'chosen', 'cancelled', 'dropped'])('accepts a clear decision, %s', (done) => {
+  const ask = 'Check the shop update.';
+  const thread = conversation(ask, 'The shop update was ' + done + '.');
+  const result = read(thread, () => ({ guesses: [{ guess: 1, is: 'settled', line: 2 }] }), { card: 0, rules: [rule(ask, { deadlineAt: oldTime })] });
+  expect(result.gone).toHaveLength(1);
+});
+
+const oldTime = '2026-12-24T15:00:00Z';
+
+it.each([
+  ['Wire the speaker.', false], ['Charge the phone.', false], ['Transfer the files.', false],
+  ['Wire the money.', true], ['Charge $12.', true], ['Transfer the funds.', true],
+] as const)('checks for money in %s', (ask, binds) => {
+  const result = read(conversation(ask, 'Both are done.'), () => ({ guesses: [{ guess: 1, is: 'settled', line: 2 }] }), { card: 0, rules: [rule(ask)] });
+  expect(result.gone).toHaveLength(binds ? 0 : 1);
+});
+
+it('checks the messages before a reply without joining unrelated sentences', () => {
+  expect(asksForAccessBefore(['The password is ready.', 'What is the status?'])).toBe(false);
+  expect(asksForAccessBefore(['Give me the password.', 'All green.'])).toBe(true);
 });

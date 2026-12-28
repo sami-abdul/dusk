@@ -1,4 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
+import { askQuestion } from '../asks/question.js';
 import { loadConfig } from '../config.js';
 import { getThreadTimelineMessagesWithMeta, messagesForReading } from '../collectors/t3.js';
 import { Conversation } from '../t3-host/conversation.js';
@@ -43,15 +44,32 @@ it('reads back to the linked ask even when the first page is full', async () => 
   expect(page.messages.at(-1)?.id).toBe('agent-2996');
 });
 
-it('marks replies whose earlier request fell between local pages', async () => {
+const report = 'Renew the shop sign-in before Friday. ' + 'All tests pass. '.repeat(90) + '\nNeeds operator: top up the phone credit.';
+const answer = "Why are you asking me for that? It is Lee's job.";
+it.each([report, 'What is the password of the shop?'].map((text, index) => ({ text, access: index === 1 })))('reads the exchange across local and linked checks, access $access', async ({ text, access }) => {
   const local = ownHistory();
-  local.hold(listed('price', 'Yearly price'), [
+  const messages = [
     said('ask', 'assistant', 'Check the credit.', 0),
     said('first', 'user', 'Green for the menu.', 1),
-    said('access', 'assistant', 'Which key opens the vault?', 2),
-    ...Array.from({ length: 40 }, (_, i) => said('run-' + i, 'assistant', 'All green.', i + 3)),
-    said('last', 'user', 'Use cedar and clover.', 43),
-  ]);
+    said('request', 'assistant', text, 2),
+    ...Array.from({ length: 80 }, (_, i) => i % 2 ? said('run-' + i, 'assistant', 'All green.', i + 3)
+      : said('scheduled-task-message:' + i, 'user', 'Check the service.', i + 3)),
+    said('last', 'user', answer, 83),
+  ];
+  local.hold(listed('price', 'Yearly price'), messages);
   const page = await messagesForReading({ ...loadConfig(), ...local.config }, 'price', 'ask', 24);
-  expect(page?.unknownPrevious).toEqual(new Set(['last']));
+  const linked = new Conversation({
+    newest: async () => ({ messages: messages.slice(-24), runs: [], runtimeRequests: [] }),
+    part: async () => ({ cursor: null, entries: messages.map(({ id, role, text, createdAt, createdBy }, ordinal) => ({
+      messageId: id, type: role + '_message', threadId: 'price', text, createdBy, startedAt: createdAt, updatedAt: createdAt, ordinal,
+    })) }),
+  });
+  for (const { messages: lines } of [page!, await linked.forReading(24, 'ask')]) {
+    expect(lines.map(({ id }) => id)).toContain('request');
+    const question = askQuestion(lines.map(({ id, role, text, createdAt }) => ({
+      id, at: createdAt, text, by: role === 'assistant' ? 'agent' : id.startsWith('scheduled-') ? 'other' : 'person',
+    })), 'ask')!;
+    expect(question.messages.find(({ id }) => id === 'last')?.text).toBe(access ? '[redacted]' : answer);
+    expect(question.messages.find(({ id }) => id === 'first')?.text).toBe('Green for the menu.');
+  }
 });

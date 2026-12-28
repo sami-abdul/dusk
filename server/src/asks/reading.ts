@@ -15,7 +15,7 @@ import { FIGURE, figureNames, sharesWord } from './agents-words.js';
 import { passage, theirParts, wordToHear } from './cited.js';
 import { deadlineOf, firstMoment, neededBy, type GivenNeed } from './needed.js';
 import type { AskQuestion, PlanAnswer, Sentence, SentMessage } from './question.js';
-import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, plainWords, short, touches, type Span } from './words.js';
+import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, plainWords, sentencesOf, short, touches, type Span } from './words.js';
 
 /**
  * Turns what a plan pointed at into the items of a card. Every word that a button says or sends is cut out of the thread
@@ -404,7 +404,7 @@ class Reader {
     if (is === 'no ask') return binds || (isCalledFor && !this.rules[rule].mark) ? [] : [{ rule, settledBy: null }];
     const elapsed = Date.parse(ask.deadlineAt ?? '') <= this.question.now;
     const automatic = acts && !elapsed;
-    const settledBy = is === 'settled' && settlingWords(this.question, line, this.question.asked, isAccess || asksForAccess(ask.ask) || automatic);
+    const settledBy = is === 'settled' && settlingWords(this.question, line, this.question.asked, isAccess || accessItem(ask.ask) || automatic);
     if (settledBy && settledBy.by === 'agent' && binds && !confirms(this.question.sentences[line - 1], ask.ask)) return [];
     return settledBy ? [{ rule, settledBy }] : [];
   }
@@ -539,7 +539,7 @@ function confirms({ message, span }: Sentence, ask: string): boolean {
   const line = message.text.slice(span.start, span.end);
   if (/[?|"`“”]|(?:^|\s)['‘]|n['’]t\b|['’]ll\b/i.test(line) ||
     /\b(?:not|no|never|none|nothing|neither|nor|cannot|without|if|unless|until|when|once|provided|pending|still|yet|so far|wait\w*|await\w*|will|shall|would|could|can|might|may|should|must|going to|about to|plan\w* to|tomorrow|later|soon|failed|unable|unsure)\b/i.test(line)) return false;
-  if (!/\b(?:done|decided|agreed|confirmed|approved|settled|resolved|completed|finished|closed|paid|sent|delivered|received|published|topped up|owns|has (?:the|your|our)|got (?:the|your|our))\b/i.test(line)) return false;
+  if (!/\b(?:done|decided|agreed|confirmed|approved|settled|resolved|completed|finished|closed|paid|sent|delivered|received|published|merged|deployed|applied|granted|signed|booked|answered|replied|taken|chosen|cancelled|dropped|topped up|owns|has (?:the|your|our)|got (?:the|your|our))\b/i.test(line)) return false;
   const none = /(?:^|\n)\s*(?:needs (?:operator|you):\s*)?(?:none|nothing (?:else )?(?:is )?needed(?: from you)?|no action needed)(?:[.!](?=\s|$)|\s*$)/i.test(message.text);
   return sharesWord(line, ask, none ? 1 : 2);
 }
@@ -660,16 +660,47 @@ const SIGN_IN = oneOf(SIGN_INS);
 const TO_GET_IT = /\b(?:i|we) (?:\w+ )?(?:have|get|see|know)\b/i;
 /** Whether an ask wants a password, a key or a code from the person. */
 export const asksForSecret = (ask: string): boolean => asksForPassword([{ ask }]) || (SECRET.test(ask) && (!ASKS_LEAVE.test(ask) || TO_GET_IT.test(ask)));
-/**
- * What the agent does without an answer, what has a time, what goes outside, and what gives an access: a plan's word alone takes
- * none of it off a card.
- */
-export const asksForAccess = (ask: string) => asksForPassword([{ ask }]) || SECRET.test(ask) ||
-  (SIGN_IN.test(ask) && /\b(?:please|can you|could you|need|your|what|which|share|send|give|enter|paste|type)\b|(?:^|[.:!?\n])\s*(?:log|sign) in\b/i.test(ask)) ||
-  /\b(?:which|what) (?:code (?:did you (?:get|receive)|was sent)|key (?:opens|unlocks))\b/i.test(ask) ||
-  /\b(?:what(?: is|[’']s)|send|give|share|enter|paste|type|need|have|get) (?:me )?(?:your|the|a) (?:key|code)\b/i.test(ask);
+
+// Naming a secret in a report and asking for one in the next sentence are different things.
+const GIVE = /(?:^|[:,;(]\s*|\b(?:please|then|and|or|just|now|you|bitte)\s+)(?:send|give|share|paste|enter|type|provide|tell|text|hand|gib|sende|schick|nenn|reply with|respond with|answer with)\b/i;
+const NEED = /^(?:needs operator|needs you|waiting on you|from you)\s*[:,-]|\b(?:i|we)(?:['’]ll)? (?:still |also |just |now |will |would )?(?:need|require|lack|(?:am|are) (?:missing|waiting for))\b/i;
+const QUESTION = /\b(?:what(?:['’]s)?|which|wie (?:lautet|sind)|was ist|(?:can|could|may) (?:i|we) (?:have|get|see|know)|do you (?:have|know|remember))\b/i;
+const ABOUT = /\b(?:not|never|without|don['’]t|no longer|rotate|revoke|reset|delete|change|replace|renew|count|store|remove|rename|expire)\b|\b(?:design|usage|input|output|context|cached|[\d.,]+[km]?) tokens?\b|\btokens? (?:limit|use|budget|cost)s?\b/i;
+const DIRECT = /\b(?:key|code)(?=$|[!?.,:]| (?:from|that|which|did|was|opens|unlocks|here|now|please|to|for|of|in|on|do you see)\b)/i;
+
+function requestsAccess(sentence: string): boolean {
+  if (ABOUT.test(sentence)) return false;
+  const request = GIVE.exec(sentence) ?? NEED.exec(sentence);
+  const question = sentence.includes('?') && QUESTION.exec(sentence);
+  if (!request && !question) return false;
+  const subject = request ? sentence.slice(request.index + request[0].length).trim() : sentence;
+  if (request && /^(?:the |a |an )?(?:report|update|message|reply|email|note)\b/i.test(subject)) return false;
+  return asksForPassword([{ ask: subject }]) || SECRET.test(subject) || DIRECT.test(subject);
+}
+
+/** Only words of the agent in the same sentence or list item count. */
+export function asksForAccess(text: string): boolean {
+  const cited = new Set(citedParts(text).map(({ start }) => start));
+  let at = 0;
+  for (const line of text.split('\n')) {
+    const skip = cited.has(at) || line.includes('|');
+    at += line.length + 1;
+    if (skip) continue;
+    const own = line.replace(/`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|(?:^|\s)'[^'\n]+'/g, ' ')
+      .replace(/[*_]/g, '').replace(/^\s*(?:[-+•]|\d+[.)])?\s*/, '').replace(/\s+/g, ' ');
+    for (const { start, end } of sentencesOf(own)) {
+      if (own.slice(start, end).split(';').some((part) => requestsAccess(part.trim()))) return true;
+    }
+  }
+  return false;
+}
+
+export const asksForAccessBefore = (messages: readonly string[]): boolean => messages.some(asksForAccess);
+
+const accessItem = (ask: string) => asksForAccess(ask) || SIGN_IN.test(ask);
 const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault || rule.deadlineAt) || isDecisionItemSensitive(rule) ||
-  /\b(?:pay|refund|wire|transfer|charge|purchase|buy)\b/i.test(rule.ask) || asksForAccess(rule.ask);
+  /\b(?:pay|refund|purchase|buy)\b/i.test(rule.ask) || (/\b(?:wire|transfer|charge)\b/i.test(rule.ask) &&
+    /[$€£¥]|\b(?:money|funds|cash|payment|invoice|bank|dollars?|euros?|usd|eur|gbp|pkr|rs)\b/i.test(rule.ask)) || accessItem(rule.ask);
 const askFor = ({ what, to }: { what: keyof typeof BROUGHT_NAMES; to: string | null }): string => {
   if (what === 'link') return 'Give me the whole link.';
   if (what === 'file') return 'Tell me where the file is, with its full path or a link.';

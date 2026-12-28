@@ -32,7 +32,7 @@ export function endingQuestion(messages: ThreadMessage[], id: string) {
   if (last?.id !== id || last.by !== 'agent') return null;
   // The ending check has a shorter window. An initial reply without its preceding agent message stays private.
   const first = messages.findIndex(({ by }) => by === 'agent');
-  const question = askQuestion(messages.map((message, index) => index < first ? { ...message, unknownPrevious: true } : message), id);
+  const question = askQuestion(messages.map((message, index) => index < first && message.by === 'person' ? { ...message, text: '[redacted]' } : message), id);
   if (!question) return null;
   const shown = question.messages.slice(-12).map(({ by, sent }) => ({ by, text: sent.text }));
   const prompt = CHECK + JSON.stringify(shown);
