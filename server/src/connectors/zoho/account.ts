@@ -1,7 +1,7 @@
 import { BRAND } from '@dusk/shared/brand';
 import { isZohoRegion, ZOHO_RIGHTS, type ZohoRegion } from '@dusk/shared';
 import { ApiKeyInputError, type ApiKeyValues } from '../api-keys.js';
-import { ServiceError } from '../sign-in/http.js';
+import { pauseLeftMs, ServiceError } from '../sign-in/http.js';
 import type { OAuthDeps } from '../sign-in/oauth.js';
 import type { SignInSessions, SignInToken } from '../sign-in/sessions.js';
 import type { ConnectorStore } from '../store.js';
@@ -106,7 +106,7 @@ export function createZohoAccount({ connectorStore, tokenStore, sessions, againM
    * Of several pauses the longest one counts, and one that an account from before was told is not for this one.
    */
   let rest: { generation: number; until: number } | null = null;
-  const restMs = (generation: number): number => (rest?.generation === generation ? Math.max(0, rest.until - now()) : 0);
+  const restMs = (generation: number): number => (rest?.generation === generation ? pauseLeftMs(rest.until, now()) : 0);
   const askAgain = (): void => { rest = null; };
 
   /** Calls the mailbox of this account with its session. What sends something is called once, whatever comes back. */

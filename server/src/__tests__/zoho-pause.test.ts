@@ -69,6 +69,14 @@ describe('A mailbox that wants to be left alone', () => {
     expect(await ask()).toMatchObject({ status: 429, retryAfterMs: 480_000 });
   });
 
+  it.each(['look', 'Inbox'] as const)('is read again when the clock was set back after a pause that the %s heard', async (who) => {
+    await paused(who);
+    wait(-3 * HOUR);
+    for (let n = 0; n < 5; n++) await look();
+    expect(readsInbox()).toBe(true);
+    expect(await ask()).toMatchObject({ status: 200 });
+  });
+
   it('keeps its pause when an answer for the sign-in before it comes late', async () => {
     await connected();
     let [answer, isOut] = [() => {}, () => {}];

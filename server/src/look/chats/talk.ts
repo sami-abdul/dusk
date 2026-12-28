@@ -169,7 +169,8 @@ export function heldIn(talk: Talk, words: readonly string[]): Found[] {
 export const isHeldBack = (talk: Talk, words: readonly string[]): boolean =>
   talk.lines.some(({ text, isKept }, index) => !isKept && words.some((word) => holdsWord(text, word)) && !textsBefore(talk, index));
 
-const REPLY = /^\s*(?:(?:re|fwd?|aw|wg|sv|vs|antw|tr|rif|odp|r)\s*(?:\[\d+\])?\s*:\s*)+/i;
+/** What a mail program puts before the subject of an answer or of a mail that it passes on, also behind a tag such as "[EXT]". */
+export const REPLY = /^\s*(?:(?:\[[^\]\n]*\]\s*)*(?:re|ref|fwd?|aw|wg|sv|vs|antw|antwort|antwoord|tr|rif|odp|r|回复|答复)\s*(?:\[\d+\])?\s*[:：]\s*)+/i;
 const PASSWORD = /passwor[dt]|passphrase|passcode|kennwort|\b(?:pin|otp)\b/i;
 const WANTS = /\?|\b(?:please|send|share|give|tell|need|forgot|bitte|schick|brauche)\b/i;
 /** Whether a message asks for a password, a key or a sign-in. A subject can name what the text asks for: "Shop password" and "Can you send it?" */

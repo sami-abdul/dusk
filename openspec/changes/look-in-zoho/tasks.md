@@ -9,3 +9,4 @@
 ## 3. Proof
 - [x] 3.1 Tests with the made-up Zoho, which now also searches
 - [x] 3.2 Types, build and every test on GitHub
+- [x] 3.3 Known limit: if Zoho listed mail IDs as numbers, a mail that was unread before the mailbox was connected would leave Comms once after the update. Its page shows them as text, and then nothing changes.

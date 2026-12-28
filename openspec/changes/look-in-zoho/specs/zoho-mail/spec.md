@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: One Pause For All Who Read The Mailbox
-When Zoho asks to be left alone, everything in Dusk that reads the mailbox by itself SHALL wait as long as Zoho says, or a minute when it does not say, whoever had asked. Dusk SHALL look at the pause before each of these questions, also in the middle of a reading. Of several pauses the longest one SHALL count, and one that Zoho asked for in answer to an earlier sign-in SHALL NOT touch that of the present one. A reply that the person sends and a check in Settings SHALL still be tried. When the person wants the mailbox read now, or signs in again, the pause SHALL end.
+When Zoho asks to be left alone, everything in Dusk that reads the mailbox by itself SHALL wait as long as Zoho says, or a minute when it does not say, whoever had asked. Dusk SHALL look at the pause before each of these questions, also in the middle of a reading. Of several pauses the longest one SHALL count, and one that Zoho asked for in answer to an earlier sign-in SHALL NOT touch that of the present one. An end that is more than an hour off SHALL NOT count, since it comes from a clock that was set back. A reply that the person sends and a check in Settings SHALL still be tried. When the person wants the mailbox read now, or signs in again, the pause SHALL end.
 
 #### Scenario: A look asks too often
 - **WHEN** Zoho answers a look with "too many requests" and ten minutes

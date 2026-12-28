@@ -170,6 +170,16 @@ describe('Whose a Zoho mail is', () => {
     expect(await place().search('production', never)).toMatchObject({ hits: [], incomplete: 'the older messages' });
   });
 
+  it.each([
+    ['themself', '"Robin Vale"<Robin@studio.example>'], ['a list without an address', 'undisclosed-recipients:;'],
+  ])('counts a mail as not read that the person sent to %s, since somebody can have got a blind copy', async (_whom, to) => {
+    await mailbox();
+    const one = sent({ to });
+    expect(await place().search('production', never)).toMatchObject({ hits: [], incomplete: 'the older messages' });
+    one.cc = 'lee@northwind.example';
+    expect(await search('production')).toHaveLength(1);
+  });
+
   it('is there only for the groups that the mailbox serves, also when that changes while it is read', async () => {
     await mailbox();
     mail();
@@ -236,6 +246,25 @@ describe('What stays out of a look at Zoho', () => {
     one.thread = TALK;
     sent({ thread: TALK, text: 'Where does it run?', at: ago(90) });
     expect((await search('production')).map(({ around }) => around)).toEqual(['It runs in production.']);
+  });
+
+  it('knows an answer by its subject in many languages, and by any short word before a colon', async () => {
+    await mailbox();
+    const one = mail({ text: 'For production it is sunflower', unread: true });
+    for (const start of ['Re[3]:', 'RE :', 'Antwort:', 'Antwoord:', 'Odp:', 'Ref:', 'Re：', '答复：', '[Extern] AW:', '[A] [B] Re:', 'Vastaus:', 'Σχετ:']) {
+      one.subject = `${start} The shop`;
+      expect(await place().search('production', never), start).toMatchObject({ hits: [], incomplete: 'the older messages' });
+    }
+    for (const subject of ['The shop: news', '[Shop] News']) {
+      one.subject = subject;
+      expect(await search('production'), subject).toHaveLength(1);
+    }
+    // An opened one shows whatever its subject is, and one without words counts by the list alone.
+    Object.assign(one, { subject: 'Antwort: The shop', unread: false });
+    expect(await search('production')).toHaveLength(1);
+    mail({ subject: 'Reminder: harbour', text: '' });
+    mail({ subject: 'Antwort: harbour', text: '' });
+    expect((await search('harbour')).map(({ around }) => around)).toEqual(['Reminder: harbour']);
   });
 
   it('takes the first lines of a sent mail for nobody\'s words, since they can be a quote', async () => {

@@ -1,9 +1,10 @@
 import { decodeHtmlEntities, looksLikeHtml } from '../../collectors/comms.js';
+import { addressesIn } from '../../comms/addresses.js';
 import { rec, str } from '../../linked-accounts/ask.js';
 import { PlaceUnread, type PlacesFor } from '../places.js';
 import { atMost, each, keptFor, listIn, type Account } from './account.js';
 import { partsOfMail, talkOfMails, textOfHtml, type Mail } from './mail.js';
-import { ANYWHERE, talkPlace, type Brought, type Found, type Read, type Talk } from './talk.js';
+import { ANYWHERE, REPLY, talkPlace, type Brought, type Found, type Read, type Talk } from './talk.js';
 import { namesOfOthers, type Person, type Whose, type WhoseIs } from './whose.js';
 
 const NAME = 'Zoho Mail';
@@ -17,7 +18,8 @@ const AT_THE_SAME_TIME = 2;
 const CLOCK_SLACK_MS = 2 * 60_000;
 const NOT_OPENED = 'the rest of a mail that you have not opened';
 const NOT_GIVEN = 'the rest of a mail that Zoho did not hand out';
-const REPLY_SUBJECT = /^(?:re|aw|antw|sv|vs|r|rif|ref)\s?:/i;
+/** `REPLY` knows no language that nobody thought of, so where a text is missing any short word before a colon counts too. */
+const CAN_BE_REPLY = /^\s*(?:\[[^\]\n]*\]\s*)*[\p{L}\p{M}]{1,12}\s*(?:\[\d+\])?\s*[:：]/u;
 /** What Zoho writes above a quote: "---- On Mon, 03 Nov 2025 10:12:00 +0100 Lee Novak <lee@northwind.example> wrote ----" */
 const WROTE = /^((?:> ?)*)-*[ \t]?(On [^\n]{6,210} wrote)[ \t]?-+$/gm;
 
@@ -147,7 +149,7 @@ export function zohoPlaces(account: () => Account | null, whoseIs: WhoseIs): Pla
   const firstLinesOf = ({ summary, subject }: Row, incomplete: string, isFirst: boolean): Text => {
     const brings: Brought[] = [{ text: 'password' }];
     // It answers something that is in no list, so nobody knows what it was asked for.
-    if (isFirst && REPLY_SUBJECT.test(subject)) brings.push({ text: '', isCut: true });
+    if (isFirst && CAN_BE_REPLY.test(subject)) brings.push({ text: '', isCut: true });
     return { own: summary, quotes: [], incomplete, isCut: true, brings };
   };
 
@@ -181,8 +183,10 @@ export function zohoPlaces(account: () => Account | null, whoseIs: WhoseIs): Pla
     const all = rows.filter(({ folder }) => !unsent.has(folder)).toSorted((a, b) => (a.at ?? 0) - (b.at ?? 0));
     const isSent = ({ folder }: Row) => folder === mailbox?.sent;
     const peopleOf = ({ from, sender, to, cc, bcc }: Row): Person[] => [{ address: from, names: [sender] }, ...[to ?? '', cc ?? '', bcc].flatMap(peopleIn)];
-    // Without the recipients nobody can say whose a mail is, also when all of them got a blind copy.
-    isWhole &&= all.every((row) => row.to !== null && row.cc !== null && (!isSent(row) || peopleOf(row).length > 1)) && (all.length < 2 || all.every(({ at }) => at !== null));
+    const mine = new Set(own.addresses.map((address) => address.trim().toLowerCase()));
+    const namesSomebody = ({ to, cc, bcc }: Row) => [to ?? '', cc ?? '', bcc].flatMap(addressesIn).some((address) => !mine.has(address));
+    // Without the recipients nobody can say whose a mail is. One from the person that names nobody else can have gone to blind copies.
+    isWhole &&= all.every((row) => row.to !== null && row.cc !== null && (!isSent(row) || namesSomebody(row))) && (all.length < 2 || all.every(({ at }) => at !== null));
     const { names, colleagues } = namesOfOthers(all.flatMap(peopleOf), own.addresses);
     names.push(...new Set(all.map(({ subject }) => subject)));
     if (!whose.mayAppear(names, colleagues)) return null;
@@ -199,7 +203,7 @@ export function zohoPlaces(account: () => Account | null, whoseIs: WhoseIs): Pla
         ...rest, id: `${thread}\n${row.id}`, by: isPersons ? 'person' : 'other', who: isSent(row) ? null : row.sender || row.from || null, at: row.at === null ? null : new Date(row.at).toISOString(), subject: row.subject || null,
         // Some people write all they want to say into the subject. An answer without words still counts for what stands behind it.
         own: said || (isEmpty ? row.subject : ''), quotes,
-        ...((trash.has(row.folder) || (isEmpty && (!row.subject || REPLY_SUBJECT.test(row.subject)))) && { isKept: true }),
+        ...((trash.has(row.folder) || (isEmpty && (!row.subject || REPLY.test(row.subject)))) && { isKept: true }),
       };
     });
     // Zoho names no address at which a mail opens.
