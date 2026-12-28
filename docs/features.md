@@ -12,6 +12,8 @@ Open a card and you see the conversation it comes from, and each thing the agent
 
 You can also answer in your own words, such as "yes to the first, take Friday for the second". They go to the agent at once. With a plan for tidying, that plan reads which points they settle. A few seconds later those fold, with your words under them, and the others stay open. The card leaves once nothing is left, and **Undo** brings it back. "Move the third to Tuesday" leaves that one open under its new day, with **Undo** beside it.
 
+Sometimes an agent asks you to send somebody a text, and the text stands far back. The plan for tidying then looks through that conversation, back to its first message, and the card shows what it found, word for word. When nothing is there, the card says so, and one press asks the agent for it.
+
 Some agents ask with a form of T3. The card then has that form, with the agent's choices and what it says about each, and one press sends all answers. It closes once T3 is done with the question and says how that ended.
 
 An agent can also ask you to sign in somewhere, or for a key or a password. The card says what for and why, with a button that names the page it opens and says `http://` where that page is not encrypted, the code for that page, and a field for each thing T3 wants to have typed. Type it there and press **Save securely**, or press **Decline**. Dusk hands it to the T3 that asked and keeps nothing of it. The card says whether the agent can read it afterwards. The alert on your phone names what it is for and never the link or the code, and Dusk stores neither. When Dusk is not connected to that T3, or may only read there, the card says so and opens the thread in T3.

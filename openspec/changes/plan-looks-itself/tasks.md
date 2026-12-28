@@ -8,6 +8,6 @@
 - [x] 2.2 The box: looking, found, what somebody is to be asked, nothing there
 - [x] 2.3 The words beside the plan picker and the agreement `looking`
 ## 3. Proof
-- [ ] 3.1 At least ten made-up cases with the real small models
-- [ ] 3.2 Two linked T3 servers, with 3,000 messages between
-- [ ] 3.3 Pictures of the box before and after
+- [x] 3.1 At least ten made-up cases with the real small models
+- [x] 3.2 Two linked T3 servers, with 3,000 messages between
+- [x] 3.3 Pictures of the box before and after
