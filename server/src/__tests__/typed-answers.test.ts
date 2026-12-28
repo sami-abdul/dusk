@@ -202,10 +202,25 @@ describe.each(['a paired machine', 'this computer'] as const)('words that the me
   it('get none while the plan had left out one of them, since nobody can tell which it was', async () => {
     const d = await readTwice(where, (say) => [name(say, '', [1]), colour(say, 'hall', 2), colour(say, 'shed', 2)],
       (say) => [name(say, '', [1]), colour(say, 'hall', 2, 'Pick a colour for the'), colour(say, 'barn', 0), colour(say, 'shed', 3, 'Pick a colour for the')].map((one) => ({ ...one, guesses: one.guesses.filter(Boolean) })), THREE);
-    expect(d.shown.items.map(({ reading }) => reading?.place)).toEqual([undefined, 0, 0]);
+    const { items }: InboxCard = d.shown;
+    expect(items.map(({ reading }) => reading?.place)).toEqual([undefined, 0, 0]);
     for (const given of [TYPED, PUT_OFF]) expect(await d.decideOn(d.shown, { index: placeOf(d.shown, 'shed'), ...given })).toMatch(/^409: /);
     expect(d.sent()).toEqual([]);
   });
+});
+
+it('sends words that nobody can place only while the card has the very reading that the person saw', { timeout: 60_000 }, async () => {
+  const COLOUR = 'Which colour?';
+  const list: Said = { ...ASKS, text: `NEEDS YOU\nNeeds operator:\n1. ${['hall', 'barn', 'shed', 'roof'].map((of) => `The ${of} is next. ${COLOUR}`).join(' ')}\nDefault: wait` };
+  const asks = (...of: string[]): Cut => (say) => of.map((one, at) => item(say(`The ${one} is`).map((line) => line + 1), { guesses: at ? [] : [1], ask: COLOUR, words: true }));
+  const d = await readTwice('a paired machine', asks('hall', 'shed'), asks('hall', 'barn', 'shed'), list);
+  const [then, now]: InboxCard[] = [d.shown, await d.card()];
+  // The plan words them all the same, and the page shows the same beside each.
+  const seen = { ...then, items: then.items.map((one, index) => ({ ...one, context: now.items[index].context })) };
+  expect([seen, now].map(({ items }) => items.map(({ ask, reading }) => [ask, reading?.place]))).toEqual([[[COLOUR, 0], [COLOUR, 0]], [[COLOUR, 0], [COLOUR, 0], [COLOUR, 0]]]);
+  expect(await d.decideOn(seen, { index: 1, ...TYPED })).toMatch(/^409: /);
+  expect(await d.decideOn(now, { index: 1, ...TYPED })).toBe('sent');
+  expect(d.sent()).toHaveLength(1);
 });
 
 it.each(['a paired machine', 'this computer'] as const)('is refused for a part on %s once the agent changed its text, also where that still has the words', { timeout: 60_000 }, async (where) => {

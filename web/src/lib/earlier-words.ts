@@ -19,17 +19,22 @@ export function aboutNow({ index, expectedQuote, expectedPlace, expectedAsk }: D
   // The same words can stand at several places, and then the place tells the question.
   const moved = expectedPlace ? asks.findIndex((_, at) => isIt(at)) : -1;
   if (moved >= 0) return [moved];
-  const about = asks.flatMap((ask, at) => (ask.trim() && (seen.includes(ask) || ask.includes(seen)) ? [at] : []));
-  return about.length > 0 ? about : [index];
+  const isElsewhere = (at: number) => Boolean(expectedPlace) && asks[at] === seen && Boolean(items[at].reading?.place);
+  const about = asks.flatMap((ask, at) => (ask.trim() && (seen.includes(ask) || ask.includes(seen)) && !isElsewhere(at) ? [at] : []));
+  return about.length > 0 || expectedPlace ? about : [index];
 }
 
 /** Wider than what the server takes for such a question: a password in a notice is worse than words that nobody can copy there. */
-const NAMES_SECRET = /pass(?:word|phrase|code|key|wort)|kennwort|(?<![\p{L}])(?:passwd|pwd|pw|pass|keys?|codes?|tokens?|secrets?|credentials?|2fa|mfa|otp|pins?|log[\s-]?ins?|sign[\s-]?ins?)(?!\p{L})|(?:schlüssel|codes?|daten)(?!\p{L})/iu;
+const NAMES_SECRET = /pass(?:word|phrase|code|key|wort)|kennwort|(?:keys?|codes?|tokens?|secrets?|credentials?|schl(?:ü|ue)ssel|daten)(?!\p{L})|(?<!\p{L})(?:passwd|pwd|pw|pass|2fa|mfa|otp|pins?|log[\s-]?ins?|sign[\s-]?ins?)(?!\p{L})/iu;
+/** Stands in a notice for what was typed there. */
+const LEFT_OUT = '[an answer about a password, a key or a code]';
 
-/** What the person typed in these answers, for a notice. Nothing that was typed for a password, a key or a code. */
+/** What the person typed in these answers, for a notice. Of a question about a password, a key or a code it says only that there was one. */
 export function typedIn(answers: readonly DecisionSelection[], items: InboxCard['items']): (string | undefined)[] {
-  return answers.filter((one) => ![one.expectedQuote, one.expectedAsk, ...aboutNow(one, items).flatMap((at) => [items[at]?.ask, items[at]?.reading?.quote])]
-    .some((words) => words && NAMES_SECRET.test(words))).map(({ overrideText }) => overrideText);
+  return answers.map((one) => {
+    const asked = [one.expectedQuote, one.expectedAsk, ...aboutNow(one, items).flatMap((at) => [items[at]?.ask, items[at]?.reading?.quote])];
+    return one.overrideText && asked.some((words) => words && NAMES_SECRET.test(words)) ? LEFT_OUT : one.overrideText;
+  });
 }
 
 /** Those of the older texts, oldest first, that none of the newer ones has. */
@@ -46,12 +51,13 @@ const LONG_MS = 12_000;
 /** What a notice says of earlier words that went nowhere, with a button that copies them. */
 export function offersCopy(words: string, card: CardToastLinkData) {
   const short = words.replace(/\s+/g, ' ');
+  const own = words.split('\n\n').filter((one) => one !== LEFT_OUT).join('\n\n');
   return {
     description: `Your earlier words were not sent: “${short.length > 80 ? `${short.slice(0, 79)}…` : short}”`,
     duration: LONG_MS,
-    action: {
+    ...(own && { action: {
       label: 'Copy',
-      onAction: () => void copyText(words).then((worked) => (worked ? cardToast.success('Copied', card) : cardToast.error('Copy failed', card))),
-    },
+      onAction: () => void copyText(own).then((worked) => (worked ? cardToast.success('Copied', card) : cardToast.error('Copy failed', card))),
+    } }),
   };
 }

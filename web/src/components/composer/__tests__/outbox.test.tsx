@@ -835,7 +835,7 @@ describe('Send, after words of the person were refused', () => {
     await type(0, 'second-word');
     await type(1, 'Monday');
     await sendAll();
-    expect(outgoing().map(({ replaced }) => replaced)).toEqual(['Friday']);
+    expect(outgoing().map(({ replaced }) => replaced)).toEqual(['[an answer about a password, a key or a code]\n\nFriday']);
     // The same when the notice brings one back.
     await refuse();
     await type(0, 'third-word');
@@ -864,6 +864,9 @@ describe('Send, after words of the person were refused', () => {
     await type(1, 'Blue');
     await sendAll();
     expect(outgoing().map(saidIn)).toEqual([['1: Red'], ['1: Blue']]);
+    // It is about none of them once the barn has no question there.
+    await show(asks(['The shed?', 3]));
+    expect([...pane.standing.entries()]).toEqual([[0, 'Waiting']]);
   });
 
   it('never calls a button sent for a part of a question whose whole answer is on its way', async () => {

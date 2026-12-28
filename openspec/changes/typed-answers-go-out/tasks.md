@@ -12,3 +12,8 @@
 ## 3. Proof
 - [x] 3.1 The tests of each fault fail on main and pass here.
 - [x] 3.2 Pictures of the notice before and after with made-up data.
+
+## 4. After the outside reading
+- [x] 4.1 An answer to words that the message holds more than once goes to the question at the place that the person saw, or is refused.
+- [x] 4.2 An answer that found its question by the agent's words goes to no other text of the message.
+- [x] 4.3 No notice shows what was typed for a password, a key or a code.

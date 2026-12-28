@@ -4,7 +4,7 @@ import type { InboxCard, NeedsOperatorItem } from '@dusk/shared/types';
 import { matchesCleanedMaskedText, stripMaskedMarkdownLinks } from '../collectors/t3-sign-in-links.js';
 import { extractDecisionProgress, isAsSeen, type DecisionRequestPayload, type DecisionSelectionInput, type NamedAnswer } from '../services/decisions.js';
 import { hasWords, isAllOf } from './agents-words.js';
-import { allItems, asksOf } from './laid.js';
+import { allItems, asksOf, laidOn } from './laid.js';
 import { withReading } from './on-card.js';
 import { agentsWordsOf, numberOf, standingIn } from './places.js';
 import { asksForSecret } from './reading.js';
@@ -29,14 +29,16 @@ function wordsSeen(card: InboxCard, { expectedQuote, expectedAsk }: DecisionSele
  * Answers in the person's own words, and "Not now", for the questions that the card has by now. A plan can have cut the agent's
  * message another way since the person saw it. What is still one question gets its answer there. Everything else goes out with the
  * words of the agent that it is for, and settles each question whose words lie within them. Where the message holds these words more
- * than once, the page has to say at which place the person saw them. An answer that cannot be placed so for certain stays as it is,
- * and is then refused like every other one to a question that changed.
+ * than once, the page has to say at which place the person saw them. An answer that cannot be placed so for certain is refused
+ * like every other one to a question that changed.
  */
 export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { expectedTextHash?: string }>(card: InboxCard, payload: Payload): Payload & Pick<DecisionRequestPayload, 'named' | 'onlyThisText'> {
   const shown = withReading(card).items;
   // A plan can word two questions the same, so the agent's words and their place have to be the same too.
-  const isItsQuote = ({ reading }: NeedsOperatorItem, { expectedQuote, expectedPlace }: DecisionSelectionInput) =>
-    !reading || expectedQuote === undefined || (matchesCleanedMaskedText(reading.quote, expectedQuote) && reading.place === expectedPlace);
+  // Where nobody can say the place, only the very reading that the page showed has the same question there.
+  const isItsQuote = ({ reading }: NeedsOperatorItem, { expectedQuote, expectedPlace, reading: seenIn }: DecisionSelectionInput) =>
+    !reading || expectedQuote === undefined ||
+    (matchesCleanedMaskedText(reading.quote, expectedQuote) && reading.place === expectedPlace && (expectedPlace !== 0 || seenIn === laidOn(card)?.id));
   const isPlaced = (one: DecisionSelectionInput) => (one.choice !== 'override' && one.choice !== 'hold') ||
     (shown[one.index] && isAsSeen(shown[one.index], one) && isItsQuote(shown[one.index], one));
   if (payload.decisions.every(isPlaced)) return payload;
@@ -51,6 +53,9 @@ export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { exp
   const named: NamedAnswer[] = [];
   let { markDone, onlyThisText } = payload;
 
+  // The question at its place in the list can have the same wording, and no item has this hash.
+  const refused = (one: DecisionSelectionInput) => ({ ...one, expectedItemHash: '' });
+
   for (const one of payload.decisions.filter((each) => !isPlaced(each))) {
     const seen = wordsSeen(card, one);
     const answer = (index: number): DecisionSelectionInput => ({
@@ -61,7 +66,7 @@ export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { exp
     // What no plan had read when the person saw it is in the words of the rules, and these keep their order while the ask is the same.
     const isUnread = one.expectedQuote === undefined && one.index < card.items.length && isAsSeen({ ...all[one.index], mark: undefined }, { ...one, expectedItemHash: undefined });
     if (seen === null || asksForSecret(seen)) {
-      decisions.push(one);
+      decisions.push(refused(one));
       continue;
     }
     if (isUnread && isAllOf(seen, words[one.index], words.slice(card.items.length)) && isFree(one.index)) {
@@ -72,7 +77,7 @@ export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { exp
     const at: Span | undefined = !isSameText ? undefined : isUnread ? standingIn(body, card.items)[one.index].own
       : one.expectedPlace === undefined ? (spots.length === 1 ? spots[0] : undefined) : spots[one.expectedPlace - 1];
     if (!at) {
-      decisions.push(one);
+      decisions.push(refused(one));
       continue;
     }
     const isIn = ({ start, end }: Span) => at.start <= start && end <= at.end;
@@ -88,7 +93,7 @@ export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { exp
     const about = [...settles, ...partly];
     const same = settles.filter((index) => isAllOf(seen, words[index], about.map((other) => words[other]).filter((other) => other !== words[index])));
     if (about.some((index) => asksForSecret(words[index])) || (same.length === 1 && !isFree(same[0]))) {
-      decisions.push(one);
+      decisions.push(refused(one));
       continue;
     }
     onlyThisText = true;
