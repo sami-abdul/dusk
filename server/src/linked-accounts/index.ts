@@ -11,10 +11,11 @@ import type { CommsItem, RuntimeConfig } from '../types.js';
 import { messageWorkspace } from './cards.js';
 import { connectorCredentialSource } from './credentials.js';
 import { collectLinkedAccounts, fetchLinkedHttp, refusedSummary, runGhApi, type LinkedCollectOptions, type LinkedFeedResult } from './feed.js';
-import { messageReaders } from './messages.js';
+import { messageReaders, messageServices, refused, type MessageServiceId } from './messages.js';
 import { CODE_HOST_READERS, githubHeaders, linearAuthorization } from './readers.js';
 import { withSignIns } from './signed-in.js';
-import type { GhApi, LinkedCredential, LinkedCredentialSource, LinkedGitHub, LinkedHttp, LinkedReader } from './types.js';
+import type { GhApi, LinkedCredential, LinkedCredentialSource, LinkedGitHub, LinkedHttp, LinkedHttpResponse, LinkedReader } from './types.js';
+import type { WorkspaceRoute } from '../connectors/types.js';
 import { zohoReader, type ZohoReaderDeps } from './zoho-mail.js';
 
 export * from './types.js';
@@ -39,6 +40,8 @@ export interface LinkedAccountsProvider {
    * Workstreams. One whose key is in a file that cannot be opened waits, as for a new sign-in.
    */
   trackerAccess(): { linear: LinkedTrackerAccess | null; plane: LinkedTrackerAccess | null; github: LinkedGitHub | null };
+  /** A connected chat or mail account, to read what it holds for a look. Null while there is none, or while it waits for a new sign-in. */
+  reading(connectorId: MessageServiceId): LinkedReading | null;
   /** Reads the linked accounts, or one of them, and returns its cards, health and sign-in alerts. */
   collect(config: Pick<RuntimeConfig, 'workspaces'>, opts?: Pick<LinkedCollectOptions, 'only' | 'signal' | 'onRead'>): Promise<LinkedFeedResult>;
   /**
@@ -56,6 +59,19 @@ export interface LinkedAccountsProvider {
   messageWorkspace(connectorId: string, config: Pick<RuntimeConfig, 'workspaces'>): string | null;
   /** The person's addresses in the connected Zoho mailbox, or null while none is connected. */
   ownMail?(): readonly string[] | null;
+}
+
+/** An account as a look reads it. It only ever asks, and marks nothing as seen. */
+export interface LinkedReading {
+  generation: number;
+  /** The groups that the person gave the account's messages to. */
+  route: WorkspaceRoute;
+  /** The person's own addresses and names there. */
+  own: { addresses: readonly string[]; names: readonly string[] };
+  /** Asks for a path of the service. Fails when the account was disconnected or is another one by now. */
+  ask(path: string, signal: AbortSignal, headers?: Record<string, string>): Promise<LinkedHttpResponse>;
+  /** Whether the service no longer takes this sign-in. Settings and the inbox then say so, once. */
+  isRefused(answer: LinkedHttpResponse): boolean;
 }
 
 export interface LinkedAccountsOptions {
@@ -132,7 +148,7 @@ export function createLinkedAccountsProvider(
   };
   const { http = fetchLinkedHttp, ghApi = runGhApi } = opts;
   const attempted = new Map<string, string>();
-  return {
+  const provider: LinkedAccountsProvider = {
     connectorIds: () => CONNECTOR_CATALOG.map((entry) => entry.id),
     linked(connectorId) {
       const status = runtime.connectorStore.getConnector(connectorId)?.status ?? 'disconnected';
@@ -205,6 +221,28 @@ export function createLinkedAccountsProvider(
       }
       return runtime.healthMonitor.fileRecoveryAlertIfCurrent(connectorId, generation, 'token_revoked', summary);
     },
+    reading(connectorId) {
+      const account = waits(connectorId) ? undefined : credentialOf(connectorId);
+      const { token, generation } = account ?? {};
+      if (!token || generation === undefined) return null;
+      const isSame = () => runtime.connectorStore.getGeneration(connectorId) === generation;
+      return {
+        generation, route: runtime.connectorStore.getWorkspaceRoute(connectorId), own: ownFor(connectorId),
+        async ask(path, signal, headers) {
+          if (!isSame()) throw new Error('The account was disconnected');
+          const answer = await http({
+            url: messageServices[connectorId] + path, method: 'GET', headers: { ...headers, Authorization: `Bearer ${token}` }, signal,
+          });
+          if (!isSame()) throw new Error('The account was disconnected');
+          return answer;
+        },
+        isRefused(answer) {
+          if (!refused(connectorId, answer)) return false;
+          provider.reportRefused(connectorId, generation);
+          return true;
+        },
+      };
+    },
     reportRead(connectorId, generation) {
       runtime.healthMonitor.clearFailedCheck(connectorId, generation);
     },
@@ -252,4 +290,5 @@ export function createLinkedAccountsProvider(
       }, undefined, { only, signal, onRead, limitMs: opts.limitMs });
     },
   };
+  return provider;
 }
