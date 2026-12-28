@@ -110,8 +110,8 @@ export function openThread(
     if (machines[machine]?.linkOut === 'web') return { ...NOWHERE, link: onTheWeb };
     const address = ownPage(machine, thread, t3.openIn, hostname);
     const own = address ? onAPage(address) : null;
-    // In the window of T3's app it is there, also where the server did not find it.
-    if (nearby && (app || isInsideT3())) {
+    // In the window of T3's app it is there, also where the server did not find it or listens at another address.
+    if (isInsideT3() || (nearby && app)) {
       const known = machine === here || machines[machine]?.linked;
       return { ...NOWHERE, link: { href: `t3code://threads/${to}` }, inBrowser: known ? null : own };
     }

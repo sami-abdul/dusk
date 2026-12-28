@@ -62,6 +62,13 @@ export function putIn(source, words) {
   return null;
 }
 
+/** Where T3's window reaches the page, as a browser writes the address. The same as `localUrl` in the server. */
+export function urlHere({ host, port }) {
+  const bare = host.trim().replace(/^\[|\]$/g, '');
+  const reachable = ['', '0.0.0.0', '::'].includes(bare) ? '127.0.0.1' : bare;
+  return new URL(`http://${reachable.includes(':') ? `[${reachable}]` : reachable}:${port}`).origin;
+}
+
 async function wordsFor(url) {
   const { renderLogoSvg } = await import(path.join(CODE, 'packages/shared/src/brand.ts'));
   return { NAME: APP, ADDRESS: url, MARK: `data:image/svg+xml;base64,${Buffer.from(renderLogoSvg()).toString('base64')}` };
@@ -162,8 +169,9 @@ export function replace(made, ready) {
 /** The line for a folder with files of someone else in it, which a build would replace or remove, or null. */
 function foreignProblem(folder, state) {
   const mark = path.join(folder, OURS);
-  if (fs.existsSync(mark) || fs.existsSync(state)) return null;
-  if (fs.readdirSync(folder).length) return `${folder} has other files in it. Name an empty or a new folder with --folder.`;
+  if (fs.existsSync(mark) || readJson(state)?.added) return null;
+  // Finder leaves its own file in a folder that a person only looked at.
+  if (fs.readdirSync(folder).some((name) => name !== '.DS_Store')) return `${folder} has other files in it. Name an empty or a new folder with --folder.`;
   fs.writeFileSync(mark, '');
   return null;
 }
@@ -189,8 +197,7 @@ async function make(given) {
   const { app, version } = await whichT3(given);
   if (!/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(version)) throw new Stop(`"${version}" is no version of T3 Code, such as 0.1.18.`);
   const tag = `v${version}`;
-  const { port } = address();
-  const url = `http://127.0.0.1:${port}`;
+  const url = urlHere(address());
   const folder = path.resolve(given.folder ?? path.join(os.homedir(), `.${APP.toLowerCase()}-inside-t3`));
   const [ready, source, state] = ['interface', 'source', 'made.json'].map((name) => path.join(folder, name));
 
@@ -220,6 +227,8 @@ async function make(given) {
       const misfit = putIn(source, words);
       if (misfit) throw new Stop(`The entry does not fit T3 Code ${version}: ${misfit}.${kept || ' Nothing was built.'}`);
       const made = await build(source, version, env);
+      // Gone until the new one is there: a run that is cut off between the two must not take one build for the other.
+      fs.rmSync(state, { force: true });
       replace(made, ready);
       writeWhole(state, JSON.stringify({ version, commit, added }, null, 2));
     } catch (err) {

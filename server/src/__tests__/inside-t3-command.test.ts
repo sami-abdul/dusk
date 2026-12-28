@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 /* What `scripts/inside-t3.sh` does with T3's source and its own folder. The build itself needs T3's real source. */
 
 const REPO = path.resolve(import.meta.dirname, '../../..');
-const { putIn, replace } = await import(path.join(REPO, 'scripts/lib/inside-t3.mjs'));
+const { putIn, replace, urlHere } = await import(path.join(REPO, 'scripts/lib/inside-t3.mjs'));
 const SIDEBAR = 'apps/web/src/components/sidebar/SidebarChrome.tsx';
 /** The two places in T3's sidebar that the entry goes after. */
 const PLACES = `import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
@@ -115,11 +115,23 @@ describe('The command', () => {
     expect(fs.existsSync(path.join(dir, 'asked'))).toBe(false);
   });
 
+  it('takes a folder that has only the file of Finder in it', () => {
+    put('empty/.DS_Store', '');
+    expect(run('exit 1', '--version', '0.1.18', '--folder', path.join(dir, 'empty')).stderr).toContain('could not be built');
+  });
+
   it('says in one line that a folder cannot be made', () => {
     put('file', '');
     const { status, stderr } = run('exit 1', '--version', '0.1.18', '--folder', path.join(dir, 'file/made'));
     expect(status).toBe(1);
     expect(stderr).toMatch(/^.*file\/made cannot be made: .*\n$/);
+  });
+
+  it('leads to the address that the server listens on, as a browser writes it', () => {
+    for (const [host, port, url] of [
+      ['127.0.0.1', 8470, 'http://127.0.0.1:8470'], ['0.0.0.0', 8470, 'http://127.0.0.1:8470'], ['100.101.102.103', 8470, 'http://100.101.102.103:8470'],
+      ['[::1]', 8470, 'http://[::1]:8470'], ['127.0.0.1', 80, 'http://127.0.0.1'],
+    ] as const) expect(urlHere({ host, port }), host).toBe(url);
   });
 
   it('refuses words that are no version, before it does anything', () => {

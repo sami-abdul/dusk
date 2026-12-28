@@ -26,6 +26,12 @@ describe('Opening a thread in T3 on the computer that runs the server', () => {
     expect(openThread(STUDIO, t3, 'localhost')).toEqual(inTheApp('t3code://threads/studio/two'));
   });
 
+  it('opens it in the window of the app around the page, at whatever address the server listens', () => {
+    onTestFinished(() => void vi.unstubAllGlobals());
+    vi.stubGlobal('window', { parent: {}, location: { ancestorOrigins: ['t3code://app'] } });
+    for (const hostname of ['127.0.0.1', '100.101.102.103']) expect(openThread(HERE, t3State(), hostname), hostname).toEqual(inTheApp('t3code://threads/laptop/one'));
+  });
+
   it('offers the page of a machine beside the app when T3 here does not link to it, because the app may not know it', () => {
     const t3 = t3State({ app: true });
     const studio = t3.openIn!.machines.studio!;
