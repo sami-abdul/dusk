@@ -14,25 +14,25 @@ const STATUS_LENGTH = 140;
 export const NOT_RUN = 'Not run: this only brings main in. The merge line tests the two together';
 
 /**
- * The test files that take far longer than their size says, with the seconds each took on GitHub's
- * machines, the middle one of seven runs. A share that turns slow names its slowest files in the log of
- * its job: add one that takes over 40 seconds here.
+ * The test files that take over 40 seconds on GitHub's machines, with the seconds. For most of them that is
+ * far longer than their size says. The log of a share names its slowest files: one that is new there comes
+ * in here.
  */
 export const SLOW_FILES = {
-  'server/src/__tests__/update-command.test.ts': 204,
-  'server/src/__tests__/move-and-remove.test.ts': 129,
-  'server/src/__tests__/connect-machines.test.ts': 101,
-  'server/src/__tests__/asks-read-on-cards.test.ts': 97,
-  'server/src/__tests__/t3-host.test.ts': 91,
-  'server/src/__tests__/plain-questions.test.ts': 64,
-  'server/src/__tests__/asked-again-unread.test.ts': 62,
+  'server/src/__tests__/connect-machines.test.ts': 106,
+  'server/src/__tests__/asks-read-on-cards.test.ts': 99,
+  'server/src/__tests__/t3-host.test.ts': 94,
+  'server/src/__tests__/plain-questions.test.ts': 70,
+  'server/src/__tests__/update-command.test.ts': 61,
+  'server/src/__tests__/asked-again-unread.test.ts': 56,
   'server/src/__tests__/stale-sends.test.ts': 50,
-  'server/src/__tests__/whole-projects.test.ts': 47,
+  'server/src/__tests__/move-and-remove.test.ts': 49,
+  'server/src/__tests__/whole-projects.test.ts': 48,
+  'server/src/__tests__/allow-what-t3-asks.test.ts': 47,
   'server/src/__tests__/linked-cards-stay-open.test.ts': 45,
-  'server/src/__tests__/allow-what-t3-asks.test.ts': 44,
 };
-/** How much of any other test file, in bytes, takes a second in the same runs. */
-const BYTES_PER_SECOND = 8_000;
+/** How much of any other test file, in bytes, takes a second in the same run. */
+const BYTES_PER_SECOND = 6_300;
 
 /**
  * The files of one share. Every file is in exactly one share, whatever the count. The longest go first,

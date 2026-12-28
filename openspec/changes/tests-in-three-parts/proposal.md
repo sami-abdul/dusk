@@ -5,6 +5,8 @@ The server's tests ran on GitHub in two parts. The second took 281 to 430 second
 - The server's tests run in three parts.
 - The files that take far longer than their size says are dealt out by the seconds they took on GitHub.
 - When a part of a package is missing, the answer names that part, such as `server:2/3`, where it gave only a number of test files.
+- The time of a test file is taken on the clock. It was the sum of its tests, which counts tests that overlap several times.
+- Two test files under `server/src/look` no longer depend on how fast the machine is.
 
 No time limit changes.
 
