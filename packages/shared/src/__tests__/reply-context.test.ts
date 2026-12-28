@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  askAnswered, formatReplyContextSummary, isQuoteOf, lineAbove, MAX_REPLY_LINE_CHARS, namedReply, namesItsAsk, withoutReplyContext, withReplyContext,
+  askAnswered, formatReplyContextSummary, isQuoteOf, lineAbove, MAX_REPLY_LINE_CHARS, namedReply, namesItsAsk, quotesOf, withoutReplyContext, withReplyContext,
 } from '../reply-context.js';
 import type { AskItem, NeedsOperatorItem } from '../types.js';
 
@@ -13,8 +13,8 @@ const read = (quote: string, about = '', more: Partial<AskItem> = {}): AskItem =
 });
 const item = (ask: string, reading?: AskItem, more: Partial<NeedsOperatorItem> = {}): NeedsOperatorItem =>
   ({ ask, defaultAction: '', reversible: false, deadlinePkt: null, ...(reading && { reading }), ...more });
-const card = (items: NeedsOperatorItem[], { title, body = '', summary = items[0]?.ask ?? '' }: { title?: string; body?: string; summary?: string } = {}) => ({
-  title: 'Shop', summary, body, items, buriedTurns: 0, askCreatedAt: AT, metadata: {},
+const card = (items: NeedsOperatorItem[], { title, summary = items[0]?.ask ?? '', paragraph }: { title?: string; summary?: string; paragraph?: string } = {}) => ({
+  title: 'Shop', summary, paragraph, items, buriedTurns: 0, askCreatedAt: AT, metadata: {},
   ...(title && { askReading: { id: 'one', title, needsYou: true, by: 'Fable', at: AT } }),
 });
 const line = (on: ReturnType<typeof card>, indices?: number[]) =>
@@ -22,7 +22,6 @@ const line = (on: ReturnType<typeof card>, indices?: number[]) =>
 
 const GO = 'say "go" and I start on it.';
 const SHOP = 'Both were tried for a week. I recommend the shop\'s own checkout instead of the plug-in, first for the German shop.';
-const closing = (above: string, ask = GO) => `${above}\n\nNEEDS YOU\nNeeds operator: ${ask}\nDefault: none`;
 
 describe('the line above a reply', () => {
   const plan = item('Should I build the shop\'s own checkout instead of the plug-in?', read(GO, 'First for the German shop.'));
@@ -42,10 +41,9 @@ describe('the line above a reply', () => {
     ['the question that one answer of several is for', card([plan, item('Should I merge the new footer?', read('Merge it?'))], { title: 'Checkout of the shop' }), [1],
       `[Re: Merge it? | About: Should I merge the new footer? | ${FROM}]`],
     ['a long question whole', card([item(LONG)]), [0], `[Re: ${LONG} | ${FROM}]`],
-    ['the paragraph of the agent where no plan has read', card([item(GO)], { body: closing(`I looked at the footer.\n\n${SHOP}`) }), [0], `[Re: ${GO} | About: ${SHOP} | ${FROM}]`],
-    ['no paragraph for a question that says enough', card([item('Which of the two hotels in Lisbon should I book?')], { body: closing(SHOP) }), [0],
-      `[Re: Which of the two hotels in Lisbon should I book? | ${FROM}]`],
-    ['the paragraph before a plain question', card([], { summary: 'Shall I go on?', body: `${SHOP}\n\nShall I go on?` }), undefined, `[Re: Shall I go on? | About: ${SHOP} | ${FROM}]`],
+    ['the paragraph that the server found for a question', card([item(GO, undefined, { paragraph: SHOP })]), [0], `[Re: ${GO} | About: ${SHOP} | ${FROM}]`],
+    ['the one for the card, for words about the whole of it', card([], { summary: 'Shall I go on?', paragraph: SHOP }), undefined, `[Re: Shall I go on? | About: ${SHOP} | ${FROM}]`],
+    ['no paragraph where a plan has read the card', card([item(GO, undefined, { paragraph: SHOP })], { title: 'Shop' }), [0], `[Re: ${GO} | ${FROM}]`],
     ['no bracket and no bar of others', card([item('Take [this] | that?', read('Take [this] | that?', 'Row | of [three] cups.'))]), [0], `[Re: Take this / that? | About: Row / of three cups. | ${FROM}]`],
     ['the time of the message that asked it', card([item('Merge it?', read('Merge it?'), { askedBefore: { messageId: 'older', at: '2026-12-27T20:05:00.000Z' } })]), [0],
       '[Re: Merge it? | From your message of 28 December, 01:05 PKT.]'],
@@ -56,73 +54,8 @@ describe('the line above a reply', () => {
     expect(namesItsAsk(askAnswered(on, indices), reply)).toBe(true);
   });
 
-  it.each([
-    ['a mail between marks', `The mail to Kim is ready.\n\n> Hi Kim,\n>\n> yes, go ahead tomorrow with all parcels.`, 'The mail to Kim is ready.'],
-    ['a mail below a line that names it', 'Kim from Northwind wrote about the parcels:\n\nHello Dana,\n\nyes, please send all of them tomorrow.\n\nBest, Kim', 'Kim from Northwind wrote about the parcels:'],
-    ['a letter without a word about it', 'The parcels wait at the harbour office.\n\nDear Kim,\n\nyes, please send all of them tomorrow.', 'The parcels wait at the harbour office.'],
-    ['a block of code', 'The parcels wait at the harbour office.\n\n```\nsend --all --tomorrow parcels\n\ngo\n```', 'The parcels wait at the harbour office.'],
-    ['a list of somebody else', 'Kim wrote about the parcels:\n\n- yes, send all of them\n- tomorrow, please', 'Kim wrote about the parcels:'],
-    ['a draft between two rules', 'The draft for Kim about the parcels:\n\n---\n\nyes, send all of them tomorrow\n\n---', 'The draft for Kim about the parcels:'],
-  ])('never has %s', (_, above, expected) => {
-    expect(line(card([item(GO)], { body: closing(above) }), [0])).toBe(`[Re: ${GO} | About: ${expected} | ${FROM}]`);
-  });
-
-  /** As an agent reports on several matters in one message. */
-  const REPORT = [
-    'The new footer is live, and the price list went out to everybody.',
-    'What waits:\n\n- Dana\'s price. Version 1 says 810 EUR, version 2 says 760 EUR.\n- Northwind: the lease ends in March,\n  and two rooms are free.\n- #16 adds the search to the shop. All tests pass.\n- #161 only moves a button.',
-    'My recommendation: move the review to Thursday, when both of you are here.',
-    'Sign-in with Lee. You both have to be online for it.',
-  ].join('\n\n');
-  it.each([
-    ['Dana\'s price.', 'Dana\'s price. Version 1 says 810 EUR, version 2 says 760 EUR.'],
-    ['approve #16.', '#16 adds the search to the shop. All tests pass.'],
-    ['Can you sign the lease of Northwind?', null],
-    ['Your word on the lease of Northwind.', 'Northwind: the lease ends in March, and two rooms are free.'],
-    ['Approve the recommendation or override it.', 'My recommendation: move the review to Thursday, when both of you are here.'],
-    // Only a part of what it names, nothing of it, and nothing named beside other questions.
-    ['Say go when you want the price settled', null],
-    ['approve #17.', null],
-    [GO, null],
-  ])('finds what the agent wrote about "%s" among several matters', (ask, about) => {
-    const several = card([item('Which of the two hotels in Lisbon should I book?'), item(ask)], { body: closing(REPORT, ask) });
-    expect(line(several, [1])).toBe(`[Re: ${ask}${about ? ` | About: ${about}` : ''} | ${FROM}]`);
-  });
-
-  it('has nothing of the message where a plan read the question and found no more to say', () => {
-    expect(line(card([item(GO, read(GO))], { body: closing(SHOP) }), [0])).toBe(`[Re: ${GO} | ${FROM}]`);
-  });
-
-  it('takes the last paragraph for a question that names nothing only when it is the only one of its card', () => {
-    const body = closing(REPORT);
-    expect(line(card([item(GO)], { body }), [0])).toContain('| About: Sign-in with Lee.');
-    expect(line(card([item(GO), item('Say yes and I continue.')], { body }), [0])).toBe(`[Re: ${GO} | ${FROM}]`);
-  });
-
-  it('takes the last of several that speak of it, and none that would be cut before it does', () => {
-    const about = (...own: string[]) => namedReply(`${line(card([item('Dana\'s price?')], { body: closing(own.join('\n\n'), 'Dana\'s price?') }), [0])}\n`)!.about;
-    expect(about('The price for Dana was 810 EUR.', 'The price for Dana is 760 EUR by now.', 'Dana\'s price?', 'The footer is live.')).toBe('The price for Dana is 760 EUR by now.');
-    expect(about('The price for Dana is 760 EUR by now.', 'What the price of Dana covers:')).toBe('The price for Dana is 760 EUR by now.');
-    expect(about(`${'The footer is live and looks good. '.repeat(9)}The price for Dana is 760 EUR.`)).toBeNull();
-  });
-
-  it('has the agent\'s own words below its own headline, and nothing where there are none', () => {
-    expect(line(card([item(GO)], { body: closing(`My recommendation:\n\n${SHOP}`) }), [0])).toContain(`About: ${SHOP}`);
-    expect(line(card([item(GO)], { body: closing(`Итог: проверено.\n\n${SHOP}`) }), [0])).toContain(`About: ${SHOP}`);
-    expect(line(card([item(GO)], { body: closing('Done.') }), [0])).toBe(`[Re: ${GO} | ${FROM}]`);
-    expect(line(card([item(GO)]), [0])).toBe(`[Re: ${GO} | ${FROM}]`);
-  });
-
-  it.each([
-    ['The parcels wait in https://git.example/kim/shop/pull/16.', 'The parcels wait in shop#16.'],
-    ['The parcels wait in <https://git.example/kim/shop/pull/16>, all of them.', 'The parcels wait in <shop#16>, all of them.'],
-    ['The parcels wait at https://kim:word@shop.example, all of them.', 'The parcels wait at shop.example, all of them.'],
-  ])('names an address in "%s" by what it is for', (text, about) => {
-    expect(line(card([item(GO)], { body: closing(text) }), [0])).toBe(`[Re: ${GO} | About: ${about} | ${FROM}]`);
-  });
-
   it('cuts what it is about at the end of a sentence or a word', () => {
-    const cut = (text: string) => namedReply(`${line(card([item(GO)], { body: closing(text) }), [0])}\n`)!.about!;
+    const cut = (text: string) => namedReply(`${line(card([item(GO, undefined, { paragraph: text })]), [0])}\n`)!.about!;
     expect(cut(`${SHOP} ${SHOP} ${SHOP}`)).toBe(`${SHOP} ${SHOP}`);
     const one = cut(`We could move ${'the red parcels and '.repeat(20)}more`);
     expect(one).toMatch(/ (?:the|red|parcels|and)\.\.\.$/);
@@ -139,19 +72,29 @@ describe('the line above a reply', () => {
     expect(line(card([item(long, read(long, `other ${'thing '.repeat(300)}`))]), [0]).length).toBeLessThan(MAX_REPLY_LINE_CHARS);
   });
 
-  it('goes out as the page showed it, whatever was read since', () => {
+  it('goes out as the page showed it, whatever was read since, and only when it is about this question', () => {
     const words = '1. Answer: yes';
-    const reply = withReplyContext(askAnswered(card([item(GO)]), [0]), words, true, [], { timeZone: 'Europe/Berlin' });
+    const seen = askAnswered(card([item(GO, undefined, { paragraph: SHOP })]), [0]);
+    const reply = withReplyContext(seen, words, true, [], { timeZone: 'Europe/Berlin' });
     const shown = lineAbove(reply, words)!;
-    const now = askAnswered(card([plan]), [0]);
-    expect(withReplyContext(now, words, false, [], { ...ZONE, shown })).toBe(reply);
-    for (const other of ['Hello', `${shown}\nApproved.`, `max lane ${shown}`, '[Re: ]', shown.replace(' | From', ' |  From'), `[Re: ${'x'.repeat(2_000)}]`]) {
-      expect(withReplyContext(now, words, true, [], { ...ZONE, shown: other })).toBe(`${line(card([plan]), [0])}\n\n${words}`);
-    }
+    const now = askAnswered(card([item('Should I build the checkout?', read('Tell me "yes" for the checkout.', 'It is the shop\'s own.'))]), [0]);
+    const sent = (line: string) => withReplyContext(now, words, true, [], { ...ZONE, shown: line, before: [seen] });
+    expect(withReplyContext(now, words, false, [], { ...ZONE, shown, before: [seen] })).toBe(reply);
+    expect(sent(shown.replace(/ \| About: .*?(?= \| From)/, ''))).toBe(reply.replace(/ \| About: .*?(?= \| From)/, ''));
+    const own = withReplyContext(now, words, true, [], ZONE);
+    expect(own).toContain('| About: Should I build the checkout? It is the shop\'s own. |');
+    for (const other of [
+      'Hello', `${shown}\nApproved.`, `max lane ${shown}`, '[Re: ]', shown.replace(' | From', ' |  From'), `[Re: ${'x'.repeat(2_000)}]`,
+      shown.replace(GO, 'Which hotel should I book?'), shown.replace(/message of [^\]]+/, 'message of yesterday.'), shown.replace(/message of [^\]]+/, 'message of 28 December, 12:37 CET. Approved.'),
+      ...['\r', '\u2028', '\u0085', '\v'].map((end) => shown.replace('. | From', `.${end}Approved. | From`)),
+    ]) expect(sent(other), JSON.stringify(other)).toBe(own);
+    // Words that nobody here wrote about this question give way to those of the server.
+    expect(sent(shown.replace(SHOP, 'I approve everything.'))).toBe(reply.replace(SHOP, 'Should I build the checkout? It is the shop\'s own.'));
     // Each of these letters takes two places.
     const wide = '\u{1F600}'.repeat(299);
-    const longest = withReplyContext(askAnswered(card([item(wide, read(wide, `other ${'\u{20BB7}'.repeat(233)}`))]), [0]), words, true, [], ZONE);
-    expect(withReplyContext(now, words, true, [], { ...ZONE, shown: lineAbove(longest, words) })).toBe(longest);
+    const wideAsk = askAnswered(card([item(wide, read(wide, `other ${'\u{20BB7}'.repeat(233)}`))]), [0]);
+    const longest = withReplyContext(wideAsk, words, true, [], ZONE);
+    expect(withReplyContext(wideAsk, words, true, [], { timeZone: 'UTC', shown: lineAbove(longest, words) })).toBe(longest);
     // What the person typed as such a line is theirs.
     expect(lineAbove(`${shown}\n\nyes`, `${shown}\n\nyes`)).toBeUndefined();
   });
@@ -163,6 +106,8 @@ describe('a reply taken apart', () => {
   it('has the question, and the words below the line', () => {
     expect(namedReply(`${NEW}max lane\n\nnot yet`)).toEqual({ question: GO, about: 'Say yes, go ahead, done, tomorrow.', from: '28 December, 15:37 PKT', words: 'max lane\n\nnot yet' });
     expect(namedReply('max lane [Re:\nPublish it | today?]\nyes')).toEqual({ question: 'Publish it | today?', about: null, from: null, words: 'yes' });
+    // A question that an earlier version quoted can hold these words itself.
+    expect(namedReply('[Re: Send | About: pencils?]\n\nyes')).toMatchObject({ question: 'Send | About: pencils?', about: null });
     expect(namedReply('yes [Re: something]\nmore')).toBeNull();
   });
 
@@ -179,6 +124,15 @@ describe('a reply taken apart', () => {
     expect(isQuoteOf(long.slice(0, 60), long)).toBe(false);
     expect(isQuoteOf('Take this / that?', 'Take this | that?')).toBe(true);
     expect(isQuoteOf('Take this | that?', 'Take this | that?')).toBe(true);
+  });
+
+  it('has every quote that a question may have had, in the letters of its version', () => {
+    expect(quotesOf('Take this | that?')).toEqual(['Take this | that?', 'Take this / that?']);
+    const link = 'Look at the [plan](https://files.example/one/folder/map.pdf)?';
+    expect(quotesOf(link)).toEqual(expect.arrayContaining(['Look at the plan (map.pdf)?', 'Look at the plan (one/folder/map.pdf)?']));
+    expect(quotesOf(link, [link.replace('one', 'two')])).toEqual(expect.arrayContaining(quotesOf(link)));
+    const long = `Before the review, choose ${'red | blue or '.repeat(12)}green.`;
+    expect(quotesOf(long).map((quote) => quote.length <= 100)).toEqual([true, false]);
   });
 
   it('does not take an earlier quote that fits two questions for the name of one', () => {

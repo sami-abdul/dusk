@@ -15,7 +15,7 @@ import {
 import { cutText, keeping, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
 import { isImplicitReferenceApproval, onlyRests, ownDefault, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
-import { expandReplyContextLinks, formatReplyContextSummary, isQuoteOf, namedReply, withoutReplyContext } from '../services/reply-context.js';
+import { expandReplyContextLinks, formatReplyContextSummary, isQuoteOf, MAX_REPLY_LINE_CHARS, namedReply, withoutReplyContext } from '../services/reply-context.js';
 import { askOfReply } from '../t3-host/reply-ids.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
@@ -2075,9 +2075,16 @@ function isUnrelatedCompletionForChoiceAsk(askText: string, replyText: string): 
   return true;
 }
 
+/** So much of the start and the end of a very long reply is there whatever its line says beside the question, also where the collector cut it. */
+const startAndEnd = (text: string): string => {
+  const chars = Array.from(text);
+  return chars.length <= 24_000 - MAX_REPLY_LINE_CHARS && !isCut(text) ? text : `${chars.slice(0, 10_000 - MAX_REPLY_LINE_CHARS).join('')} ${chars.slice(-13_500).join('')}`;
+};
+
 /** The same for a text and for what the collector shows of it, and for a reply whatever its line says beside the question. */
 export function hashReplyText(text: string): string {
-  return crypto.createHash('sha1').update(withoutReplyContext(readableText(text)).trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 20);
+  const same = withoutReplyContext(text);
+  return crypto.createHash('sha1').update(readableText(same === text ? text : startAndEnd(same)).trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 20);
 }
 
 function stripFencedCodeBlocks(text: string): string {

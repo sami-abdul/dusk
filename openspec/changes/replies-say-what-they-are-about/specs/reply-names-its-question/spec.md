@@ -12,6 +12,14 @@ Where a reply needs the line that names its question, that line SHALL stand firs
 - **THEN** the line has that paragraph, cut at the end of a sentence or a word
 - **AND** a mail that the agent quotes and a block of code are no such paragraph
 
+#### Scenario: A text by somebody else, or one that hides something
+- **WHEN** the message holds a draft below its heading, a mail that was passed on, "Dana wrote: ..." or a table, or the paragraph holds a password or a key
+- **THEN** none of that stands behind `About:`
+
+#### Scenario: A word that only begins like another
+- **WHEN** the question names a port and the last paragraph is about a portfolio
+- **THEN** that paragraph is not taken for it
+
 #### Scenario: A message that reports on several matters
 - **WHEN** no plan has read "approve #16", and the agent wrote one line about #16 and more about other matters below it
 - **THEN** the line has the one about #16
@@ -26,11 +34,15 @@ Where a reply needs the line that names its question, that line SHALL stand firs
 - **THEN** what stands beside the question is left out first, then the line, and never a word of the person
 
 ### Requirement: The agent gets the line that the page showed
-A reply SHALL go out with the line that stood in the preview when the person pressed, also over a link, after a wait and when a plan has read the card again since. A line that is not of this form SHALL be ignored, and the server SHALL write its own.
+A reply SHALL go out with the line that stood in the preview when the person pressed, also over a link, after a wait and when a plan has read the card again since. The server SHALL take that line only when it quotes the question that is answered, as it is asked now or was before a plan read it, and when its time is a time and nothing else. Otherwise the server SHALL write its own line and still send the answer. Where only the `About:` is one that the server does not know for this question, its own SHALL take that place.
 
 #### Scenario: The reading changes in between
 - **WHEN** the person presses Send and the plan words the question anew before the message leaves
 - **THEN** the agent gets the line from the preview, letter by letter
+
+#### Scenario: A line about another question
+- **WHEN** a page sends the line of another question, or words that nobody wrote about this one
+- **THEN** the agent gets the server's own line above the answer
 
 ### Requirement: Only the question of the line counts
 Every reader of a reply SHALL take the question from the line, and the person's words from below it. What the line says beside the question SHALL NOT count as an answer, a day, a lane or a confirmation, and SHALL NOT go to a plan as words of the person. Lines of earlier versions SHALL name their question as before. Two tries of one reply SHALL be the same when the question and the person's words are.
@@ -46,3 +58,7 @@ Every reader of a reply SHALL take the question from the line, and the person's 
 #### Scenario: A line from before the update
 - **WHEN** a thread holds a reply whose line was cut at 100 letters
 - **THEN** it still answers its question
+
+#### Scenario: A second try after the update
+- **WHEN** an earlier version sent an answer whose question holds an upright bar or a link, and the person sends it again
+- **THEN** Dusk finds the first one in T3, and sends the answer once when none arrived

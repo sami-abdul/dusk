@@ -36,7 +36,8 @@ export interface NamedReply {
 }
 
 const LINE_ABOVE = /^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\](?:\r?\n)+/i;
-const PARTS = /^(.*?)(?: \| About: ([^|]*))?(?: \| From your message of ([^|]*)\.)?$/;
+/** Without a time there is nothing beside the question: one of an earlier version can itself hold " | About: ". */
+const PARTS = /^(.*?)(?:(?: \| About: ([^|]*))? \| From your message of ([^|]*)\.)?$/;
 
 /** What stands in the line above a reply. Null for a message without one. */
 export function namedReply(message: string): NamedReply | null {
@@ -54,12 +55,15 @@ export function withoutReplyContext(message: string): string {
 }
 
 const lineOf = ({ question, about, from }: Omit<NamedReply, 'words'>): string =>
-  `[Re: ${[question, about && `About: ${about}`, from && `From your message of ${from}.`].filter(Boolean).join(' | ')}]`;
+  `[Re: ${[question, from && about && `About: ${about}`, from && `From your message of ${from}.`].filter(Boolean).join(' | ')}]`;
 
-/** Whether this is a line as this module writes it, so that one which a page sends along can stand above the reply. */
-function isReplyLine(line: string): boolean {
-  const named = line.length <= MAX_REPLY_LINE_CHARS ? namedReply(`${line}\n`) : null;
-  return named !== null && named.words === '' && named.question !== '' && !named.question.includes('|') && lineOf(named) === line;
+/** Such as "28 December, 15:37 PKT", and nothing else. */
+const MOMENT = /^\d{1,2} (?:January|February|March|April|May|June|July|August|September|October|November|December), \d\d:\d\d(?: [A-Z]{2,5}(?:[+-]\d{1,2}(?::\d\d)?)?)?$/;
+/** What the line of a page says, when it is one as this module writes it. Null for anything else, also with a line break of any kind in it. */
+function readLine(line: string): Omit<NamedReply, 'words'> | null {
+  const named = line.length <= MAX_REPLY_LINE_CHARS && !/[\p{Cc}\u2028\u2029]/u.test(line) ? namedReply(`${line}\n`) : null;
+  const isOne = named?.words === '' && named.question !== '' && !named.question.includes('|') && MOMENT.test(named.from ?? '') && lineOf(named) === line;
+  return isOne ? named : null;
 }
 
 const zones = new Map<string, Intl.DateTimeFormat>();
@@ -88,35 +92,39 @@ const SAY_NOTHING = new Set((
   'continue proceed need needs want let know give get take make send ready next first agent operator default question before after once again also still only ' +
   'der die das den dem ein eine einen und oder ich du sie wir ihr es ist sind war soll sollen kann darf bitte ja nein nicht mit ohne von zu zum zur im am auf für sag sage los jetzt'
 ).split(' '));
-const tellingWords = (text: string): string[] =>
+export const tellingWords = (text: string): string[] =>
   (text.toLowerCase().replace(/[\u2019']s\b/g, '').match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => (word.length > 1 || /\p{N}/u.test(word)) && !SAY_NOTHING.has(word));
-/** A number is never the beginning of another one. */
-const isSameWord = (a: string, b: string) =>
-  a === b || (Math.min(a.length, b.length) >= 4 && !/\p{N}/u.test(a + b) && (a.startsWith(b) || b.startsWith(a)));
+/** "parcel" and "parcels" are one word, "port" and "portfolio" are two. */
+const ENDING = /^(?:e?s|e?d|ings?|e?rs?|e?n|ly|ations?)$/;
+const isSameWord = (a: string, b: string) => {
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  return long === short || (short.length >= 4 && long.startsWith(short) && ENDING.test(long.slice(short.length)));
+};
 /** How many telling words a text has that the question does not. */
-const newWords = (question: string, text: string): number => {
+export const newWords = (question: string, text: string): number => {
   const said = tellingWords(question);
   return new Set(tellingWords(text).filter((word) => !said.some((other) => isSameWord(word, other)))).size;
 };
 /** Whether a text says something that the question does not. */
 const addsTo = (question: string, text: string): boolean => newWords(question, text) > 0;
 /** Whether a text speaks of all that the question names. */
-const holdsAllOf = (question: string, text: string): boolean => {
+export const holdsAllOf = (question: string, text: string): boolean => {
   const words = tellingWords(text);
   return tellingWords(question).every((one) => words.some((word) => isSameWord(one, word)));
 };
 /** Such as "Say go and I start on it", which can be about anything. */
-const saysLittle = (question: string): boolean => new Set(tellingWords(question)).size <= 2;
+export const saysLittle = (question: string): boolean => new Set(tellingWords(question)).size <= 2;
 
 /** An address in a text, without the punctuation of the sentence around it. */
 const ADDRESS = /\bhttps?:\/\/[^\s)]*[^\s).,;:!?'">]/g;
 /** An address that has no path is told by its host, and never by a name or a password before that. */
 const hostOf = (url: string): string => url.replace(/^https?:\/\/(?:[^/?#]*@)?([^/?#]*).*$/, '$1');
-const inLine = (text: string): string =>
-  expandReplyContextLinks(text.replace(/\[masked:[a-z-]+\]/g, '\u2026').replace(/\*\*|`/g, '')).replace(ADDRESS, (url) => extractSafeUrlRef(url) || hostOf(url));
+/** Words of a message as the line has them. */
+export const inLine = (text: string): string =>
+  unbarred(expandReplyContextLinks(text.replace(/\[masked:[a-z-]+\]/g, '\u2026').replace(/\*\*|`/g, ''))).replace(ADDRESS, (url) => extractSafeUrlRef(url) || hostOf(url));
 
-/** So much of a text, to the end of a sentence, or of a word where that would leave too little. */
-function beginningOf(text: string, most: number): string {
+/** So much of a text as the line has room for, to the end of a sentence, or of a word where that would leave too little. */
+export function beginningOf(text: string, most = MAX_ABOUT_CHARS): string {
   const chars = Array.from(text);
   if (chars.length <= most) return text;
   const start = chars.slice(0, most).join('');
@@ -124,97 +132,7 @@ function beginningOf(text: string, most: number): string {
   return sentence.length >= most / 3 ? sentence : `${chars.slice(0, most - 3).join('').replace(/\s+\S*$/, '').replace(/[\s,;:]+$/, '')}...`;
 }
 
-const STATE_LINE = /^\W*(?:NEEDS YOU|DONE|RUNNING|FAILED)\W*$/;
-const ASKS_LINE = /^\W*Needs operator\W*:/i;
-const LIST_LINE = /^\s*(?:[-*\u2022]|\d{1,2}[.)])\s/;
-const isList = (rows: string[]): boolean => LIST_LINE.test(rows[0]) && rows.every((row) => LIST_LINE.test(row) || /^\s/.test(row));
-const RULE = /^\s*([-*_])(?:\s*\1){2,}\s*$/;
-/** No letter of any script stands behind the colon. */
-const ENDS_WITH_COLON = /:[^\p{L}\p{N}_:]*$/u;
-/** What stands below a line with a colon is the agent's own only where that line says so. */
-const OWN_ABOVE = /\b(?:I|my|we|our|recommend\w*|recommendation|suggest\w*|proposal|plan|result|status|summary|next|options?|why|changes?|in short|problem|reason|background)\b/i;
-const OTHERS_ABOVE = /\b(?:wrote|writes?|said|says|asked|asks|replied|answered|sent|e-?mail|mail|message|letter|reply|text|draft|quote|note|post|schrieb|schreibt|sagte|fragte|nachricht|brief|entwurf)\b/i;
-/** How a letter or a draft begins. */
-const LETTER = /^\W*(?:(?:hi|hello|hey|dear|hallo|liebe[rs]?|guten (?:tag|morgen))\b[^.?!\n]{0,40}[,!]?$|(?:from|to|subject|von|an|betreff)\s*:|draft\b)/i;
-
-/**
- * The paragraphs that the agent wrote itself above its closing lines. Not a block of code, a table, nor what somebody else wrote or is
- * to get. Where nothing says how far such a text goes, all below it counts as a part of it. Each comes in its parts: every line of a
- * list is one.
- */
-function ownParagraphs(message: string): string[][] {
-  const lines: string[] = [];
-  let fence: string | null = null;
-  for (const line of message.split(/\r?\n/)) {
-    const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-    if (fence) {
-      if (mark?.startsWith(fence)) fence = null;
-    } else if (mark) {
-      fence = mark;
-      lines.push('', '>', '');
-    } else lines.push(line);
-  }
-  const closing = lines.findLastIndex((line) => STATE_LINE.test(line));
-  const end = closing < 0 ? lines.findIndex((line) => ASKS_LINE.test(line)) : closing;
-  const own: string[][] = [];
-  /**
-   * What of a text of somebody else is still to come: the next block, the next block unless it is a list, all up to the next rule, or
-   * all up to a heading.
-   */
-  let others: 'block' | 'no list' | 'fenced' | 'rest' | null = null;
-  for (const block of (end < 0 ? lines : lines.slice(0, end)).join('\n').split(/\n\s*\n/)) {
-    const rows = block.split('\n').filter((row) => row.trim());
-    if (!rows.length) continue;
-    if (rows.length === 1 && RULE.test(rows[0])) {
-      others = others === 'block' || others === 'no list' ? 'fenced' : null;
-      continue;
-    }
-    if (others === 'fenced') continue;
-    if (/^\s*#{1,6}\s/.test(rows[0])) {
-      others = null;
-      rows.shift();
-      if (!rows.length) continue;
-    }
-    const isBlock = rows.every((row) => /^\s*[>|]|^(?: {4}|\t)/.test(row));
-    if (others === 'no list' && isList(rows)) others = null;
-    if (others === 'block' || others === 'no list') others = isBlock || isList(rows) ? null : 'rest';
-    else if (isBlock || others) continue;
-    else if (rows.some((row) => LETTER.test(row))) others = 'rest';
-    else {
-      const colon = rows.findIndex((row) => ENDS_WITH_COLON.test(row) && (OTHERS_ABOVE.test(row) || !OWN_ABOVE.test(row)));
-      const below = colon < 0 ? undefined : rows[colon + 1];
-      const isOthers = colon >= 0 && OTHERS_ABOVE.test(rows[colon]);
-      const said = (below === undefined || (LIST_LINE.test(below) && !isOthers) ? rows : rows.slice(0, colon + 1)).filter((row) => !/^\s*[>|]/.test(row));
-      if (colon >= 0 && below === undefined) others = isOthers ? 'block' : 'no list';
-      else if (below !== undefined && !LIST_LINE.test(below) && !/^\s*[>|]/.test(below)) others = 'rest';
-      const parts: string[] = [];
-      for (const row of said) {
-        const words = row.replace(LIST_LINE, '').trim();
-        if (!parts.length || LIST_LINE.test(row)) parts.push(words);
-        else parts.push(`${parts.pop()} ${words}`);
-      }
-      if (!/^["\u201c\u201e\u00ab][^]*["\u201d\u201c\u00bb]$/.test(parts.join(' '))) own.push(parts);
-    }
-  }
-  return own;
-}
-
-/**
- * What the agent itself wrote about a question that says little: the last paragraph, or line of a list, that speaks of all that the
- * question names. A message reports on several things, so one that has only a part of it is mostly about another. A question that names
- * nothing gets the last paragraph, or the one before where that is the question itself, but only when its card asks nothing else.
- */
-function paragraphFor(question: string, message: string, isOnlyOne: boolean): string | null {
-  const own = ownParagraphs(message).map((parts) => parts.map(inLine));
-  // One new word is no more than a headline, such as "What the price covers:".
-  const says = (text: string) => newWords(question, text) > 1;
-  if (tellingWords(question).length) return own.flat().findLast((text) => says(text) && holdsAllOf(question, beginningOf(text, MAX_ABOUT_CHARS))) ?? null;
-  const last = isOnlyOne ? own.slice(-2).map((parts) => parts.join(' ')) : [];
-  const text = last.findLast((one) => addsTo(question, one)) ?? '';
-  return says(text) ? text : null;
-}
-
-type AnsweredCard = Omit<ReplyAsk, 'about' | 'askedAt' | 'known'> & { body?: string; items: NeedsOperatorItem[]; askReading?: AskReading };
+type AnsweredCard = Omit<ReplyAsk, 'about' | 'askedAt' | 'known'> & { paragraph?: string; items: NeedsOperatorItem[]; askReading?: AskReading };
 
 /**
  * What an answer to these questions of a card quotes, as the person has the card in front of them: the ask, or the first of the
@@ -230,12 +148,12 @@ export function askAnswered<Card extends AnsweredCard>(card: Card, indices: read
   const read = only ? (only.reading ? [only.ask, only.reading.about] : []) : [items.length ? card.askReading?.title ?? '' : ''];
   const seen = read.map((text) => inLine(text)).filter((text) => addsTo(question, text)).join(' ');
   const isRead = Boolean(card.askReading || (only ?? first)?.reading);
-  const about = seen || (!isRead && saysLittle(question) ? paragraphFor(question, card.body ?? '', items.length < 2) : null);
+  const about = seen || (isRead ? null : (first ?? card).paragraph);
   const before = (only ?? first)?.askedBefore;
   // One card stands for all reports of an agent, and shows the newest.
   const reportedAt = card.metadata?.reportedAt;
   return {
-    ...card, summary, known: first && askedWords(first), about: about && beginningOf(about, MAX_ABOUT_CHARS),
+    ...card, summary, known: first && askedWords(first), about: about && beginningOf(about),
     askedAt: before ? before.at : typeof reportedAt === 'string' ? reportedAt : card.askCreatedAt,
   };
 }
@@ -284,11 +202,11 @@ export function expandReplyContextLinks(raw: string, extraDepth = 0): string {
       return `${cleanLabel} (${ref})`;
     })
     .replace(/[\[\]]/g, '')
-    // It parts what the line says.
-    .replaceAll('|', '/')
     .replace(/\s+/g, ' ')
     .trim();
 }
+/** A bar parts what the line says, so none of the agent's stands in it. Earlier versions kept those. */
+const unbarred = (text: string): string => text.replaceAll('|', '/').replaceAll('\u0085', ' ');
 
 function condenseReplySummary(expanded: string, most = MAX_REPLY_CONTEXT_CHARS): string {
   const chars = Array.from(expanded);
@@ -410,15 +328,17 @@ export function formatReplyContextSummary(raw: string, siblingSummaries?: readon
   return defaultConcise;
 }
 
+/** How many parts more of a link than the last ones a quote can have. */
+const LINK_DEPTHS = [0, 1, 2];
 /**
  * Whether the quote above an answer is this ask, word for word. Of a long one the quote leaves out the middle or the end, and of a link
  * it can have more than the last part.
  */
 export function isQuoteOf(quote: string, raw: string): boolean {
-  const said = quote.trim().replaceAll('|', '/');
+  const said = unbarred(quote.trim());
   const parts = said.split(/ \.\.\.(?: |$)/);
-  return (raw.includes('](') ? [0, 1, 2] : [0]).some((depth) => {
-    const whole = expandReplyContextLinks(raw, depth);
+  return (raw.includes('](') ? LINK_DEPTHS : [0]).some((depth) => {
+    const whole = unbarred(expandReplyContextLinks(raw, depth));
     if (whole === said) return said !== '';
     if (Array.from(whole).length <= MAX_OLD_CONTEXT_CHARS) return false;
     if (parts.length === 1) return Array.from(said).length >= MAX_OLD_CONTEXT_CHARS - 1 && whole.startsWith(said);
@@ -439,14 +359,25 @@ export function needsReplyContext(card: ReplyAsk, otherOpen: boolean, latestAssi
     Date.parse(latestAssistantAt ?? '') > Date.parse(card.askCreatedAt);
 }
 
+const askedIn = (card: ReplyAsk): string => card.summary.trim() || card.title.trim();
 const askSummary = (card: ReplyAsk, siblingSummaries?: readonly string[]) =>
-  formatReplyContextSummary(card.summary.trim() || card.title.trim(), siblingSummaries);
+  unbarred(formatReplyContextSummary(askedIn(card), siblingSummaries));
+
+/**
+ * How this version or an earlier one may have quoted a question, letter by letter. How much of a link stood there hung on what else was
+ * open then.
+ */
+export function quotesOf(raw: string, siblingSummaries?: readonly string[]): string[] {
+  const old = [formatReplyContextSummary(raw, siblingSummaries, MAX_OLD_CONTEXT_CHARS), ...LINK_DEPTHS.map((depth) => condenseReplySummary(expandReplyContextLinks(raw, depth), MAX_OLD_CONTEXT_CHARS))];
+  const now = [formatReplyContextSummary(raw, siblingSummaries), ...LINK_DEPTHS.map((depth) => condenseReplySummary(expandReplyContextLinks(raw, depth)))].map(unbarred);
+  return [...new Set([...old, ...now])].filter(Boolean);
+}
 
 /** Whether the words themselves say which ask they answer, by a quote of it or in passing. A quote of another ask does not. */
 export function namesItsAsk(card: ReplyAsk, message: string, siblingSummaries?: readonly string[]): boolean {
-  const body = withoutReplyContext(message).replaceAll('|', '/').replace(/\s+/g, ' ').trim().toLowerCase();
-  const old = formatReplyContextSummary(card.summary.trim() || card.title.trim(), siblingSummaries, MAX_OLD_CONTEXT_CHARS);
-  return [askSummary(card, siblingSummaries), old, expandReplyContextLinks(card.known ?? '')].map((one) => one.toLowerCase()).some((concise) =>
+  const body = unbarred(withoutReplyContext(message)).replace(/\s+/g, ' ').trim().toLowerCase();
+  const old = formatReplyContextSummary(askedIn(card), siblingSummaries, MAX_OLD_CONTEXT_CHARS);
+  return [askSummary(card, siblingSummaries), old, expandReplyContextLinks(card.known ?? '')].map((one) => unbarred(one).toLowerCase()).some((concise) =>
     concise !== '' && body.includes(concise) && (concise.length >= 12 || /^(?:>|["“']|(?:(?:min|max) lane )?\[re: )/.test(body)));
 }
 
@@ -455,14 +386,15 @@ const NAMES_ITSELF = /^(?:(?:min|max) lane\s+)?(?:Confirmed sent\.|(?:\[Re: [^\n
 
 /**
  * A reply with the line above it that says which question it answers, when it needs one. `card` comes from `askAnswered`. `shown` is the
- * line that the page had above these words when the person sent them, and goes out as it is. Without one the times are in `timeZone`.
+ * line that the page had above these words when the person sent them. It goes out as it is when it quotes this question, as it is asked
+ * now or as `before` has it, and says nothing about it that neither of them does. Without one the times are in `timeZone`.
  */
 export function withReplyContext(
   card: ReplyAsk,
   message: string,
   needed: boolean,
   siblingSummaries?: readonly string[],
-  { shown, timeZone }: { shown?: string | null; timeZone?: string | null } = {}
+  { shown, before = [], timeZone }: { shown?: string | null; before?: readonly ReplyAsk[]; timeZone?: string | null } = {}
 ): string {
   if (!message.trim() || NAMES_ITSELF.test(message)) return message;
   const above = (...lines: string[]) => {
@@ -470,7 +402,11 @@ export function withReplyContext(
     return line === undefined ? message : `${line}\n\n${message}`;
   };
   const alone = (question: string) => lineOf({ question, about: null, from: null });
-  if (shown && isReplyLine(shown)) return above(shown, alone(namedReply(`${shown}\n`)!.question));
+  const line = shown ? readLine(shown) : null;
+  if (line && [card, ...before].some((one) => isQuoteOf(line.question, askedIn(one)))) {
+    const isKnown = line.about === null || [card, ...before].some((one) => one.about === line.about);
+    return above(lineOf(isKnown ? line : { ...line, about: card.about ?? null }), alone(line.question));
+  }
   const question = askSummary(card, siblingSummaries);
   if (!needed || !question || namesItsAsk(card, message, siblingSummaries)) return message;
   return above(lineOf({ question, about: card.about ?? null, from: momentAsked(card.askedAt, timeZone ?? undefined) }), alone(question));

@@ -15,6 +15,7 @@ import { withTypedAnswers } from './answers/numbered.js';
 import { AnswerReader, closedByWords, isClosedByWords, type WordsOnTheirWay } from './answers/reader.js';
 import { answerPrompt, answerSchema, answerValidator, type ReadAnswer } from './answers/question.js';
 import { allItems, laidOn, whatSays } from './asks/laid.js';
+import { withParagraphs } from './asks/about.js';
 import { isInOnePiece, withReading } from './asks/on-card.js';
 import { personTimeZone } from './person-time.js';
 import { ANSWER_SCHEMA, answerValidator as askValidator, asWritten, type ThreadMessage } from './asks/question.js';
@@ -179,7 +180,7 @@ import { WrongTries } from './access/wrong-tries.js';
 import { alwaysHides, cardCount, dayWords, planWords, pressed, sentFrom, youAsked } from './activity.js';
 import { OwnDevices, type LetInAs } from './own-devices.js';
 import {
-  askAnswered, draftNote, formatReplyContextSummary, lineAbove, MAX_OLD_CONTEXT_CHARS, namedReply, namesItsAsk, needsReplyContext, withoutReplyContext, withReplyContext,
+  askAnswered, draftNote, lineAbove, namedReply, namesItsAsk, needsReplyContext, quotesOf, withoutReplyContext, withReplyContext,
 } from './services/reply-context.js';
 import { PRIORITY_RANK, ruleTargets } from './services/preferences.js';
 import { MaintenanceAgent } from './maintenance/agent.js';
@@ -1530,7 +1531,10 @@ export async function createApp(opts?: {
     return false;
   }
 
-  /** What an answer quotes: the ask, or the first of the questions it answers. `siblings` are the asks it must be told from. */
+  /**
+   * What an answer quotes: the ask, or the first of the questions it answers. `siblings` are the asks it must be told from, and `before`
+   * is what a page quotes that has the card from before a plan read it.
+   */
   function quotable(card: InboxCard, selectedIndices: number[]) {
     const answered = extractValidAnsweredDecisions(card);
     const pending = new Set(selectedIndices);
@@ -1540,6 +1544,7 @@ export async function createApp(opts?: {
     const first = selectedIndices.length ? Math.min(...selectedIndices) : -1;
     return {
       ask: askAnswered(withReading(card), selectedIndices),
+      before: first < 0 || card.items[first] ? [askAnswered(withParagraphs(card), selectedIndices)] : [],
       otherOpen: pending.size > 1 || others.length > 0,
       siblings: [...others, ...items.filter((_, idx) => idx !== first).map(quotedAsk)],
     };
@@ -1551,15 +1556,17 @@ export async function createApp(opts?: {
    */
   function wordingsOf(card: InboxCard, message: string, selectedIndices: number[], older = message): string[] {
     const { ask, siblings } = quotable(card, selectedIndices);
-    const first = selectedIndices.length ? card.items[Math.min(...selectedIndices)] : undefined;
-    const asks = [ask, ...(first ? [{ ...ask, summary: first.ask }] : [])];
     const others = card.threadId ? store.listOtherOpenAskSummaries(card.threadId, card.id) : [];
     const chosen = selectedIndices.length ? Math.min(...selectedIndices) : -1;
     const items = allItems(card);
-    const short = [items[chosen] ? askedWords(items[chosen]) : card.summary, first?.ask ?? ''].map((asked, at) => formatReplyContextSummary(asked.trim() || card.title.trim(),
-      [...others, ...items.filter((_, index) => index !== chosen).map((one) => (at ? one.ask : askedWords(one)))], MAX_OLD_CONTEXT_CHARS));
+    const first = card.items[chosen];
+    // As it is asked now, as an earlier version read it, and as the rules found it.
+    const quotes = new Set([quotedAsk, askedWords, ({ ask: words }: { ask: string }) => words].flatMap((wordsOf, at) => {
+      const asked = items[chosen] ? (at < 2 ? wordsOf(items[chosen]) : first?.ask ?? '') : card.summary;
+      return quotesOf(asked.trim() || card.title.trim(), [...others, ...items.filter((_, index) => index !== chosen).map(wordsOf)]);
+    }));
     return [older, message].flatMap((text) =>
-      [text, ...short.map((quote) => `[Re: ${quote}]\n\n${text}`), ...asks.map((one) => withReplyContext(one, text, true, siblings, { timeZone: personTimeZone() }))]);
+      [text, ...[...quotes].map((quote) => `[Re: ${quote}]\n\n${text}`), withReplyContext(ask, text, true, siblings, { timeZone: personTimeZone() })]);
   }
 
   /**
@@ -1567,18 +1574,18 @@ export async function createApp(opts?: {
    * the page had above it. `bare`: it does not say what it is for.
    */
   function linkedAnswer(card: InboxCard, message: string, selectedIndices: number[] = [], shown?: string) {
-    const { ask, otherOpen, siblings } = quotable(card, selectedIndices);
+    const { ask, before, otherOpen, siblings } = quotable(card, selectedIndices);
     // The history here is this computer's. The link counts what the agent wrote after the ask.
     const needed = isClosedByPlan(card) || needsReplyContext(card, otherOpen, undefined);
-    const words = withReplyContext(ask, message, needed, siblings, { shown, timeZone: personTimeZone() });
+    const words = withReplyContext(ask, message, needed, siblings, { shown, before, timeZone: personTimeZone() });
     return { words, bare: lineAbove(words, message) === undefined && !namesItsAsk(ask, words, siblings) };
   }
 
   async function contextualReply(card: InboxCard, message: string, selectedIndices: number[] = [], shown?: string): Promise<string> {
     if (!card.threadId || message === 'Confirmed sent.') return message;
-    const { ask, otherOpen, siblings } = quotable(card, selectedIndices);
+    const { ask, before, otherOpen, siblings } = quotable(card, selectedIndices);
     const latest = otherOpen || card.buriedTurns > 0 ? undefined : await latestAssistantAt(config, card.threadId);
-    return withReplyContext(ask, message, needsReplyContext(card, otherOpen, latest), siblings, { shown, timeZone: personTimeZone() });
+    return withReplyContext(ask, message, needsReplyContext(card, otherOpen, latest), siblings, { shown, before, timeZone: personTimeZone() });
   }
   // Fail closed: only `pnpm dev` sets this, so any other start trusts its own pages alone.
   const devOrigins = process.env.COMMAND_INBOX_DEV_ORIGINS === '1' ? ['http://127.0.0.1:8475', 'http://localhost:8475'] : [];

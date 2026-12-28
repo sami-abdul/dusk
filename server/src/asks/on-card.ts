@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { hashDecisionItem } from '@dusk/shared/decisions';
 import type { AskItem, AskRead, InboxCard, NeedsOperatorItem } from '@dusk/shared/types';
 import { extractDecisionProgress, withTheirDays } from '../services/decisions.js';
+import { withParagraphs } from './about.js';
 import { agentsWords, isAllOf, type AgentsWords, type FiledAsk, type PlanRow } from './agents-words.js';
 import { allItems, asksOf, laidOn, PLAIN, whatSays, type FoundItem, type LaidReading, type ReadWords } from './laid.js';
 import { asksForSecret, defaultOfRule, type ReadAsk } from './reading.js';
@@ -26,11 +27,13 @@ const buttonsOf = ({ answers }: AskItem) => answers.flatMap(({ label, says }) =>
 
 /**
  * A card as a page shows it: in the words of the plan that read it, with those of the agent that these leave out, and with what only the
- * plan found. Its answers stay kept by the places of `allItems`, which are the same.
+ * plan found. Its answers stay kept by the places of `allItems`, which are the same. One that no plan has read gets what the agent wrote
+ * about a short question.
  */
 export function withReading(card: InboxCard): InboxCard {
   const laid = laidOn(card);
-  if (!laid || card.askReading) return card;
+  if (card.askReading) return card;
+  if (!laid) return withParagraphs(card);
   const own = card.items.length;
   const words = [...card.items.map((_, index) => laid.items[index]?.words), ...laid.more.map((one) => one.words)];
   const items = allItems(card).map((item, index) => (item.reading ? { ...item, mark: item.mark ?? laid.items[index].itemHash, ...words[index] } : item));

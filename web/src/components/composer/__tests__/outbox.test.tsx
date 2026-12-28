@@ -124,6 +124,15 @@ describe('Send', () => {
     expect(outgoing()).toMatchObject([{ text: seen, request: { to, options: { replyLine } } }]);
   });
 
+  it('shows what the server found that a short question is about, for that question alone', async () => {
+    const [first, ...others] = items;
+    await show(linked({ items: [{ ...first, paragraph: 'The banner of the summer sale.' }, ...others] }), undefined, undefined, undefined, true);
+    await on(() => { pane.decision.setChoice(0, 'override'); pane.decision.setText(0, 'Red'); });
+    expect(pane.reply.previewText).toContain('[Re: Red or blue? | About: The banner of the summer sale. | From');
+    await on(() => { pane.decision.setChoice(0, null); pane.decision.setChoice(1, 'override'); pane.decision.setText(1, 'Friday'); });
+    expect(pane.reply.previewText).toContain('[Re: Which day? | From');
+  });
+
   it('names each question that it showed in the words of a plan by its mark, and leaves out those that only the plan found', () => {
     const [first, second] = items;
     expect(buildExpectedReplyItems({ items: [{ ...first, mark: 'first' }, second, { ...second, mark: 'found', after: 0 }] })).toEqual([

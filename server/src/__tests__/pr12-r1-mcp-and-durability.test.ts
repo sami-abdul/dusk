@@ -2088,6 +2088,26 @@ describe('durable client request IDs', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['a bar', 'Paint it red | blue?', '[Re: Paint it red | blue?]', undefined],
+    ['a link like that of a later question', 'Review the [plan](https://files.example/one/folder/map.pdf)?', '[Re: Review the plan (map.pdf)?]', 'Review the [plan](https://files.example/two/folder/map.pdf)?'],
+  ])('sends an answer once whose question has %s, also when an earlier version tried first', async (_what, ask, before, later) => {
+    const db = fixtureProjection();
+    const { send, submit } = await fixture();
+    server!.store.upsertCard({ ...cardInput(), items: [{ ...cardInput().items[0], ask }], summary: ask, buriedTurns: 2 });
+    const action = { url: mutations[2].url, body: { decisions: [{ index: 0, choice: 'override', overrideText: 'Green' }] } };
+    send.mockResolvedValueOnce(lost);
+    expect((await submit(action)).statusCode).toBe(502);
+    // As the earlier version sent it and wrote it down.
+    const text = `${before}\n\nGreen`;
+    server!.store.db.prepare('UPDATE dispatched_replies SET message_hash = ?').run(createHash('sha1').update(text.replace(/\s+/g, ' ')).digest('hex').slice(0, 20));
+    if (later) server!.store.upsertCard({ ...cardInput(), id: 'card-two', askMessageId: 'ask-two', fingerprint: 'second', summary: later, items: [{ ...cardInput().items[0], ask: later }] });
+    if (later) echo(db, 'late-echo', text);
+    const again = await submit({ ...action, body: { ...action.body, confirmNotDelivered: true } });
+    expect(again.json()).toMatchObject({ ok: true });
+    expect(send).toHaveBeenCalledTimes(later ? 1 : 2);
+  });
+
   it('verifies long decisions from full message text even after a page of newer turns', async () => {
     const db = fixtureProjection();
     const { send, submit } = await fixture();
