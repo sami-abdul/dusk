@@ -232,10 +232,13 @@ describe('what can go to the plan', () => {
     http.mockResolvedValue(ok({ data: { viewer: me, searchIssues: page(words), issue: { ...words, comments: page(
       { id: 4, user: me, body: 'And cedar.', createdAt: '2025-04-04' }, { id: 3, user: me, body: 'Use clover.', createdAt: '2025-04-03' },
       { id: 2, user: other, body: 'Checking.', createdAt: '2025-04-02' }, { id: 5, user: other, body: fromJo, createdAt: '2025-04-05' },
+      { id: 6, user: me, body: 'It is willow.', createdAt: '2025-04-06' },
+      { id: 7, user: me, body: 'Send the invoice.', createdAt: '2025-04-07' },
     ) } } }));
     const entry = await place.open('WEB-63', signal);
-    expect(entry.at(-1)).toMatchObject({ text: fromJo, by: 'other' });
-    expect(JSON.stringify([entry, await place.search('code', signal)])).not.toMatch(/482|913|clover|cedar/);
+    expect(entry.at(-2)).toMatchObject({ text: fromJo, by: 'other' });
+    expect(entry.at(-1)).toMatchObject({ text: 'Send the invoice.', by: 'person' });
+    expect(JSON.stringify([entry, await place.search('code', signal)])).not.toMatch(/482|913|clover|cedar|willow/);
   });
 
   it('does not follow a URL in a key or a result', async () => {

@@ -72,15 +72,14 @@ export function message(key: string, title: string, url: string | null, me: stri
 export function clean(entry: Entry): Entry {
   const [first, ...rest] = entry.messages;
   const ordered = [first, ...rest.sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''))];
-  let access: 'waiting' | 'replied' | undefined;
+  let privateReplies = 0;
   const messages: LookMessage[] = [];
   for (const row of ordered) {
-    if (row.by === 'person' && (access || (row !== first && first.incomplete))) {
-      access = 'replied';
+    if (row.by === 'person' && row !== first && (privateReplies || first.incomplete)) {
+      if (privateReplies) privateReplies--;
       continue;
     }
-    if (row.by !== 'person' && access === 'replied') access = undefined;
-    if (asksForAccess(row.text) || /\bwhich (?:code did you get|key opens)\b/i.test(row.text)) access = 'waiting';
+    if (asksForAccess(row.text)) privateReplies = 3;
     const text = safe(cleanOf(row.text, 'other'));
     if (text.trim()) messages.push({ ...row, text });
   }
