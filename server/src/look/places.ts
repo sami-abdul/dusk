@@ -15,6 +15,8 @@ export interface LookHits {
   heldBy: Record<string, number> | null;
   /** More entries hold these words than are listed. */
   more: boolean;
+  /** What of this search the place could not read, in words for the person. Then "nothing there" is not sure. */
+  incomplete?: string;
 }
 
 export interface LookMessage {

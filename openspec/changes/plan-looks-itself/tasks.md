@@ -11,3 +11,10 @@
 - [x] 3.1 At least ten made-up cases with the real small models
 - [x] 3.2 Two linked T3 servers, with 3,000 messages between
 - [x] 3.3 Pictures of the box before and after
+## 4. After the outside reader
+- [x] 4.1 Judge each passage by itself, and show no line twice
+- [x] 4.2 Keep a reply out that nobody can place, and codes and links out of each question
+- [x] 4.3 Ask before each read whether the thread is left out
+- [x] 4.4 No text for one person out of two messages or out of a mail that was passed on
+- [x] 4.5 Let the newest look count, and leave the other items of the card alone
+- [x] 4.6 Say "not there" only when all of it was looked for

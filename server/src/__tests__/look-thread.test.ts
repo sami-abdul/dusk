@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as history from '../adapters/t3-history.js';
 import { loadConfig } from '../config.js';
-import { linkedThread } from '../look/linked-thread.js';
+import { linkedThread, type LinkedThread } from '../look/linked-thread.js';
 import { localThread } from '../look/local-thread.js';
-import type { LookPlace } from '../look/places.js';
+import { PlaceUnread, type LookPlace } from '../look/places.js';
 import { threadPlace } from '../look/thread.js';
 import { partLines } from '../t3-host/conversation.js';
 import { RpcClient } from '../t3-host/rpc-client.js';
@@ -94,10 +95,35 @@ describe.each(placesOf)('a thread %s', (_, place) => {
     expect(await thread.open('gives', never)).toEqual([]);
   });
 
-  it('says when the middle of a very long message is not there', async () => {
-    const thread = await place([said('long', 'assistant', `The zebra report.\n${'One more line of it.\n'.repeat(2_000)}The end.`, 0), said('short', 'assistant', 'The zebra is blue.', 1)]);
-    expect((await thread.open('long', never))[0].incomplete).toBe('the middle of a very long message');
-    expect((await thread.open('short', never))[0].incomplete).toBeUndefined();
+  it('finds words in the middle of a very long message, and says when that middle is not there', async () => {
+    const more = 'One more line of it.\n';
+    const thread = await place([
+      said('long', 'assistant', `The report.\n${more.repeat(1_000)}The zebra is blue.\n${more.repeat(1_000)}The end.`, 0), said('longest', 'assistant', `The other report.\n${more.repeat(26_000)}The end.`, 1),
+    ]);
+    expect((await thread.search('zebra', never)).hits[0].around).toContain('The zebra is blue.');
+    const [long] = await thread.open('long', never);
+    expect([long.text.includes('The zebra is blue.'), long.incomplete]).toEqual([true, undefined]);
+    expect((await thread.open('longest', never))[0].incomplete).toBe('the middle of a very long message');
+  });
+
+  it('keeps a reply to itself when nobody can say what it answers, and masks a long one', async () => {
+    const long = `The orange door opens with harbour7lamp, and 4268 or 648 913 on the pad. ${'Please tell Kim about the colour of the door and of the sign. '.repeat(3)}`;
+    const thread = await place([
+      said('asks', 'assistant', 'What is the password of the shop?', 0), ...Array.from({ length: 121 }, (_, at) => said(`step-${at}`, 'assistant', `Step ${at} of the shop is done.`, at + 1)),
+      said('short', 'user', 'The orange one, 4268.', 130), said('long', 'user', long, 131),
+    ]);
+    const { hits } = await thread.search('orange', never);
+    expect(hits.map(({ key }) => key)).toEqual(['long']);
+    expect(await thread.open('short', never)).toEqual([]);
+    const [{ text }] = (await thread.open('long', never)).slice(-1);
+    expect(text).toContain('Please tell Kim about the colour');
+    expect(text).not.toMatch(/harbour7lamp|4268|648|913/);
+  });
+
+  it('reads on behind many longer numbers to the one that is meant', async () => {
+    const thread = await place([said('meant', 'assistant', 'WEB-63: the gate opens on Friday.', 0), ...Array.from({ length: 75 }, (_, at) => said(`other-${at}`, 'assistant', 'WEB-630 waits.', at + 1))]);
+    const { hits, heldBy, incomplete } = await thread.search('WEB-63', never);
+    expect([hits.map(({ key }) => key), heldBy, incomplete]).toEqual([['meant'], { 'web-63': 1 }, undefined]);
   });
 
   it('keeps three replies after that question, also behind the checks that ran by themselves since', async () => {
@@ -108,7 +134,7 @@ describe.each(placesOf)('a thread %s', (_, place) => {
       said('begin', 'user', 'Please open the shop on Monday.', 0), said('asks', 'assistant', 'What is the password of the shop?', 0), ...checks('first'),
       said('gives', 'user', 'zebra stripes at noon', 0), said('colour', 'assistant', 'It is open. Which colour shall the door have?', 0), ...checks('second'),
       said('blue', 'user', 'Blue, and tell Kim the zebra moved.', 0), said('done', 'assistant', 'The zebra is blue.', 0),
-      said('third', 'user', 'Tell Lee the zebra moved, too.', 0), said('told', 'assistant', 'Lee knows of the zebra.', 0), said('fourth', 'user', 'Tell Dana that the zebra moved as well.', 0),
+      said('third', 'user', 'Tell Lee the zebra moved, too.', 0), said('told', 'assistant', 'Lee knows of the zebra.', 0), said('fourth', 'user', 'Tell Dana that the zebra is somewhere else.', 0),
     ].map((one, at) => ({ ...one, createdAt: said('', 'user', '', at).createdAt, updatedAt: said('', 'user', '', at).createdAt })));
     expect((await thread.search('zebra', never)).hits.map(({ key }) => key).sort()).toEqual(['done', 'fourth', 'told']);
     // An answer to that check brings the order, however many of them stand between.
@@ -126,13 +152,59 @@ it('takes what a program wrote for the words of nobody', async () => {
   expect((await thread.search('zebra', never)).hits[0].by).toBe('other');
 });
 
+it('says that it did not see all when too many longer numbers hide the one that is meant', async () => {
+  const thread = here(Array.from({ length: 700 }, (_, at) => said(`other-${at}`, 'assistant', 'WEB-630 waits.', at)));
+  expect(await thread.search('WEB-63', never)).toMatchObject({ hits: [], incomplete: 'all messages with words like these' });
+});
+
+it('keeps a short reply on a linked computer to itself when it lacks a letter that a question for an access can have', async () => {
+  const { place } = await linked([
+    said('asks', 'assistant', 'Which PIN?', 0), said('wait', 'user', 'One moment.', 1), said('fine', 'assistant', 'OK.', 2), said('gives', 'user', 'The orange one, 4268.', 3),
+  ]);
+  expect((await place.search('orange', never)).hits).toEqual([]);
+  expect(await place.open('gives', never)).toEqual([]);
+});
+
+/** A linked thread by what its T3 answers. */
+const answers = (over: Partial<LinkedThread>) => threadPlace(linkedThread({
+  newest: async () => ({}) as never, part: async () => ({ entries: [], cursor: null }), marked: (lines) => lines, said: async () => null,
+  find: async () => ({ totalMatches: 0, match: null, navigation: [] }), ...over,
+}));
+
+it('takes a search that a linked T3 did not end, and a message that it does not give, for a thread that cannot be read', async () => {
+  await expect(answers({ find: async () => ({ complete: false, totalMatches: 0, match: null, navigation: [] }) }).search('zebra', never)).rejects.toThrow(PlaceUnread);
+  const one = (entryId: string) => async () => ({ totalMatches: 1, match: { entryId }, navigation: [{ entryId, startIndex: 0, count: 1 }] });
+  await expect(answers({ find: one('message') }).search('zebra', never)).rejects.toThrow(PlaceUnread);
+  // One that was taken back, and a step of the agent, are no messages.
+  expect((await answers({ find: one('message'), said: async () => 'gone' }).search('zebra', never)).hits).toEqual([]);
+  expect((await answers({ find: one('turn-item:command:1') }).search('zebra', never)).hits).toEqual([]);
+});
+
+it('asks before each read whether the person left the thread out', async () => {
+  let isLeftOut = false;
+  const find = vi.fn(async () => ({ totalMatches: 0, match: null, navigation: [] }));
+  const thread = answers({ find, allowed: async () => { if (isLeftOut) throw new Error('Thread unavailable.'); } });
+  await thread.search('zebra', never);
+  isLeftOut = true;
+  await expect(thread.search('garden', never)).rejects.toThrow();
+  expect(find).toHaveBeenCalledTimes(1);
+
+  const local = ownHistory();
+  local.hold(listed('thread', 'Hidden'), [said('one', 'assistant', 'The zebra is blue.', 0)]);
+  const asked = vi.spyOn(history, 'runReader');
+  await expect(threadPlace(localThread({ ...loadConfig(), ...local.config, excludeThreadTitlePatterns: ['^Hidden$'] }, 'thread', [])).search('zebra', never)).rejects.toThrow();
+  expect(asked.mock.calls.length).toBeGreaterThan(0);
+  expect(JSON.stringify(asked.mock.calls)).not.toContain('WITH held AS');
+  asked.mockRestore();
+});
+
 it('leaves out what looks like a secret in the words of a program when nobody can say what the agent had asked', async () => {
   const thread = here([
     ...Array.from({ length: 130 }, (_, at) => said(`step-${at}`, 'assistant', `Step ${at} of the shop is done.`, at)),
-    { ...said('task', 'user', 'The zebra door opens with harbour7lamp now.', 131), scheduledTaskId: 'daily' },
+    { ...said('task', 'user', `The zebra door opens with harbour7lamp now. ${'Look at each door of the shop. '.repeat(6)}`, 131), scheduledTaskId: 'daily' },
   ]);
   expect((await thread.search('zebra', never)).hits[0].around).not.toContain('harbour7lamp');
-  expect((await thread.open('task', never)).at(-1)!.text).toBe('The zebra door opens with [redacted] now.');
+  expect((await thread.open('task', never)).at(-1)!.text).toContain('The zebra door opens with [redacted] now.');
 });
 
 it('asks a T3 without a search only once on a connection', async () => {

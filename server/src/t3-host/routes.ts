@@ -24,7 +24,7 @@ import type { InboxCard, RuntimeConfig, T3Project } from '../types.js';
 import { answerApproval, answerQuestion, requestVersionOf, versionOf, type AnswerWay } from './answer-request.js';
 import { answerSignIn } from './answer-sign-in.js';
 import { isSameTriedApproval, type KeptApproval } from './approvals.js';
-import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
+import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, replyEligible, type Linked } from './adapter.js';
 import { EnvironmentAggregator, listState, threadOf } from './aggregator.js';
 import { EnvironmentAskStore, markOf, oldAsksUntil, type MessageMark } from './asks.js';
 import { ConnectOffers } from './connect-offers.js';
@@ -1420,7 +1420,15 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     /** What T3 says of that thread by itself, each time as it is now, to look through all of it. */
     threadReader: (name: string) => {
       const { adapter, thread } = placeOf(name);
-      return adapter.reader(thread);
+      const reader = adapter.reader(thread);
+      return {
+        ...reader,
+        /** Fails for a thread that is none for this inbox, by the list that the connection keeps. Of one that is not in it, or is there with a name to leave out, T3 has the last word. */
+        allowed: async () => {
+          const row = aggregate.lookup(adapter.host.id, thread)?.row;
+          if (!row || row.deletedAt || !replyEligible(config, { ...row, handoff: null })) await reader.newest();
+        },
+      };
     },
     /** The look at each machine's route in use, which runs every few seconds. */
     watchRoutes,

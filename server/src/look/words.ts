@@ -32,20 +32,25 @@ export const holdsWord = (text: string, word: string): boolean => placeOfWord(te
 
 /** "Your code is 482 913", "verification code: 482913", "482913 is your login code". "2026-12-30" is a day and no code. */
 const CODE = String.raw`(?!20\d\d-\d\d-\d\d(?!\d))(?:[A-Z]{1,3}-)?\d(?:[\s-]?\d){3,7}`;
-const CODE_AFTER = new RegExp(String.raw`(\b(?:codes?|passcode|pin|otp|2fa|tan)\b[^\n\d]{0,40}?)(?<![\d.,])${CODE}(?![\d.,]?\d)`, 'gi');
-const CODE_BEFORE = new RegExp(String.raw`(?<![\d.,-])${CODE}(?![\d.,]?\d)(?=[^\n\d]{0,30}\b(?:code|passcode|pin|otp|tan)\b)`, 'gi');
+const CODE_NAME = '(?:(?:einmal|sicherheits|bestätigungs|zugangs|freigabe)-?)?codes?';
+const CODE_AFTER = new RegExp(String.raw`(\b(?:${CODE_NAME}|passcode|pin|otp|2fa|tan)\b[^\n\d]{0,40}?)(?<![\d.,])${CODE}(?![\d.,]?\d)`, 'gi');
+const CODE_BEFORE = new RegExp(String.raw`(?<![\d.,-])${CODE}(?![\d.,]?\d)(?=[^\n\d]{0,30}\b(?:${CODE_NAME}|passcode|pin|otp|tan)\b)`, 'gi');
 const NAMES_A_SECRET = /passwor[dt]|passphrase|passcode|kennwort|\b(?:pin|otp|token|secret)\b/i;
 export const HIDDEN = '[redacted]';
+/** What stands behind such a name in an address opens something for whoever has it. */
+const KEY_IN_LINK = /([?&#](?:[\w-]{0,40}(?:token|key|secret|password|signature)|code|ticket|otp|pin|auth|sig)=)[^&#)\]>"']+/gi;
 
 /**
  * An entry as a plan may get it. The person's own words go as an earlier reply does in a reading: without each password, key and code
  * that is known as one, and a single word not at all. The thread is stricter where nobody can say what the agent had asked. A
- * one-time code stays here whoever wrote it, and so does a password in what somebody else wrote.
+ * one-time code stays here whoever wrote it, and so does a password, also one in a link, in what the agent did not write.
  */
 export function cleanOf(text: string, by: Writer): string {
-  if (by === 'person') return /\s/.test(text.trim()) ? withoutSecrets(text, false, true) : HIDDEN;
-  const safe = text.replace(CODE_AFTER, `$1${HIDDEN}`).replace(CODE_BEFORE, HIDDEN);
-  return by === 'agent' ? safe : safe.split('\n').map((line) => (NAMES_A_SECRET.test(line) ? withoutSecrets(line, false) : line)).join('\n');
+  if (by === 'person' && !/\s/.test(text.trim())) return HIDDEN;
+  const codeless = text.replace(CODE_AFTER, `$1${HIDDEN}`).replace(CODE_BEFORE, HIDDEN);
+  if (by === 'agent') return codeless;
+  const safe = codeless.replace(/https?:\/\/\S+/gi, (link) => link.replace(KEY_IN_LINK, `$1${HIDDEN}`));
+  return by === 'person' ? withoutSecrets(safe, false, true) : safe.split('\n').map((line) => (NAMES_A_SECRET.test(line) ? withoutSecrets(line, false) : line)).join('\n');
 }
 
 /**
@@ -66,12 +71,10 @@ export function partWith(text: string, words: readonly string[], size: number, s
     if (count > (best?.count ?? least)) best = { from: start, count };
   }
   if (best || !seen.includes(undefined)) return best?.from;
-  // Of the start more than one `size` was shown, and of the end four fifths of one.
-  for (let from = size; from < text.length - size * 0.8; from += Math.floor(size / 2)) {
-    const start = startOf(from);
-    if (seen.every((one) => one === undefined || Math.abs(one - start) >= size / 2)) return start;
-  }
-  return undefined;
+  // Of the start six fifths of one `size` were shown, and of the end four fifths. This is the first place that nobody has seen.
+  let next = Math.floor(size * 1.2);
+  for (const start of seen.flatMap((one) => one ?? []).sort((a, b) => a - b)) if (start <= next) next = Math.max(next, start + size);
+  return next < text.length - size * 0.8 ? startOf(next) : undefined;
 }
 
 /** Some words before and behind the first of `words` that an entry holds, on one line. Secrets go before the cut, since no part of one is known as such. */

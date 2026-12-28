@@ -184,6 +184,24 @@ it('looks once more when a message with the name came in the middle of a look', 
   expect(box.readings().brings).toMatchObject([{ what: 'message', to: 'Kim', text: TEXT }]);
 });
 
+it('takes a text back when the person withdrew it and the new look finds no other', async () => {
+  const box = inbox([KIM], [['draft', 'agent', 'Hi Kim, please take the garden offer.']]);
+  await box.look();
+  await box.reads();
+  await box.step(finds('Hi Kim, please take', true));
+  await box.step(finds('Hi Kim, please take', true));
+  expect(box.readings().brings).toMatchObject([{ what: 'message' }]);
+  box.thread(['person', 'Never send Kim that old text about the garden. We need another one.']);
+  box.state.messages.at(-1)!.at = new Date(Date.now() + 1_000).toISOString();
+  await box.look();
+  await box.reads();
+  // The new look begins with both of them open.
+  expect(box.steps.at(-1)!.prompt).toMatch(/\d\| Hi Kim, please take the garden offer[^]*\d\| Never send Kim/);
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+  for (let step = 0; step < 6 && box.reader.isLookedFor(box.now(), box.readings().quote); step += 1) await box.step(({ answer }) => answer({ data: ABSENT, by: 'Haiku' }));
+  expect(box.readings()).toMatchObject({ brings: [], missing: { looked: { searched: [] } } });
+});
+
 it('looks for two missing things of one card, each by itself', async () => {
   const box = inbox([KIM, LEE], [...BEFORE, ['zebra', 'agent', 'The text for Lee:\n\n> Hi Lee, the zebra sign hangs on the left side now.']]);
   await box.look();
@@ -302,6 +320,11 @@ it('gives two items of one card a result each, also when one has all the words o
   expect(looks.of('shop', 'ask', need(long, [short]))).toBeUndefined();
   looks.put(result(long), [short]);
   expect([short, long].map((quote) => looks.of('shop', 'ask', need(quote, [quote === short ? long : short]))?.need.quote)).toEqual([short, long]);
+  // News about one of them leaves the other one alone.
+  const looker = new Looker(store, looks, {} as LookDeps, () => {});
+  open.push(looker);
+  looker.heard({ threadId: 'shop', askMessageId: 'ask' } as never, [{ id: 'news', text: 'WEB-64 is done.', at: '2026-12-28T11:00:00Z' }]);
+  expect(looks.all('shop', 'ask').map(({ isOld, news }) => [isOld, news])).toEqual([[false, undefined], [true, ['news']]]);
   // The next reading can point at a word more.
   expect(looks.of('shop', 'ask', need(`Tomorrow, ${long}`, [short]))?.need.quote).toBe(long);
 });

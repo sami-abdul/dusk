@@ -1,5 +1,5 @@
 import { LONGEST_BROUGHT, type BroughtKind } from '@dusk/shared/types';
-import { passage, theirParts } from '../asks/cited.js';
+import { greeted, passage, theirParts } from '../asks/cited.js';
 import type { Sentence, SentMessage } from '../asks/question.js';
 import { hidesSomething, holdsMost, isMasked, loose, SentText, touches, wholeText } from '../asks/words.js';
 import { withoutLinksAndKeys } from '../services/automation-llm.js';
@@ -65,6 +65,8 @@ interface Unread { place: LookPlace; tries: number; againMs: number | undefined;
  */
 export class Look {
   private readonly request: SentMessage;
+  /** What it is for, as it may go out. */
+  private readonly sought: Need;
   private readonly links: string[] = [];
   private readonly done: Done[] = [];
   /** By place and key. The number is the one that the plan knows the entry by. */
@@ -74,6 +76,8 @@ export class Look {
   /** Opened messages that were cut to make room. The plan may open them again. */
   private readonly shortened = new Set<OpenedMessage>();
   private readonly unread = new Map<string, Unread>();
+  /** What a search of a place could not read, by the place's ID. */
+  private readonly unsearched = new Map<string, string>();
   /** Messages of which later versions were looked for. */
   private readonly compared = new Set<string>();
   /** The newest passages that could be used. The card gets them when the plan comes to no better end. */
@@ -94,7 +98,11 @@ export class Look {
     private readonly places: readonly LookPlace[],
     private readonly ask: AskStep,
     private readonly placeMs = PLACE_MS,
+    /** Messages of the thread to open first: where it was found before, and what came since. */
+    private readonly first: readonly string[] = [],
   ) {
+    const safe = (words: string) => withoutLinksAndKeys(cleanOf(words, 'agent'));
+    this.sought = { ...need, ask: safe(need.ask), quote: safe(need.quote) };
     const text = cleanOf(request.text, 'agent');
     this.request = { ...request, by: 'agent', text, sent: new SentText(text, this.links, MOST.request) };
   }
@@ -108,7 +116,7 @@ export class Look {
     await this.readAgain(signal);
     for (;;) {
       signal.throwIfAborted();
-      const { prompt, sentences } = stepQuestion({ need: this.need, request: this.request, places: this.places, done: this.done, note: this.note, now: Date.now() });
+      const { prompt, sentences } = stepQuestion({ need: this.sought, request: this.request, places: this.places, done: this.done, note: this.note, now: Date.now() });
       const said = await this.ask(prompt, signal);
       signal.throwIfAborted();
       if ('none' in said) {
@@ -132,7 +140,8 @@ export class Look {
       if (entries.length) await this.open(entries, signal);
     }
     const thread = this.places.find(({ id }) => id === THREAD);
-    if (thread) await this.search(thread, [to, ask, this.need.what === 'link' && 'https'].filter(Boolean).join(' '), signal);
+    if (thread && this.first.length) await this.open(this.first.slice(0, MOST.open).map((key) => this.entry(thread, key)), signal);
+    if (thread) await this.search(thread, [to, wordsOf(this.sought.ask), this.need.what === 'link' && 'https'].filter(Boolean).join(' '), signal);
   }
 
   /** Does what a place could not do before. */
@@ -212,23 +221,20 @@ export class Look {
     for (const { text, messageId, at, from, what } of end.is === 'found' ? end.pieces : []) {
       const place = this.places.find(({ id }) => id === (from?.id ?? THREAD));
       if (!place || !at || what === 'link' || this.compared.has(messageId)) continue;
-      this.compared.add(messageId);
       const words = searchWords(text);
-      try {
-        const { hits } = await inTime((stop) => place.search(words.join(' '), stop), signal, this.placeMs);
-        const holdsHalf = (one: string) => words.filter((word) => holdsWord(one, word)).length * 2 >= words.length;
-        // Of a long entry only a part can have been shown, and the later version can stand in another one.
-        const isShown = (key: string) => [...this.opened.values()].some(({ id, entry, text: all, sent }) => id === key && entry.place === place && (all.length <= MOST.opened || holdsHalf(sent.text)));
-        const later = hits.filter((hit) => hit.key !== this.request.id && hit.at !== null && Date.parse(hit.at) > Date.parse(at) && !isShown(hit.key)).slice(0, 5);
-        for (const { key } of later) {
-          const entry = (await inTime((stop) => place.open(key, stop), signal, this.placeMs)).find(({ id }) => id === key);
-          if (entry && holdsHalf(entry.text)) isNewer = await this.open([this.entry(place, key)], signal, words) || isNewer;
-        }
-      } catch (error) {
-        signal.throwIfAborted();
-        if (error instanceof NoLongerAgreed) throw error;
-        // What was found stands, also when nobody can say now whether something came after it.
+      // Another place than the thread is no reason to wait. What was found there stands.
+      const read = <T>(what: (stop: AbortSignal) => Promise<T>) => this.from(place, what, async () => {}, signal);
+      const answer = await read((stop) => place.search(words.join(' '), stop));
+      if (!answer) continue;
+      const holdsHalf = (one: string) => words.filter((word) => holdsWord(one, word)).length * 2 >= words.length;
+      // Of a long entry only a part can have been shown, and the later version can stand in another one.
+      const isShown = (key: string) => [...this.opened.values()].some(({ id, entry, text: all, sent }) => id === key && entry.place === place && (all.length <= MOST.opened || holdsHalf(sent.text)));
+      const later = answer.hits.filter((hit) => hit.key !== this.request.id && hit.at !== null && Date.parse(hit.at) > Date.parse(at) && !isShown(hit.key)).slice(0, 5);
+      for (const { key } of later) {
+        const entry = (await read((stop) => place.open(key, stop)))?.find(({ id }) => id === key);
+        if (entry && holdsHalf(entry.text)) isNewer = await this.open([this.entry(place, key)], signal, words) || isNewer;
       }
+      this.compared.add(messageId);
     }
     return isNewer;
   }
@@ -255,7 +261,7 @@ export class Look {
     const others = this.places.filter(({ id }) => id !== THREAD);
     return {
       is: 'not there', unread: others.filter(({ id }) => this.unread.has(id)).map(({ name }) => name),
-      incomplete: [...new Map([...this.opened.values()].flatMap(({ entry, title, incomplete }) => (incomplete ? [[entry, { entry: title ?? (entry.place.id === THREAD ? 'this conversation' : entry.place.name), what: incomplete }] as const] : []))).values()].slice(0, 3),
+      incomplete: [...[...this.unsearched].map(([id, what]) => ({ entry: id === THREAD ? 'this conversation' : this.places.find((place) => place.id === id)!.name, what })), ...new Map([...this.opened.values()].flatMap(({ entry, title, incomplete }) => (incomplete ? [[entry, { entry: title ?? (entry.place.id === THREAD ? 'this conversation' : entry.place.name), what: incomplete }] as const] : []))).values()].slice(0, 3),
       searched: others.filter(({ id }) => !this.unread.has(id) && this.done.some((one) => ('find' in one ? one.place.id === id : one.messages.some(({ entry }) => entry.place.id === id)))).map(({ name }) => name),
     };
   }
@@ -269,9 +275,10 @@ export class Look {
       isNew = await this.open(best.slice(0, 5), signal);
     }
     const tried = new Set(this.searches.map(({ find }) => sameWords(find)));
-    const { to, ask, quote } = this.need;
-    const rarest = searchWords(`${quote} ${ask}`);
-    const other = [rarest.filter((word) => /\d/.test(word)).join(' '), to ?? '', rarest.filter((word) => !/\d/.test(word)).join(' '), ...rarest]
+    const { to, ask, quote, what } = this.sought;
+    const rarest = searchWords(wordsOf(`${quote} ${ask}`));
+    // Where the item has only one word of its own, what somebody would call the thing is the other one.
+    const other = [rarest.filter((word) => /\d/.test(word)).join(' '), to ?? '', rarest.filter((word) => !/\d/.test(word)).join(' '), ...rarest, what === 'link' ? 'https' : 'draft entwurf']
       .find((words) => words.trim() && !tried.has(sameWords(words)));
     const thread = this.places.find(({ id }) => id === THREAD) ?? this.places[0];
     if (tried.size < 2 && other && thread) isNew = await this.search(thread, other, signal) || isNew;
@@ -327,6 +334,7 @@ export class Look {
     const isKnown = (key: string) => this.entries.has(`${place.id}\n${key}`);
     const answer = await this.from(place, (stop) => place.search(find, stop), (stop) => this.search(place, find, stop), signal);
     if (!answer) return false;
+    if (answer.incomplete) this.unsearched.set(place.id, answer.incomplete);
     const hits = answer.hits.filter(({ key }) => key !== this.request.id).slice(0, MOST_HITS);
     const isNew = hits.some(({ key }) => !isKnown(key));
     const isRepeated = this.searches.some((one) => one.place === place && sameWords(one.find) === sameWords(find));
@@ -434,12 +442,12 @@ export class Look {
         continue;
       }
       const message = from.message as OpenedMessage;
-      const wordsOf = (first: number, last: number) => message.text.slice(sentences[first - 1].span.start, sentences[last - 1].span.end);
+      const linesOf = (first: number, last: number) => message.text.slice(sentences[first - 1].span.start, sentences[last - 1].span.end);
       if (this.hasUnread(message, from.span.start, until.span.end)) {
         lacks('Between those lines stands [...], and nobody has read that part. Open the entry again until you have read all of it, then name the first and the last line.', true);
         continue;
       }
-      const isHidden = (n: number) => this.need.what !== 'link' && (isMasked(wordsOf(n, n)) || wordsOf(n, n).includes(HIDDEN));
+      const isHidden = (n: number) => this.need.what !== 'link' && (isMasked(linesOf(n, n)) || linesOf(n, n).includes(HIDDEN));
       const numbers = Array.from({ length: one.last - one.first + 1 }, (_, at) => one.first + at);
       const hidden = numbers.filter(isHidden);
       if (hidden.length) isFinished &&= !isOutbound;
@@ -450,10 +458,10 @@ export class Look {
         if (before?.last === n - 1) before.last = n;
         else all.push({ first: n, last: n });
         return all;
-      }, []).filter(({ first, last }) => !hidden.length || !isHeading(wordsOf(first, last)));
+      }, []).filter(({ first, last }) => !hidden.length || !isHeading(linesOf(first, last)));
       for (const { first, last } of parts) {
         const spans = sentences.slice(first - 1, last).map(({ span }) => span);
-        const words = wordsOf(first, last);
+        const words = linesOf(first, last);
         const isOthers = message.by === 'other' || isReportedIn(message.text, spans);
         if (isOthers && isOutbound) {
           refused.add('Somebody else wrote those lines. A text that goes out for the person is by them or their agent.');
@@ -463,13 +471,19 @@ export class Look {
           refused.add('Those lines only speak of it. Look for the text itself.');
           continue;
         }
+        const other = isOutbound && to ? otherReader(message.text, spans[0].start, spans.at(-1)!.end, to) : null;
+        if (other === 'greeted') {
+          refused.add(`Those lines greet somebody else than ${to}. Look for the text for ${to}.`);
+          this.isUnclear = true;
+          continue;
+        }
         const link = this.need.what === 'link' ? this.linkIn(words) : null;
         if (this.need.what === 'link' && !link) {
           refused.add('Those lines hold no link, or more than one. Name the line with the one that is meant.');
           isOpen = true;
           continue;
         }
-        isFinished &&= !(isOutbound && (isOthers || tellsTheAgent(words, to)));
+        isFinished &&= !(isOutbound && (isOthers || other !== null || tellsTheAgent(words, to)));
         const text = link ?? ((isFinished && !isOthers && passage(message.text, spans, false, to ?? '')) || wholeText(words));
         if (!text || text.length > LONGEST_BROUGHT) {
           lacks('That is too long for a card. Name only the lines of the text itself.', true);
@@ -488,6 +502,8 @@ export class Look {
     }
     if (unusable.length) lacks(`A part of ${unusable.length > 1 ? 'lines' : 'line'} ${unusable.join(', ')} was left out before it came here, so nobody can use ${unusable.length > 1 ? 'them' : 'it'}.`, false);
     if (pieces.length > MOST.pieces) lacks('Those are too many places. Take the newest version that still counts.', true);
+    // Words out of two messages are two texts, or none.
+    if (pieces.length > 1) isFinished &&= !isOutbound;
     const end: LookEnd | null = !pieces.length || pieces.length > MOST.pieces ? null : {
       is: 'found', finished: isFinished,
       // A link that somebody else wrote is shown as their words, and nothing opens it.
@@ -523,13 +539,28 @@ export class Look {
 /** Words that only name what follows, such as "## Kim", "**For Kim**" or "For Kim:". */
 const isHeading = (words: string) => words.split('\n').every((line) => !/\p{L}/u.test(line) || /^\s*(?:#{1,6}\s|(\*\*|__).+\1:?\s*$)|:[*_\s]*$/.test(line));
 
+/** The words of an item to search for, without the marks for what was left out of it. */
+const wordsOf = (words: string) => words.replaceAll('[link]', ' ').replaceAll(HIDDEN, ' ');
+
 /** The name of a search. The same words in another order are the same search. */
 const sameWords = (find: string) => searchWords(find).sort().join(' ');
 
+/** The head of a mail that was passed on, or the line above a message from another agent. All below it is by somebody else. */
+const PASSED_ON = /^[>*_ \t]*(?:(?:from|von)\b[*_]*:.*\n(?:.*\n){0,6}?[>*_ \t]*(?:subject|betreff)|(?:subject|betreff)\b[*_]*:.*\n(?:.*\n){0,6}?[>*_ \t]*(?:from|von))\b[*_]*:|^\[T3 Code: [^\]\n]*\bnot the user\.?\]/im;
 const isReportedIn = (text: string, spans: readonly { start: number; end: number }[]): boolean => {
   const { reported, doubtful } = theirParts(text);
-  return spans.some((one) => [...reported, ...doubtful].some((part) => touches(part, one)));
+  const passedOn = PASSED_ON.exec(text)?.index ?? Infinity;
+  return spans.some(({ end }) => end > passedOn) || spans.some((one) => [...reported, ...doubtful].some((part) => touches(part, one)));
 };
+
+/** Whether these lines greet somebody else than `to`, or stand below such a greeting with nothing about `to` in between. */
+function otherReader(text: string, start: number, end: number, to: string): 'greeted' | 'below' | null {
+  const names = searchWords(to);
+  const isOther = ({ name }: { name: string }) => !names.some((one) => holdsWord(name, one));
+  if (greeted(text.slice(start, end)).some(isOther)) return 'greeted';
+  const last = greeted(text.slice(0, start)).at(-1);
+  return last && isOther(last) && !names.some((one) => holdsWord(text.slice(last.at, start), one)) ? 'below' : null;
+}
 
 /** "WEB-63: ask Kim what runs in production" is an order to the agent, and no text that could go to Kim. */
 function tellsTheAgent(words: string, to: string | null): boolean {

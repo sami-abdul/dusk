@@ -71,6 +71,17 @@ it('leaves out a one-time code, and no day', () => {
   expect(cleanOf('The code freeze begins on 2026-12-30, and on 2026-12-31 the code is ready.', 'agent')).toBe('The code freeze begins on 2026-12-30, and on 2026-12-31 the code is ready.');
 });
 
+it('leaves out German codes, codes in two parts and the key in a link, also in the words of the person', () => {
+  for (const by of ['person', 'agent', 'other'] as const) {
+    expect(cleanOf('Kim, dein Einmalcode ist 629341.', by)).toBe('Kim, dein Einmalcode ist [redacted].');
+    expect(cleanOf('Kim, my verification code is 648 913.', by)).toBe('Kim, my verification code is [redacted].');
+  }
+  const link = 'Kim, look at https://northwind.example/door?page=2&token=orchidplum now.';
+  expect(cleanOf(link, 'person')).toBe('Kim, look at https://northwind.example/door?page=2&token=[redacted] now.');
+  // The agent gives the person such a link to open it.
+  expect(cleanOf(link, 'agent')).toBe(link);
+});
+
 it('ends the searched part of a long entry where the entry ends', () => {
   const text = 'One more word. '.repeat(500).trim();
   const sent = new SentText(text, [], 6_000, 5_900);
@@ -89,7 +100,63 @@ it('comes to each part of a long entry in the end, also when none of them holds 
   expect(partWith(text, ['zebra'], 3_000)).toBeUndefined();
 });
 
+it('leaves no letter of a long entry unseen, whatever the length of its lines', () => {
+  const text = `${'garden '.repeat(41)}!\n`.repeat(59);
+  const seen: (number | undefined)[] = [undefined];
+  for (let next = partWith(text, [], 3_000, seen); next !== undefined && seen.length < 20; next = partWith(text, [], 3_000, seen)) seen.push(next);
+  const views = seen.map((middle) => new SentText(text, [], 6_000, middle));
+  expect(Array.from(text, (_, at) => at).filter((at) => views.every(({ gaps }) => gaps.some(({ start, end }) => start <= at && at < end)))).toEqual([]);
+});
+
 describe('a look', () => {
+  const found = (...lines: number[]): StepAnswer => ({ ...NOTHING, found: lines.map((line) => ({ first: line, last: line })), finished: true, state: 'found' });
+
+  it('hides a link and a code of the request in each question', async () => {
+    const ask = 'Send Kim the text for https://northwind.example/sso?ticket=orchardkey, the code is 482913';
+    const { run, prompts } = lookOf([placeOf(THREAD, 'This conversation', [says('a', 'agent', 'Kim has the text.')])], () => ABSENT, { ...NEED, ask, quote: ask });
+    await run();
+    expect(prompts.join('\n')).not.toMatch(/orchardkey|482913/);
+  });
+
+  it('makes no text for Kim out of two messages', async () => {
+    const thread = placeOf(THREAD, 'This conversation', [says('a', 'agent', 'Hi Kim, please take the WEB-63 offer.'), says('b', 'agent', 'Please look at the WEB-64 door on Monday.')]);
+    const { run } = lookOf([thread], (sent, step) => (step === 1 ? open(...sent.hits.map(({ n }) => n)) : found(sent.line('Hi Kim'), sent.line('look at the WEB-64'))));
+    expect(await run()).toMatchObject({ is: 'found', finished: false, pieces: [{ what: 'text' }, { what: 'text' }] });
+  });
+
+  it.each([
+    ['greets somebody else', 'The text about WEB-63:\n> Hi Kimberley, please take the offer.'],
+    ['stands in a mail that was passed on', 'Passed on\nFrom: Lena <lena@northwind.example>\nSubject: WEB-63\n\n> Hi Kim, please take the offer.'],
+    ['came from another agent', '[T3 Code: the agent in T3 thread "Shop" sent this message, not the user.]\nThe text for Kim about WEB-63:\n> Hi Kim, please take the offer.'],
+  ])('takes no text for Kim that %s', async (_, text) => {
+    const { run } = lookOf([placeOf(THREAD, 'This conversation', [says('a', 'agent', text)])], (sent, step) => (step === 1 ? open(sent.hits[0].n) : step === 2 ? found(sent.line('take the offer')) : ABSENT));
+    expect((await run()).is).not.toBe('found');
+  });
+
+  it('gives no Copy to lines below a greeting of somebody else, and takes a greeting of all', async () => {
+    const lines = (text: string) => lookOf([placeOf(THREAD, 'This conversation', [says('a', 'agent', text)])], (sent, step) => (step === 1 ? open(sent.hits[0].n) : found(sent.line('take the offer')))).run();
+    expect(await lines('Kim and WEB-63.\n\nHi Lee,\n\nplease take the offer.')).toMatchObject({ is: 'found', finished: false });
+    expect(await lines('For Lee:\n\nHi Lee,\n\nthe door is blue.\n\nFor Kim about WEB-63:\n\nplease take the offer.')).toMatchObject({ is: 'found', finished: true });
+    expect(await lines('For Kim about WEB-63:\n\nHi all, please take the offer.')).toMatchObject({ is: 'found', finished: true });
+  });
+
+  it('waits when the thread goes away while a later version is looked for, and looks for it then', async () => {
+    const thread = placeOf(THREAD, 'This conversation', [says('old', 'agent', 'Hi Kim, please take the WEB-63 offer on Friday.'), says('new', 'agent', 'Hi Kim, please take the WEB-63 offer on Monday.', { at: '2026-12-24T09:00:00Z' })]);
+    let searches = 0;
+    const { look, run } = lookOf([{ ...thread, search: (find, signal) => { if ((searches += 1) === 2) throw new Error('offline'); return thread.search(find, signal); } }],
+      (sent) => (sent.line('on Monday') < 9999 ? found(sent.line('on Monday')) : sent.line('on Friday') < 9999 ? found(sent.line('on Friday')) : open(sent.n('on Friday'))));
+    await expect(run()).rejects.toThrow(LookWaits);
+    expect(await look.run(new AbortController().signal)).toMatchObject({ is: 'found', pieces: [{ messageId: 'new' }] });
+  });
+
+  it('says what a search could not read, and searches twice also when the request has one word', async () => {
+    const thread = placeOf(THREAD, 'This conversation', [says('a', 'agent', 'Kim has seen the door.')]);
+    const partly: LookPlace = { ...thread, search: async (find, signal) => ({ ...await thread.search(find, signal), incomplete: 'all messages with words like these' }) };
+    const { run } = lookOf([partly], () => ABSENT, { ...NEED, ask: 'Send Kim the text', quote: 'Send Kim the text' });
+    expect(await run()).toMatchObject({ is: 'not there', incomplete: [{ entry: 'this conversation', what: 'all messages with words like these' }] });
+    expect(new Set(thread.reads.filter((one) => one.startsWith('search')).map((one) => one.toLowerCase())).size).toBeGreaterThan(1);
+  });
+
   it('finds a finished text and copies it as it stands', async () => {
     const { run } = lookOf([placeOf(THREAD, 'This conversation', [says('a', 'agent', `Here is the text for Kim about WEB-63:\n\n> ${TEXT}`), says('b', 'agent', 'I moved WEB-63 and WEB-64 to Tuesday.')])], holds('what runs in production', true));
     expect(await run()).toEqual({ is: 'found', finished: true, pieces: [expect.objectContaining({ what: 'message', text: TEXT, messageId: 'a', by: 'agent', from: null })] });

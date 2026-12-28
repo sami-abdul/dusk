@@ -633,7 +633,7 @@ const SECRETS = [
   '(?:api|access|secret|private|public|ssh|licen[cs]e|signing|encryption|recovery|deploy|account)[\\s-]*keys?', 'keys? (?:for|to|of)', '(?<![\\d.,]\\s?k?\\s|design\\s)tokens?',
   '(?<=(?:paste|send|give|enter|type|share)\\b[^.?!\\n]{0,40})keys?(?=\\s*(?:$|[^\\p{L}\\s]|(?:here|in|into|below|to|for|from|of|again|now|please|once)\\b))', 'secrets?', 'codes?(?=[^.?!\\n]{0,40}\\b(?:text message|sms|your phone|from (?:the|your) (?:\\p{L}+ )?app|sent to you)\\b)',
   '(?<=\\b(?:text message|sms|your phone)\\b[^.?!\\n]{0,40})codes?', 'credentials?', '(?:one[\\s-]?time|verification|security|access|auth(?:entication|orization)?|login|sign-in|sms|2fa|pairing|six[\\s-]digit|6[\\s-]digit)[\\s-]*codes?',
-  '2fa|mfa|otp|pin', 'zugangsdaten|anmeldedaten|schlüssel',
+  '2fa|mfa|otp|pin|tan', 'zugangsdaten|anmeldedaten|schlüssel', '(?:einmal|sicherheits|bestätigungs|zugangs|freigabe)-?codes?',
 ];
 /** The same for a sign-in. "The sign-in page" is none. */
 const SIGN_INS = [
@@ -736,15 +736,12 @@ export function withLooked(item: NeedsOperatorItem, end: LookEnd): NeedsOperator
     return { ...item, reading: { ...reading, missing: { ...missing, looked: { searched, unread, incomplete } } } };
   }
   const isOutbound = needOf(item)!.isOutbound;
-  const isNotes = isOutbound && !end.finished;
-  const found = end.pieces.map(({ what, text, messageId, at, by, who, from }): Brought => ({
-    what, to: missing.to, via: null, text, messageId, writtenAt: at, ...(by === 'other' && { who: who ?? 'somebody else' }),
+  // Words out of two messages are no text that goes out as one.
+  const isNotes = isOutbound && (!end.finished || end.pieces.length > 1);
+  const now = end.pieces.map(({ what, text, messageId, at, by, who, from }): Brought => ({
+    what: isNotes && what === 'message' ? 'text' : what, to: missing.to, via: null, text, messageId, writtenAt: at, ...(by === 'other' && { who: who ?? 'somebody else' }),
     ...(from && { from: { place: from.place, title: from.title, url: from.url } }), ...(isNotes && { isNotes }),
   }));
-  // One press tells the agent about one text, so the parts of it stand together.
-  const whole = found.map(({ text }) => text).join('\n\n');
-  const isOne = found.length > 1 && found[0].what === 'message' && whole.length <= LONGEST_BROUGHT;
-  const now = isOne ? [{ ...found[0], text: whole }] : found.map((one) => (found.length > 1 && one.what === 'message' ? { ...one, what: 'text' as const } : one));
   const { before, after } = once(reading.brings, now);
   const brings = [...before.slice(0, Math.max(0, MOST.brings - after.length)), ...after];
   const message = now.find(({ what }) => what === 'message');

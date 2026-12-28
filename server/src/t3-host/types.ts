@@ -457,6 +457,8 @@ export type ThreadPart = z.infer<typeof threadPart>;
  * asked for, each with the number of its first place.
  */
 export const threadFind = z.object({
+  /** False when T3 has not searched all of the thread. */
+  complete: z.boolean().optional(),
   totalMatches: z.number(), match: z.object({ entryId: z.string() }).nullable(),
   navigation: z.array(z.object({ entryId: z.string(), startIndex: z.number(), count: z.number() })).default([]),
 });

@@ -89,13 +89,22 @@ export function theirParts(text: string): { reported: Span[]; doubtful: Span[] }
   return { reported, doubtful };
 }
 
-const GREETING = /^(?:hi|hello|hey|dear|good (?:morning|afternoon|evening)|hallo|liebe[rs]?|guten (?:morgen|tag|abend)|bonjour|salut|hola|ciao|merhaba|salam)[\s,]+/;
+const HELLO = String.raw`(?:hi|hello|hey|dear|good (?:morning|afternoon|evening)|hallo|liebe[rs]?|guten (?:morgen|tag|abend)|bonjour|salut|hola|ciao|merhaba|salam)`;
+const GREETING = new RegExp(String.raw`^${HELLO}[\s,]+`);
 /** Whether these words greet the one who gets them. "Hi, here is the text for Nora" greets the person. */
 function greets(words: string, name: string): boolean {
   const { text } = loose(words);
   const [greeting] = GREETING.exec(text) ?? [];
   const [first] = loose(name).text.split(' ');
   return Boolean(greeting && first) && new RegExp(String.raw`^[^\p{L}\p{N}]*(\p{L}[\p{L}\p{N}\p{M}'-]*)`, 'u').exec(text.slice(greeting!.length))?.[1] === first;
+}
+
+const GREETS = new RegExp(String.raw`^[^\p{L}\n]*${HELLO}[ \t,]+(\p{L}[^\n,.:;!?]*)`, 'gimu');
+const NOBODY = /^(?:all|team|everyone|everybody|there|folks|zusammen)$/i;
+/** Whom the lines of a text greet by name, and where. "Hi, here is the text for Nora" greets nobody by name, and "Hi all" neither. */
+export function greeted(text: string): { name: string; at: number }[] {
+  return [...text.matchAll(GREETS)].map(({ index, 1: words }) => ({ name: words.trim().split(/\s+/).slice(0, 4).join(' '), at: index }))
+    .filter(({ name }) => /^\p{Lu}/u.test(name) && !NOBODY.test(name.split(' ')[0]));
 }
 
 /** "Here is the text for Nora:", with the text behind it or below. */
