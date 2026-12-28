@@ -24,6 +24,7 @@ import {
   requiresExplicitAnswer,
   shownNumber,
   stepAsksForWords,
+  PLAIN_ANSWERS,
   BROUGHT_NAMES,
   type AskItem,
   type DefaultNote,
@@ -493,12 +494,13 @@ export const answerKey = (answer: Answer): string =>
 /** Whether one press can send it, where the question is the only one. Everything else is chosen first, and sent with a second press. */
 export const goesAtOnce = (answer: Answer): boolean => answer !== 'override' && (isNotNow(answer) || (!answer.once && !answer.unread));
 
+const RECOMMENDED_SAYS: readonly string[] = [PLAIN_ANSWERS.yesAsRecommended, PLAIN_ANSWERS.noAsRecommended];
 /**
  * Whether the words on its button leave out some of what the agent gets. Then those stand below it. "Done" says all there is,
- * unless the agent asked for a word of its own.
+ * unless the agent asked for a word of its own, and so does "Yes" with "Recommended" behind it.
  */
-export const saysMore = ({ choice, label, says, offered, sent }: Press): boolean =>
-  choice === 'done' ? says.includes('"') : typeof offered === 'number' && !sent && bare(label) !== bare(says);
+export const saysMore = ({ choice, label, says, offered, sent, recommended }: Press): boolean =>
+  choice === 'done' ? says.includes('"') : typeof offered === 'number' && !sent && bare(label) !== bare(says) && !(recommended && RECOMMENDED_SAYS.includes(says));
 
 /** The press that takes the default of a row. */
 export const defaultPress = ({ presses }: Pick<RowModel, 'presses'>): Press | undefined =>

@@ -6,6 +6,7 @@ import { byAttr, click, findAll, hasAttr, mount, press as pressKey, stubWindow, 
 import type { DecisionSelection } from '@/lib/api';
 import { clearAllScopedDrafts } from '@/lib/draft-store';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
+import { askWords } from '@/components/rich/text';
 import { DecisionPanel } from '../DecisionPanel';
 import { DecisionRow } from '../DecisionRow';
 import { DefaultLine } from '../DefaultLine';
@@ -81,7 +82,7 @@ describe('what the agent recommends', () => {
     const { buttons, row, press, sent } = await questions(asked(READ));
     expect((await buttons(0)).map(({ variant }) => variant)).toEqual(['primary', 'tertiary', 'ghost']);
     expect((await row(0)).markup().match(/data-recommended/g)).toHaveLength(1);
-    expect((await row(0)).markup()).not.toContain('Approve default');
+    expect((await row(0)).markup()).not.toMatch(/Approve default|tells the agent/);
     await press(0, 'offered:0');
     expect(sent.mock.calls[0][0]).toMatchObject([{ choice: 'offered', offered: 0, reading: 'reading-1' }]);
   });
@@ -105,6 +106,13 @@ describe('what the agent recommends', () => {
 });
 
 describe('a default that only waits', () => {
+  it('leaves the closing lines out of the message above, because the question says all of them', () => {
+    const closing = `Needs operator: ${PHOTOS.ask}\nDefault: ${KEEP}`;
+    // A plan's reading files no default for it.
+    const read_ = read('Shall the photos wait until tomorrow?', { quote: PHOTOS.ask, wrote: PHOTOS.ask, default: byDefault(KEEP, true) });
+    expect([PHOTOS, read_].map((item) => askWords(`Two have no photos.\n\nNEEDS YOU\n${closing}`, [item]))).toEqual(['Two have no photos.', 'Two have no photos.']);
+  });
+
   it('stands once above the questions that share it, without a button, and the D key does not take it', async () => {
     const win = stubWindow({ sessionStorage: window.sessionStorage, localStorage: window.localStorage });
     const { panel, selections, row } = await questions(asked(REPAIR, TRIAL), true);
