@@ -14,7 +14,7 @@ afterEach(cleanUp);
 
 const ORDER = 'Ask Kim what runs in production and on which terms.\nAsk Kim to confirm today that the door needs a key.';
 const BETWEEN: Said[] = Array.from({ length: 3_000 }, (_, at) => (at % 60 === 59 ? said(`user-${at}`, 'user', 'Go ahead.', 2 + at / 100)
-  : said(`agent-${at}`, 'assistant', at % 2 ? `Step ${at} of the website is done.` : `Kim has seen step ${at}.`, 2 + at / 100)));
+  : said(`agent-${at}`, 'assistant', at % 3 ? `Kim has seen step ${at}.` : `Step ${at} of the website is done.`, 2 + at / 100)));
 const THREAD: Said[] = [
   said('begin', 'user', 'Do the website, please.', 0), said('order', 'user', ORDER, 1), said('filed', 'assistant', 'I filed both as WEB-63 and WEB-64.', 1.5), ...BETWEEN,
   said('moved', 'assistant', 'I moved WEB-63 and WEB-64 to Tuesday 29 Dec.', 40), said('go', 'user', 'Thanks, go on.', 41),

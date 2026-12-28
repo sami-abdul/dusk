@@ -22,7 +22,13 @@ if (args[0] === 'exec') {
   let said = '';
   log(`question on plan ${path.basename(HOME)} ${args.find((one) => one.startsWith('model_reasoning_effort')) ?? ''} ${JSON.stringify(question.slice(-300))}`);
   await play(nextScript(question), { stopped: () => false, say: (text) => { said = text; }, command: () => undefined, approve: async () => false, ask: async () => null });
-  process.stdout.write(said);
+  // A script cannot know the numbers in a question. "@line Ask Kim" is the number of the line with these words, "@n Ask Kim" that of the entry.
+  process.stdout.write(said.replace(/"@(line|n) ([^"]+)"/g, (_, kind, words) => {
+    const start = kind === 'n' ? '"n":(\\d+)' : '(\\d+)\\| ';
+    const found = [...question.matchAll(new RegExp(`${start}(?:(?!${start.replace('(', '(?:')}).)*?${words.replace(/[^\w\s]/g, '\\$&')}`, 'g'))];
+    if (!found.length) log(`the question has no ${kind} with "${words}"`);
+    return found.at(-1)?.[1] ?? '0';
+  }));
   process.exit(0);
 }
 if (args.includes('--help') || !args.includes('app-server')) {

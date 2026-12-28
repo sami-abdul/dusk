@@ -79,6 +79,32 @@ describe('a look', () => {
     expect(await run()).toEqual({ is: 'found', finished: false, pieces: [expect.objectContaining({ what: 'text', text: ORDER, messageId: 'order', by: 'person' })] });
   });
 
+  it('takes a question to the person as it stands, whatever the plan calls it, and searches for an address when a link is missing', async () => {
+    const asked = 'How long shall we keep the old copies?\nA: 30 days\nB: 90 days';
+    const thread = placeOf(THREAD, 'This conversation', [says('q', 'agent', asked), says('l', 'agent', 'It is up for a test: https://preview.northwind.example/garden')]);
+    const need = { to: null, isOutbound: false, ask: 'Answer how long the old copies stay.', quote: 'The old copies are open' };
+    const question = lookOf([thread], (sent, step) => (step === 1 ? open(sent.n('old copies')) : { ...NOTHING, found: [{ first: sent.line('How long'), last: sent.line('B: 90') }], finished: false, state: 'found' }), { ...need, what: 'question' });
+    expect(await question.run()).toEqual({ is: 'found', finished: true, pieces: [expect.objectContaining({ what: 'question', text: asked })] });
+    const link = lookOf([thread], holds('up for a test', false), { ...need, what: 'link', ask: 'Try the page on your phone.', quote: 'Try the page on your phone' });
+    expect(await link.run()).toMatchObject({ is: 'found', pieces: [{ what: 'link', text: 'https://preview.northwind.example/garden' }] });
+  });
+
+  it('brings a later version that the plan has not seen before it takes an older one', async () => {
+    const thread = placeOf(THREAD, 'This conversation', [
+      says('old', 'agent', 'Here is the note for Kim:\n\n> Hi Kim, the price list goes live on Friday. Is that fine with you?'),
+      says('new', 'agent', 'The new version:\n\n> Hi Kim, the price list goes live on Thursday at 9. Is that fine with you?', { at: '2026-12-24T09:00:00Z' }),
+      says('else', 'agent', 'The price list has two pages.', { at: '2026-12-25T09:00:00Z' }),
+    ]);
+    const { run, prompts } = lookOf([thread], (sent, step) => (step === 1 ? open(sent.n('goes live on Friday')) : holds(step === 2 ? 'on Friday' : 'on Thursday', true)(sent, step)), { ...NEED, ask: 'Send Kim the note on the price list.', quote: 'Send Kim the note' });
+    expect(await run()).toMatchObject({ is: 'found', pieces: [{ messageId: 'new' }] });
+    expect(read(prompts[2]).note).toContain('newer version');
+
+    // The plan has seen both by now, so its word counts.
+    const stays = lookOf([thread], (sent, step) => (step === 1 ? open(sent.n('goes live on Friday')) : holds('on Friday', true)(sent, step)), { ...NEED, ask: 'Send Kim the note on the price list.', quote: 'Send Kim the note' });
+    expect(await stays.run()).toMatchObject({ is: 'found', pieces: [{ messageId: 'old' }] });
+    expect(stays.prompts).toHaveLength(3);
+  });
+
   it('believes no "not there" before two different searches and an opened entry', async () => {
     const place = placeOf(THREAD, 'This conversation', [says('b', 'agent', 'I moved WEB-63 and WEB-64 to Tuesday.')]);
     const { run, prompts } = lookOf([place], () => ABSENT);

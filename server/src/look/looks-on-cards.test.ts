@@ -163,6 +163,25 @@ it('looks again once a newer message has the name, or a tool was connected', asy
   expect(box.state.reads).toBe(3);
 });
 
+it('looks once more when a message with the name came in the middle of a look', async () => {
+  const box = inbox();
+  await box.look();
+  await box.reads();
+  expect([box.steps.length, box.state.reads]).toEqual([1, 1]);
+  box.thread(['person', `For Kim:\n\n> ${TEXT}`]);
+  box.state.messages.at(-1)!.at = new Date(Date.now() + 1_000).toISOString();
+  await box.look();
+  await box.reads();
+  // The look that runs goes on. What it ends with is no last word.
+  expect([box.steps.length, box.state.reads, box.steps[0].about.signal.aborted]).toEqual([1, 1, false]);
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+  for (let step = 0; step < 8 && box.state.reads === 1; step += 1) await box.step(({ answer }) => answer({ data: ABSENT, by: 'Haiku' }));
+  expect(box.state.reads).toBe(2);
+  await box.step(finds('Hi Kim, what runs in production, and', true, 'Can you confirm today'));
+  await box.step(finds('Hi Kim, what runs in production, and', true, 'Can you confirm today'));
+  expect(box.readings().brings).toMatchObject([{ what: 'message', to: 'Kim', text: TEXT }]);
+});
+
 it('looks for two missing things of one card, each by itself', async () => {
   const box = inbox([KIM, LEE], [...BEFORE, ['zebra', 'agent', 'The text for Lee:\n\n> Hi Lee, the zebra sign hangs on the left side now.']]);
   await box.look();
