@@ -6,7 +6,7 @@
  *   [MACHINE=<name>] node scripts/ci/run-part.mjs <folder> <part> [<part> ...]
  *
  * A part is `types`, `build`, a package with tests (`packages/shared`, `web`, `server`), a share of a
- * package's test files, such as `server:1/2`, `ui`, the look at the built app in a real browser, or
+ * package's test files, such as `server:1/3`, `ui`, the look at the built app in a real browser, or
  * `install` and `start`, the commands of the README. Ends with 1 when a part failed, after running them
  * all. Only a failed install ends it at once. MACHINE is the name in front of every result, for when
  * several machines run the same parts.
@@ -21,7 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { faults, share, shortText, uiFaults, withSecondTry } from './answer.mjs';
+import { faults, share, shortText, SLOW_FILES, uiFaults, withSecondTry } from './answer.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = process.cwd();
@@ -165,7 +165,7 @@ function testPackage(part) {
       trouble: code !== 0 && found.length === 0 ? why : undefined,
     };
   };
-  const mine = share(all.map((file) => ({ file, size: fs.statSync(file).size })), index, count);
+  const mine = share(all.map((file) => ({ file, size: fs.statSync(file).size, seconds: SLOW_FILES[relative(file)] })), index, count);
   const { faults: failed, ran, ...rest } = withSecondTry(mine.map(relative), run);
   return { ok: failed.length === 0 && !rest.trouble, ...rest, failed, files: { all: all.map(relative), ran } };
 }
