@@ -241,7 +241,7 @@ import { findDraftForMessage } from './comms/message-for-person.js';
 import { namesOf } from './comms/own-messages.js';
 import { registerCommsPeopleRoutes, registerMyNamesRoute } from './comms/routes.js';
 import { CommsSummaries } from './comms/summaries.js';
-import { CommsTurns } from './comms/turns.js';
+import { CommsTurns, type CommsTurnsDeps } from './comms/turns.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import type { GroupSources } from './contexts/grouping.js';
@@ -863,6 +863,8 @@ export async function createApp(opts?: {
   readEnding?: ReadEnding;
   /** Takes the steps of a look for what an ask leaves out, in place of the picked plan. */
   lookStep?: LookDeps['ask'];
+  /** Says whose turn it is in Comms, in place of the picked plan. */
+  readTurns?: Pick<CommsTurnsDeps, 'askAtOnce' | 'debounceMs'>;
 }) {
   const config = opts?.config ?? loadConfig(undefined, undefined, undefined, opts?.configOverride);
   // Off this machine the Host and Origin checks prove nothing, so a token is the only gate.
@@ -2774,9 +2776,11 @@ export async function createApp(opts?: {
     store,
     config,
     askAtOnce: planAtOnce.ask,
+    ...opts?.readTurns,
+    hasPlan: () => Boolean(opts?.readTurns) || automation.mayAskAtOnce,
     mayRead: (row) => config.workspaces.some(({ id }) => id === row.workspace) && !isHidden(row, contexts.hiddenGroups()),
     isEnabled: () => automation.settings.enabled && automation.settings.tasks.some((t) => t.id === 'reconcile_comms' && t.enabled),
-    onChanged: () => sync.announce(),
+    onChanged: () => sync.mailsJudged(),
   });
   automation.setCommsTurns(commsTurns);
   sync.setCommsTurns(commsTurns);
@@ -6856,6 +6860,7 @@ export async function createApp(opts?: {
   const toolReads = new ToolReads({
     generation: (id) => connectorRuntime.connectorStore.getGeneration(id),
     openFingerprints: (prefix) => store.listOpenFingerprints(prefix),
+    isJudging: (id) => sync.isJudging(id),
     trackerItems: () => store.listTrackerItems(),
   });
   const connectorRuntime = createConnectorRuntime({

@@ -50,6 +50,8 @@ Dusk reads the accounts you connect in **Settings**, such as Slack, Missive and 
 
 From Zoho Mail come the mails in your Inbox that nobody has answered yet, opened or not. When you connect it, only the unread ones among the newest 30 come in. One goes away when you answer it, here or in Zoho, or when you move it out of the Inbox. Zoho has no sign-in button for an app like Dusk, so you make a client and a code in Zoho's console once, and the form shows you each step. If Zoho ends the sign-in later, you need only a new code. Dusk changes nothing in the mailbox except for the reply that you send.
 
+A new mail from Zoho Mail or Outlook stands in **Comms** at once. Its card in the inbox comes when your plan for tidying says that somebody waits for you, which takes a moment, or after ten minutes. A newsletter, a receipt or an offer from somebody you never wrote to gets no card, and Comms says why. Without a plan every mail gets its card right away.
+
 In a WhatsApp group, a message that mentions somebody else is not your turn. A question that mentions you stays open until you answer it.
 
 Your own messages stand on the right. Dusk knows them by the name and the address of the accounts you connect. Where it takes you for somebody else, press the name on a message and choose **This is me**. That counts in every conversation.

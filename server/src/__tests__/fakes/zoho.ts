@@ -54,6 +54,10 @@ export class FakeZoho {
   }];
   /** Reading a text marks its mail as read. */
   marks = false;
+  /** Reading only the headers of a mail does so too. */
+  marksByHeaders = false;
+  /** False when a search leaves out what was sent, which Zoho's pages do not rule out. */
+  searchesSent = true;
   /** False when a list does not know what a conversation is, and gives none of its mails. */
   knowsTalks = true;
   /** Happens right after a text was read. */
@@ -172,12 +176,14 @@ export class FakeZoho {
       ]);
     }
     if (at === `${box}/messages/view` && method === 'GET') return needs('ZohoMail.messages.READ') ?? this.list(query, fault, good);
+    if (at === `${box}/messages/search` && method === 'GET') return needs('ZohoMail.messages.READ') ?? this.searchTo(query, good);
     const one = new RegExp(`^${box}/folders/(\\d+)/messages/(\\d+)/(content|header)$`).exec(at);
     if (one && method === 'GET') {
       const mail = this.mails.find(({ id, folder }) => id === one[2] && folder === one[1]);
       if (!mail) return needs('ZohoMail.messages.READ') ?? fault(404, 'INVALID_MESSAGE_ID', 404);
       if (needs('ZohoMail.messages.READ')) return needs('ZohoMail.messages.READ')!;
       if (one[3] === 'header') {
+        if (this.marksByHeaders) mail.unread = false;
         const headers = { Received: 'by mail.zoho.com', Subject: [mail.subject], ...mail.headers };
         // One text, unless it is asked for otherwise.
         const raw = Object.entries(headers).flatMap(([name, value]) => [value].flat().map((line) => `${name}: ${line}\r\n`)).join('');
@@ -197,6 +203,14 @@ export class FakeZoho {
       return good({ fromAddress, toAddress });
     }
     throw new Error(`Dusk has no business with ${method} ${path}`);
+  }
+
+  /** The mails to one address, without their recipients, as Zoho's own page shows a search. */
+  private searchTo(query: URLSearchParams, good: (data: unknown) => Answer): Answer {
+    const address = /^to:([^:"\s]+)$/.exec(query.get('searchKey') ?? '')?.[1];
+    if (!address) throw new Error('Dusk has no business with this search');
+    const found = this.mails.filter((mail) => `${mail.to},${mail.cc}`.includes(address) && mail.at < Number(query.get('receivedTime')) && (this.searchesSent || mail.folder !== SENT));
+    return good(found.sort((a, b) => b.at - a.at).slice(0, Number(query.get('limit'))).map((mail) => ({ messageId: mail.id, folderId: mail.folder, threadId: 0, subject: mail.subject, receivedtime: mail.at })));
   }
 
   private list(query: URLSearchParams, fault: (code: number, errorCode: string, status?: number) => Answer, good: (data: unknown) => Answer): Answer {

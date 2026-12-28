@@ -34,6 +34,8 @@ export interface ZohoNotes {
   looked: number;
   /** Whether reading a text leaves its mail unread, once that was tried, and when. */
   tried?: { keeps: boolean; at: number };
+  /** The same for reading only the headers. */
+  triedHeaders?: { keeps: boolean; at: number };
 }
 
 /** Why connecting did not work. The code is used up, so the person needs a new one. */

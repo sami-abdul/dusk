@@ -166,6 +166,21 @@ export async function readPage(
   return { mails, ids, odd };
 }
 
+/**
+ * Whether the folder of sent mail holds a mail to this address. Null when the answer leaves that open. Zoho does not say
+ * that a search finds sent mail, so a "false" counts only once it has found one.
+ */
+export async function hasSentTo(ask: ZohoAsk, mailbox: string, sent: string, address: string, before: number, signal?: AbortSignal): Promise<boolean | null> {
+  // Zoho reads a search as a small language, and these are its signs.
+  if (/[:"\s]/.test(address)) return null;
+  const query = new URLSearchParams({ searchKey: `to:${address}`, receivedTime: String(before), start: '1', limit: String(ZOHO_MOST) });
+  const list = z.array(z.unknown()).safeParse((await ask(`/${mailbox}/messages/search?${query.toString()}`, { signal })) ?? []);
+  if (!list.success) throw new ServiceError('unexpected');
+  const folders = list.data.map((one) => id.safeParse(asRecord(one)?.folderId).data);
+  if (folders.includes(sent)) return true;
+  return folders.length < ZOHO_MOST && !folders.includes(undefined) ? false : null;
+}
+
 const oneMail = (mailbox: string, folder: string, mail: string) => `/${mailbox}/folders/${folder}/messages/${mail}`;
 
 /** The text of one mail as HTML, without the mail that Zoho knows to be quoted in it. */

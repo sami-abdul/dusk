@@ -4900,6 +4900,8 @@ export class Store {
           // They wrote again, so the answer from here is no longer the last word.
           answer: changed ? undefined : existing?.linkedReply?.answer,
           outgoing,
+          // Set as a mail comes in, and gone for good once it was judged.
+          unjudgedUntil: existing ? existing.linkedReply?.unjudgedUntil : item.linkedReply.unjudgedUntil,
         }) : null,
         item.askKey ?? null,
         item.sentText ?? existing?.sentText ?? null
@@ -5255,6 +5257,7 @@ export class Store {
         readAt: input.nowIso,
       });
       for (const id of input.rowIds) this.changedComms.add(id);
+      this.endWaitForPlan(input.rowIds);
 
       let cleared = 0;
       if (!input.reading.waits) {
@@ -5280,6 +5283,13 @@ export class Store {
       outcome = { applied: true, cleared };
     });
     return outcome;
+  }
+
+  /** These mails were judged, or no plan can judge them now, so nothing holds their cards any more. Returns whether anything did. */
+  endWaitForPlan(ids: readonly string[]): boolean {
+    const end = this.db.prepare(`UPDATE comms_items SET linked_reply_json = json_remove(linked_reply_json, '$.unjudgedUntil')
+      WHERE id = ? AND json_extract(linked_reply_json, '$.unjudgedUntil') IS NOT NULL`);
+    return ids.filter((id) => Number(end.run(id).changes) > 0).length > 0;
   }
 
   updateCommsState(id: string, state: CommsItem['state'], options?: { sentText?: string | null }): CommsItem | null {
