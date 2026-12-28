@@ -111,7 +111,22 @@ export type ScheduleCard = Partial<
     InboxCard,
     'id' | 'kind' | 'priority' | 'threadId' | 'dueAt' | 'defaultDeadlinePkt' | 'askMessageId' | 'items' | 'metadata' | 'askReading' | 'request'
   >
->;
+> & { part?: CardPart };
+
+/** The questions of a card that one of its rows has, by their places on the card. */
+export interface CardPart {
+  /** The first question under the day of the row, answered or not. It names the row, also once questions beside it are answered. */
+  first: number;
+  /** The open questions of the row, and the answered ones that no other row has. Each question of a card is in one row. */
+  shows: readonly number[];
+}
+
+/** One row of the list: a card, and which of its questions stand there. Without a `part` it has all of them. */
+export type CardRow = InboxCard & { part?: CardPart };
+
+/** Names a row among all of the list, and with it what is typed there. It never is the ID of another card. */
+export const placeKey = (cardId: string, first = 0): string => (first === 0 ? cardId : `${cardId}~${first}`);
+export const rowKey = ({ id, part }: Pick<CardRow, 'id' | 'part'>): string => placeKey(id, part?.first);
 
 export type ScheduleItem = Partial<Pick<NeedsOperatorItem, 'deadlineAt' | 'deadlinePkt' | 'needed' | 'reading'>>;
 
@@ -573,14 +588,17 @@ function answeredMapOf(card: Pick<ScheduleCard, 'askMessageId' | 'metadata'>): R
 }
 
 /** The questions of a card that have no answer yet. */
-export function remainingItemsOf(card: Pick<ScheduleCard, 'askMessageId' | 'items' | 'metadata'>): NeedsOperatorItem[] {
+export function remainingItemsOf(card: Pick<ScheduleCard, 'askMessageId' | 'items' | 'metadata' | 'part'>): NeedsOperatorItem[] {
+  return openPlacesOf(card).map((place) => card.items![place]);
+}
+
+/** Where they stand on the card. */
+export function openPlacesOf(card: Pick<ScheduleCard, 'askMessageId' | 'items' | 'metadata' | 'part'>): number[] {
   const items = Array.isArray(card.items) ? card.items : [];
   if (items.length === 0) return [];
   const answered = answeredMapOf(card);
-  const hasAnswered = Object.keys(answered).length > 0;
-  return items.filter(
-    (item, idx) => Boolean(item && typeof item === 'object') && (!hasAnswered || !(String(idx) in answered))
-  );
+  return items.flatMap((item, place) =>
+    (item && typeof item === 'object' && !(String(place) in answered) && (!card.part || card.part.shows.includes(place)) ? [place] : []));
 }
 
 /** Whether the picked plan read that this ask waits for nobody: what is left of it are offers. */
@@ -664,6 +682,39 @@ export function whenQuestionsNeeded(card: ScheduleCard, nowMs = Date.now(), time
     const countsToday = heading.kind === 'overdue' || heading.kind === 'today';
     return [{ bucket: heading.kind, heading, item, ask, countsToday, asksNow: !item || isOpenNow(item, nowMs) }];
   });
+}
+
+/** Agents ask several things at once on these. Every other card is about one thing, whatever its agent asks beside it. */
+const ASKS_BY_DAY = new Set<InboxCard['kind']>(['decision', 'auth_grant']);
+
+/**
+ * The rows of a card in the list: one for each heading that its open questions stand under, the one that is needed first
+ * first. A question without a day stands under Today while its agent waits for it, and else under No date. A card with one
+ * row and no other row before it comes back as it is.
+ */
+export function rowsOfCard(card: InboxCard, nowMs = Date.now(), timeZone?: string): CardRow[] {
+  const items = Array.isArray(card.items) ? card.items : [];
+  if (items.length < 2 || card.status !== 'open' || card.request || card.source === 'health' || !ASKS_BY_DAY.has(card.kind) || !questionsHaveDays(card)) return [card];
+  const open = openPlacesOf(card);
+  if (open.length === 0) return [card];
+  const holdsNobodyUp = isNonBlockingUndatedCard(card, nowMs);
+  const headings = items.map((item) => {
+    const isOffer = item?.reading?.kind === 'offer' && card.priority !== 'urgent';
+    return (whenItemNeeded(item, nowMs, timeZone)?.heading ?? (holdsNobodyUp || isOffer ? NO_DATE_HEADING : TODAY_HEADING)).id;
+  });
+  const ids = [...new Set(open.map((place) => headings[place]))];
+  const all = items.map((_, place) => place);
+  if (ids.length === 1) {
+    const first = headings.indexOf(ids[0]);
+    return first === 0 ? [card] : [{ ...card, part: { first, shows: all } }];
+  }
+  const placed = ids
+    .map((id) => ({ id, when: whenCardNeeded({ ...card, part: { first: 0, shows: open.filter((place) => headings[place] === id) } }, nowMs, timeZone) }))
+    .sort((a, b) => compareCardWhen(a.when, b.when));
+  return placed.map(({ id }, row) => ({
+    ...card,
+    part: { first: headings.indexOf(id), shows: all.filter((place) => headings[place] === id || (row === 0 && !ids.includes(headings[place]))) },
+  }));
 }
 
 /** True when a card falls under `Overdue` or `Today` and counts in the Needs you badge. */

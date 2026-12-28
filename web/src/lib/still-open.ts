@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import type { ClosedByWords } from '@dusk/shared';
 import { hasDraft } from '@/components/decision/useDecisionDraft';
 import { sayAnswered, type Answered } from './card-moves';
@@ -39,6 +39,16 @@ const isAtIt = (cardId: string) => [...(parts.get(cardId) ?? [])].some((atIt) =>
 /** Call it when somebody may be done with a card. */
 export function mayGo(): void {
   for (const reader of [...readers]) reader();
+}
+
+const listen = (reader: () => void) => {
+  readers.add(reader);
+  return () => void readers.delete(reader);
+};
+/** Whether somebody is at this card. It is drawn again once they may be done with it. */
+export function useIsAtIt(cardId: string): boolean {
+  const read = useCallback(() => isAtIt(cardId), [cardId]);
+  return useSyncExternalStore(listen, read, read);
 }
 
 /** `atIt` says for a part of a card whether somebody is at it right now. Returns how to stop asking it. */

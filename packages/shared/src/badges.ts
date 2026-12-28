@@ -2,7 +2,7 @@ import { countCommsPeople, groupCommsPeople } from './comms-people.js';
 import { inGroup } from './groups.js';
 import { getActionableHealthSummary, priorityOf, type BadgeTone } from './sorting.js';
 import type { DashboardSnapshot } from './types.js';
-import { whenCardNeeded } from './when-needed.js';
+import { rowsOfCard, whenCardNeeded } from './when-needed.js';
 
 export interface RailBadge {
   count: number;
@@ -19,8 +19,8 @@ export interface RailBadges {
 /**
  * Pure, single source of truth for the left-rail attention badges and tab title.
  * Every number matches the exact actionable item count in its view for `groupFilter`, a group or `all`:
- * - inbox: open cards in the group that are Overdue or Today in `timeZone` (crimson if any is urgent,
- *   amber if any is overdue or dated for today, else cobalt). Future-day and No date cards do not count.
+ * - inbox: rows of open cards in the group that are Overdue or Today in `timeZone` (crimson if any is urgent,
+ *   amber if any is overdue or dated for today, else cobalt). Future-day and No date rows do not count.
  * - workstreams: streams in the group with status needs_you or failed (crimson if failed, else amber)
  * - comms: people waiting on a reply, over all their channels, as the "Waiting on you" tab counts them.
  * - health: exact count of issues visible on the Health banner: broken connectors + signed-out
@@ -45,6 +45,7 @@ export function computeRailBadges(
   // 1. Needs you: Overdue and Today only. What is for a later day counts when its day arrives.
   const openCards = snapshot.cards.filter((c) => c.status === 'open' && inGroup(c, groupFilter));
   const dueNow = openCards
+    .flatMap((card) => rowsOfCard(card, nowMs, timeZone))
     .map((card) => ({ card, when: whenCardNeeded(card, nowMs, timeZone) }))
     .filter(({ when }) => when.countsToday);
   const hasUrgent = dueNow.some(({ card }) => priorityOf(card) === 'urgent');

@@ -1,7 +1,7 @@
 import { localClock } from '@/components/chat/grouping';
 import { tomorrowLocalDate, type DecisionChoice, type DecisionSelection } from '@/lib/api';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
-import { formatWhenChip, whenItemNeeded, type DueChipInfo } from '@/lib/urgency';
+import { formatWhenChip, lacksSome, whenItemNeeded, type CardPart, type DueChipInfo } from '@/lib/urgency';
 import {
   agreesToWait,
   asLabel,
@@ -42,6 +42,8 @@ export interface StoredAnswer {
   by?: 'words';
   /** Those words are the agent's: it wrote later that nothing waits there any more. */
   whose?: 'agent';
+  /** The person closed the question, and the agent heard nothing of it. */
+  closed?: boolean;
   /** Sent, but not known to have arrived. Until then it cannot be changed here. */
   onItsWay?: boolean;
 }
@@ -186,7 +188,19 @@ export interface DecisionDraft {
    * says so until the person edits, sends or clears the note. It is never sent by itself.
    */
   askChanged?: AskChangedMark;
+  /**
+   * The questions that the note was typed for, once its row has lost one of them. It says that it was for something else until they
+   * all stand in one row again, or the person changes it.
+   */
+  typedFor?: number[];
+  /**
+   * The texts of the other rows of a card whose questions stand under several days, by a question of the row. `note` is the one
+   * of the row with the first question. See `draftOfRow`.
+   */
+  notes?: Record<string, RowNote>;
 }
+
+type RowNote = Pick<DecisionDraft, 'note' | 'askChanged' | 'typedFor'>;
 
 const MARKS = ['text', 'reply', 'again'] as const;
 export type AskChangedMark = (typeof MARKS)[number];
@@ -203,7 +217,87 @@ export function withNote(
   const next: DecisionDraft = { ...current, note };
   if (askChanged && note.trim() !== '') next.askChanged = askChanged;
   else delete next.askChanged;
+  delete next.typedFor;
   return next;
+}
+
+const isIn = (part: CardPart | undefined, index: number | string): boolean => !part || part.shows.includes(Number(index));
+/** A text with what is known of it. */
+const rowNote = ({ note, askChanged, typedFor }: RowNote): RowNote => ({ note, ...(askChanged && { askChanged }), ...(typedFor && { typedFor }) });
+/** Every text of a draft by a question of its row, the ones of `part` alone. */
+const rowNotes = (draft: DecisionDraft, part: CardPart | undefined): [string, RowNote][] =>
+  [['0', rowNote(draft)] as [string, RowNote], ...Object.entries(draft.notes ?? {})].filter(([index]) => isIn(part, index));
+
+/** The texts of one row as one. One that was typed on another row says so, unless it was typed for the questions of this one. */
+function asOneNote(texts: [string, RowNote][], part: CardPart | undefined): RowNote {
+  const written = texts.flatMap(([, one]) => (one.note !== '' ? one : []));
+  const isHere = ({ typedFor }: RowNote) => typedFor !== undefined && typedFor.every((index) => isIn(part, index));
+  const fromElsewhere = texts.some(([index, one]) => one.note.trim() && Number(index) !== (part?.first ?? 0) && !isHere(one));
+  const typedFor = [...new Set(texts.flatMap(([, one]) => (one.note.trim() && one.typedFor) || []))];
+  return rowNote({
+    note: written.length > 1 ? written.map(({ note }) => note).filter((note) => note.trim()).join('\n\n') : written[0]?.note ?? '',
+    askChanged: texts.find(([, one]) => one.askChanged)?.[1].askChanged ?? (fromElsewhere ? 'text' : undefined),
+    typedFor: typedFor.length > 0 ? typedFor : undefined,
+  });
+}
+
+/**
+ * What stands in the box of one row of a card: the answers to its questions, and its text. Without a `part` that is all of the
+ * draft, its texts as one. A text that was typed on another row, whose questions are dealt with or stand here now, says so.
+ */
+export function draftOfRow(draft: DecisionDraft, part: CardPart | undefined): DecisionDraft {
+  if (!part && !draft.notes) return draft;
+  const { note, askChanged: marked, typedFor = [] } = asOneNote(rowNotes(draft, part), part);
+  const askChanged = marked ?? (typedFor.some((index) => !isIn(part, index)) ? 'text' : undefined);
+  const { notes: _, askChanged: __, typedFor: ___, ...rest } = draft;
+  return {
+    ...rest,
+    rows: Object.fromEntries(Object.entries(draft.rows).filter(([index]) => isIn(part, index))),
+    reopened: draft.reopened.filter((index) => isIn(part, index)),
+    note,
+    ...(askChanged && { askChanged }),
+  };
+}
+
+/** The draft of the card with that box changed. What stands on its other rows stays. An answer to one of their questions goes there. */
+export function withRowDraft(draft: DecisionDraft, part: CardPart | undefined, next: DecisionDraft): DecisionDraft {
+  if (!part && !draft.notes) return next;
+  const before = draftOfRow(draft, part);
+  const kept = before.note === next.note && before.askChanged === next.askChanged;
+  const texts = Object.fromEntries(rowNotes(draft, undefined).filter(([index]) => kept || !isIn(part, index)));
+  if (!kept) texts[part?.first ?? 0] = rowNote(next);
+  const { 0: first, ...others } = texts;
+  const notes = Object.fromEntries(Object.entries(others).filter(([, one]) => one.note !== '' || one.askChanged));
+  const { note: _, askChanged: __, typedFor: ___, ...rest } = next;
+  return {
+    ...rest,
+    rows: { ...Object.fromEntries(Object.entries(draft.rows).filter(([index]) => !isIn(part, index))), ...next.rows },
+    reopened: [...draft.reopened.filter((index) => !isIn(part, index) && !next.reopened.includes(index)), ...next.reopened],
+    ...(first ?? { note: '' }),
+    ...(Object.keys(notes).length > 0 && { notes }),
+  };
+}
+
+/**
+ * The draft once a row has other questions than before. The text goes with the row that the person looks at. Where that one lacks a
+ * question that the text was typed on, it says that it was written for something else.
+ */
+export function withNoteAlong(draft: DecisionDraft, before: CardPart | undefined, now: CardPart | undefined): DecisionDraft {
+  const home = String(now?.first ?? 0);
+  const texts = rowNotes(draft, before);
+  const isLost = lacksSome(before, now) && texts.some(([, { note }]) => note.trim());
+  if (!isLost && !texts.some(([index, { note }]) => index !== home && note !== '')) return draft;
+  const mine = asOneNote(texts, before);
+  const away: DecisionDraft = { ...draft, notes: Object.fromEntries(rowNotes(draft, undefined).filter(([index]) => index !== '0' && !isIn(before, index))) };
+  if (isIn(before, 0)) {
+    away.note = '';
+    delete away.askChanged;
+    delete away.typedFor;
+  }
+  const there = asOneNote(rowNotes(away, now), now);
+  const typedFor = [...new Set([...mine.typedFor ?? [], ...there.typedFor ?? [], ...(isLost ? before!.shows : [])])];
+  const carried = withNote(draftOfRow(away, now), [mine.note, there.note].filter((note) => note.trim()).join('\n\n'), mine.askChanged ?? there.askChanged);
+  return withRowDraft(away, now, { ...carried, ...(typedFor.length > 0 && { typedFor }) });
 }
 
 /** The draft once the person changes an answer in it: a message taken back is no longer the one that may have arrived. */
@@ -220,12 +314,13 @@ const written = ({ choice, text, changed }: RowDraft): string[] =>
 /** The number that each question of a card shows, or null where it shows none. */
 type Numbers = readonly (number | null)[];
 /** Everything typed for a card, piece by piece: what was written for each item, with its number when there are several, and then the note. */
-const typedPieces = ({ rows, note }: Pick<DecisionDraft, 'rows' | 'note'>, numbers: Numbers): string[] => [
+const typedPieces = ({ rows, note, notes = {} }: Pick<DecisionDraft, 'rows' | 'note' | 'notes'>, numbers: Numbers): string[] => [
   ...Object.entries(rows).flatMap(([index, row]) => {
     const number = numbers[Number(index)];
     return written(row).map((words) => (numbers.length > 1 && number !== null ? `${number ?? Number(index) + 1}. ${words}` : words));
   }),
   note,
+  ...Object.values(notes).map((one) => one.note),
 ].filter(Boolean);
 /** The same as one text. */
 const typedText = (...typed: Parameters<typeof typedPieces>): string => typedPieces(...typed).join('\n');
@@ -272,6 +367,7 @@ export function readAnswered(card: Pick<InboxCard, 'askMessageId' | 'items' | 'm
       answeredAt: typeof entry.answeredAt === 'string' ? entry.answeredAt : '',
       ...(entry.by === 'words' && { by: 'words' as const }),
       ...(entry.whose === 'agent' && { whose: 'agent' as const }),
+      ...(entry.closed && { closed: true }),
       ...(entry.onItsWay && { onItsWay: entry.onItsWay }),
     };
   }
@@ -584,7 +680,8 @@ export function choiceLabel(
 }
 
 /** What the person told the agent, on the line of an answered item. */
-export function answerWords({ choice, text, whose }: Pick<StoredAnswer, 'choice' | 'text' | 'whose'>, reading?: AskItem): string {
+export function answerWords({ choice, text, whose, closed }: Pick<StoredAnswer, 'choice' | 'text' | 'whose' | 'closed'>, reading?: AskItem): string {
+  if (closed) return 'You closed it without an answer';
   if (whose === 'agent') return `The agent wrote: ${plainWords(text)}`;
   if (choice === 'offered' && text && text === reading?.default?.says) return 'You approved the default';
   if (choice === 'override' || choice === 'offered') return text ? `You said: ${plainWords(text)}` : 'You answered';
@@ -1341,7 +1438,9 @@ export function outcomeWords(
   rows: RowModel[],
   draft: DecisionDraft,
   { selections, problems }: BuiltSelections,
-  staleRows: RowModel[]
+  staleRows: RowModel[],
+  /** Those of the whole card, when `rows` are the ones of a single day. */
+  all = rows
 ): string {
   const multi = rows.length > 1;
   if (staleRows.length > 0) {
@@ -1358,12 +1457,14 @@ export function outcomeWords(
   if (problems.length > 0) return problems[0].message;
   if (linesFor(rows, draft).size > 0) return '';
   if (willResolve(rows, selections, multi ? '' : draft.note)) {
+    const others = remainingAfter(all, selections);
+    if (others > 0) return others === 1 ? '1 question stays open' : `${others} questions stay open`;
     // Only a reader can tell what "Move the standup too" is about, and an item that it moves is open again.
     const mayMove = [draft.note, ...selections.map(typedOn)].some(movesAway);
     return mayMove ? 'Closes the card, unless your words move something' : 'Closes the card';
   }
-  if (!multi) return 'The card stays open';
-  const left = remainingAfter(rows, selections);
+  if (!multi && all.length === 1) return 'The card stays open';
+  const left = remainingAfter(all, selections);
   return left === 1 ? '1 question stays open' : `${left} questions stay open`;
 }
 
@@ -1448,9 +1549,9 @@ export const ridesWords = ({ hasNote, files, lane }: Rides): string =>
   [hasNote && 'your note', files > 0 && `${files} ${files === 1 ? 'file' : 'files'}`, lane && `${lane} lane`].filter(Boolean).join(', ');
 
 /** The line beside Send: with one answer the very words that go out, else how many do, and all that goes with them. */
-export function sendsWords(rows: RowModel[], selections: DecisionSelection[], { hasNote, files, lane }: Rides): string {
+export function sendsWords(all: RowModel[], selections: DecisionSelection[], { hasNote, files, lane }: Rides): string {
   const words = `${sendSummary(selections.length, hasNote, files).replace('Send', 'Sends')}${lane ? ` + ${lane} lane` : ''}`;
-  return selections.length === 1 ? words.replace('1 answer', () => `“${previewReply(rows, selections)}”`) : words;
+  return selections.length === 1 ? words.replace('1 answer', () => `“${previewReply(all, selections)}”`) : words;
 }
 
 export { draftStorageKey } from '@/lib/draft-store';
@@ -1514,13 +1615,18 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
       rows[key] = rowDraft;
     }
     const note = typeof parsed.note === 'string' ? parsed.note : '';
-    const mark = MARKS.find((one) => one === parsed.askChanged);
+    const markOf = (value: unknown) => MARKS.find((one) => one === value);
+    const mark = markOf(parsed.askChanged);
+    const placesOf = (value: unknown) => (Array.isArray(value) && value.length > 0 && value.every(Number.isInteger) ? value as number[] : undefined);
+    const typedFor = placesOf(parsed.typedFor);
+    const notes = Object.fromEntries(Object.entries(parsed.notes ?? {}).flatMap(([key, value]): [string, RowNote][] =>
+      (/^\d+$/.test(key) && typeof value?.note === 'string' ? [[key, rowNote({ note: value.note, askChanged: markOf(value.askChanged), typedFor: placesOf(value.typedFor) })]] : [])));
     const answers = typeof parsed.question === 'string' ? parsed.question : null;
     // A draft written against an older ask answers questions that are no longer on the card, so its choices
     // go. Everything typed stays as the note, marked, each answer with the number of its question.
     if ((parsed.askMessageId ?? null) !== askMessageId || (question && answers && answers !== question)) {
-      const kept = typedText({ rows, note }, numbersOf(parsed));
-      const askChanged = mark === 'reply' || mark === 'again' ? 'reply' : 'text';
+      const kept = typedText({ rows, note, notes }, numbersOf(parsed));
+      const askChanged = [mark, ...Object.values(notes).map((one) => one.askChanged)].some((one) => one === 'reply' || one === 'again') ? 'reply' : 'text';
       return kept.trim() ? { ...emptyDraft(askMessageId), note: kept, askChanged } : emptyDraft(askMessageId);
     }
     const reopened = Array.isArray(parsed.reopened)
@@ -1534,6 +1640,8 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
       ...(answers ? { question: answers } : {}),
       // A choice alone can have reached the agent too.
       ...(mark && (note.trim() || mark === 'again') ? { askChanged: mark } : {}),
+      ...(typedFor && note.trim() && { typedFor }),
+      ...(Object.keys(notes).length > 0 && { notes }),
     };
   } catch {
     return emptyDraft(askMessageId);
@@ -1597,6 +1705,7 @@ export function withoutSent(draft: DecisionDraft, sent: readonly DecisionSelecti
 export function isDraftEmpty(draft: DecisionDraft): boolean {
   return (
     draft.note.trim() === '' &&
+    !Object.values(draft.notes ?? {}).some(({ note }) => note.trim() !== '') &&
     draft.reopened.length === 0 &&
     !Object.values(draft.rows).some(holdsWork)
   );

@@ -25,14 +25,47 @@ function wordsSeen(card: InboxCard, { expectedQuote, expectedAsk }: DecisionSele
   return null;
 }
 
+/** The place of no question, for a row of which the card has none any more. Without a place at all a row would be the whole card. */
+const NOWHERE = -1;
+
+/** Whether an item of the rules stood on another row than the one that something was written on. These items keep their places in every reading. */
+const isOnOtherRow = (card: InboxCard, questions: readonly number[] | undefined, index: number): boolean =>
+  Boolean(questions?.length) && index < card.items.length && !questions!.includes(index);
+
+/**
+ * Where the questions of a row stand by now, which a plan can have read anew since the page showed them. A question that was cut
+ * into several is all of these, and one that is a part of what another row asks is none. `quoted` has the agent's words behind each.
+ */
+export function rowNow(card: InboxCard, questions: readonly number[] | undefined, quoted: readonly string[] | undefined): number[] | undefined {
+  if (!questions?.length || quoted?.length !== questions.length) return questions?.slice();
+  const words = allItems(card).map(agentsWordsOf);
+  const places = [...new Set(questions.flatMap((before, at) => {
+    const seen = stripMaskedMarkdownLinks(quoted[at]);
+    const isIt = (index: number) => words[index] !== undefined && matchesCleanedMaskedText(words[index], seen);
+    if (isIt(before)) return [before];
+    const same = [...words.keys()].filter(isIt);
+    if (same.length > 0) return same.length === 1 ? same : [];
+    const parts = [...words.keys()].filter((index) => !isOnOtherRow(card, questions, index) && (placeOf(seen, words[index]) || placeOf(words[index], seen)));
+    return parts.length > 0 || before >= card.items.length ? parts : [before];
+  }))].sort((a, b) => a - b);
+  return places.length > 0 ? places : [NOWHERE];
+}
+
+/** What a row asked whose questions the card has no more, in the agent's words, so that a reply can still name it. */
+export function goneFrom(card: InboxCard, row: readonly number[] | undefined, quoted: readonly string[] = []): NamedAnswer[] | undefined {
+  if (row?.[0] !== NOWHERE) return undefined;
+  const seen = wordsSeen(card, { index: 0, choice: 'override', expectedQuote: quoted[0] });
+  return seen === null ? undefined : [{ index: 0, seenAt: 0, choice: 'override', settles: [], touches: [], asked: { ask: seen, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null } }];
+}
+
 /**
  * Answers in the person's own words, and "Not now", for the questions that the card has by now. A plan can have cut the agent's
  * message another way since the person saw it. What is still one question gets its answer there. Everything else goes out with the
  * words of the agent that it is for, and settles each question whose words lie within them. Where the message holds these words more
  * than once, the page has to say at which place the person saw them. An answer that cannot be placed so for certain is refused
- * like every other one to a question that changed.
+ * like every other one to a question that changed. What stood on another row of the card is never settled along.
  */
-export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { expectedTextHash?: string }>(card: InboxCard, payload: Payload): Payload & Pick<DecisionRequestPayload, 'named' | 'onlyThisText' | 'seenAt'> {
+export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { expectedTextHash?: string; questionsQuoted?: readonly string[] }>(card: InboxCard, payload: Payload): Payload & Pick<DecisionRequestPayload, 'named' | 'onlyThisText' | 'seenAt'> {
   const shown = withReading(card).items;
   // A plan can word two questions the same, so the agent's words and their place have to be the same too.
   // Where nobody can say the place, the question is the one of the page in the very reading that this showed. In another one it is
@@ -116,10 +149,11 @@ export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { exp
       ...card.items.filter(({ ask }) => placeOf(ask, seen)).map(({ itemNumber }) => itemNumber)].filter((other) => typeof other === 'number'));
     // The same words under one number are told apart by their order in the message.
     const alike = spots.filter((spot) => numberOf(spot) === number);
-    const free = settles.filter(isFree);
+    const isHere = (index: number) => !isOnOtherRow(card, payload.questions, index);
+    const free = settles.filter((index) => isFree(index) && isHere(index));
     named.push({
       index: Math.min(...(about.length ? about : [one.index])), seenAt: one.index, expectedLabel: labelOf(one), choice: one.choice, overrideText: one.overrideText, until: one.until, settles: free,
-      touches: partly, asked: {
+      touches: partly.filter(isHere), asked: {
         ask: seen, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null,
         reading: {
           kind: 'ask', number: spots.length > 1 ? number : numbers.size === 1 ? [...numbers][0] : null, sharesNumber: true, oneOfSeveral: true, about: '', quote: seen, open: true,

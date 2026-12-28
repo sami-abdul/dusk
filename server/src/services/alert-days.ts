@@ -1,5 +1,5 @@
 import type { NeedsOperatorItem, QuietHoursConfig } from '@dusk/shared/types';
-import { compareItemWhen, remainingItemsOf, whenCardNeeded, whenItemNeeded } from '@dusk/shared/when-needed';
+import { compareItemWhen, remainingItemsOf, rowsOfCard, whenCardNeeded, whenItemNeeded } from '@dusk/shared/when-needed';
 import { isSignIn } from '../collectors/closing-card.js';
 import { isQuietAt } from '../onboarding/quiet-hours.js';
 import { momentOf, personTimeZone } from '../person-time.js';
@@ -52,6 +52,17 @@ export function askedForItsDay(filed: InboxCard, now: number): InboxCard {
   const waitsNow = card.metadata.closingState === 'RUNNING' ? left.filter((item) => !dayOf(item) && isSignIn(item)) : [];
   const { answeredDecisions: _answered, ...metadata } = card.metadata;
   return { ...card, metadata, items: [...dated.sort((a, b) => compareItemWhen(a.when, b.when)).map(({ item }) => item), ...waitsNow] };
+}
+
+/** What a card asks for each day, when that is several, as a card with those questions alone. The list shows each of them under its day. */
+export function askedByDay(filed: InboxCard, now: number): InboxCard[] {
+  const card = withAllAsks(filed);
+  const rows = rowsOfCard(card, now, personTimeZone() ?? undefined);
+  if (rows.length < 2) return [];
+  // The questions of a row stand at other places than on the card, and what only a plan found is among them already.
+  const { answeredDecisions: _answered, askReading: _reading, ...metadata } = card.metadata;
+  // The date of the card as a whole is that of its first question, so a row without a day must not take it for its own.
+  return rows.map((row) => ({ ...card, metadata, dueAt: null, defaultDeadlinePkt: null, items: remainingItemsOf(row) }));
 }
 
 /** Null for a card that names no day, or that asks for now. */

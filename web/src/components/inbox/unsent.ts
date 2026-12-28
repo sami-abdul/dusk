@@ -27,6 +27,7 @@ import { isFinishedCard } from '@/lib/finished-card';
 import { groupByNow, readGroups } from '@/lib/groups';
 import { change, filesOf, isHeld, outgoing, putBack, subscribeOutgoing, take, underWay, type Outgoing } from '@/lib/outgoing';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
+import { rowsOfCard, type CardRow } from '@/lib/urgency';
 import { nextAskOf } from './card-actions';
 
 export type GroupScope = Pick<DashboardSnapshot, 'contextVisibility' | 'workspaces'>;
@@ -139,13 +140,16 @@ function isEditOf(prev: string, next: string): boolean {
   return limit > 0 && (start + end >= limit || (limit >= 3 && start + end >= limit - 1));
 }
 
+/** The row of a card that opens when it takes the place of another one. */
+const firstRowOf = (card: InboxCard): CardRow => rowsOfCard(card)[0];
+
 function takeText(from: string, next: InboxCard): boolean {
   const rawFrom = draftOf(from);
   const { note, askChanged } = typedIn(rawFrom);
   if (note.trim()) {
     const carried = carriedIn(draftOf(next.id));
     const prev = carried[from];
-    changeDraft(next, (current) => {
+    changeDraft(firstRowOf(next), (current) => {
       // Another window can have been quicker.
       if (current.note === note || current.note.endsWith(`\n\n${note}`) || prev === note) return current;
       const mark = [askChanged, current.askChanged].some((one) => one === 'reply' || one === 'again') ? 'reply' : 'text';
@@ -167,7 +171,8 @@ function takeText(from: string, next: InboxCard): boolean {
 function takeFiles(from: string, next: InboxCard): boolean {
   const staged = getStagedCardAttachments(from);
   if (!staged) return false;
-  const there = getStagedCardAttachments(next.id);
+  const { part } = firstRowOf(next);
+  const there = getStagedCardAttachments(next.id, part);
   setStagedCardAttachments(next.id, {
     // The box says that they were attached for an earlier ask.
     ask: staged.files.length ? staged.ask : (there?.ask ?? staged.ask),
@@ -176,7 +181,7 @@ function takeFiles(from: string, next: InboxCard): boolean {
     lane: there?.lane ?? staged.lane,
     missing: [...(there?.missing ?? []), ...(staged.missing ?? [])],
     group: groupOf(next),
-  });
+  }, part);
   setStagedCardAttachments(from, null);
   return true;
 }
@@ -189,7 +194,8 @@ function takeMessages(from: string, next: InboxCard): boolean {
   // Stop trailing held messages on their own while the group moves, so another window never sees one unheld on either card.
   const held = messages.filter((one) => !one.stopped);
   for (const { id } of held) change(id, (one) => ({ ...one, stopped: true }));
-  for (const { id } of messages) change(id, (one) => ({ ...one, cardId: next.id, title, group: group ?? undefined }));
+  // The places of its questions were those on the card before.
+  for (const { id } of messages) change(id, (one) => ({ ...one, cardId: next.id, title, group: group ?? undefined, questions: undefined }));
   const stillHeld = (one: Outgoing) =>
     outgoing().some((other) => other.cardId === next.id && other.id !== one.id && other.stopped && other.ask === one.ask && other.at < one.at);
   for (const { id } of held) change(id, (one) => (stillHeld(one) ? { ...one, stopped: undefined } : one));

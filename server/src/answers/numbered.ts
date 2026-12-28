@@ -51,6 +51,10 @@ export interface NumberedAnswers {
 
 const nonemptyLines = (text: string) => text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 
+/** The items with the numbers that one row of a card shows: those of its own questions, and none where it has a single one. */
+const onRow = (all: readonly AskItem[], row?: readonly number[]): readonly AskItem[] => (!row?.length ? all
+  : all.map((item) => (row.length > 1 && row.includes(item.index) ? item : { ...item, shown: null })));
+
 /**
  * The lines of a text by the index of the item that each is for, or null when it says anything else, or something twice for one item. What
  * Defer writes for an item gives way to the line that the person typed for it. Only a reply read from the thread
@@ -71,17 +75,19 @@ function linesOf(text: readonly string[], all: readonly AskItem[], items?: Inbox
  * What a person answered in lines with the numbers of the items, one for each: "1. yes", "2. the blue one". Such a line
  * needs nobody to read it. One that puts its item off, moves it, asks something or could mean something else is left to a plan.
  * An item without a number is named by the agent's words there, as Dusk writes it. Null for a message that says anything beside
- * such lines, or has a number that the card does not have, or has twice.
+ * such lines, or has a number that the card does not have, or has twice. `row` are the questions of the row that it was typed on.
  */
-export function numberedAnswers(ask: Asked, text: string, writtenAt = new Date().toISOString()): NumberedAnswers | null {
+export function numberedAnswers(ask: Asked, text: string, writtenAt = new Date().toISOString(), row?: readonly number[]): NumberedAnswers | null {
   const own = ownWords(text);
-  const all = itemsOf(ask);
+  const all = onRow(itemsOf(ask), row);
   const [only, ...others] = all;
   // A single "Not now" has no number. Thanks on a separate line leaves the day alone. Other words can take it back.
   const lines = nonemptyLines(own);
   const hold = lines.length === 2 && THANKS.test(lines[1]) ? lines[0] : own;
   const move = others.length ? null : heldUntil(hold, writtenAt) ? hold : lineThatMovesIt(lines.at(-1) ?? '');
-  return whatLinesSay(ask, all, linesOf(lines, all, allItems(ask)) ?? (move === null ? null : new Map([[only.index, move]])), writtenAt);
+  const byLine = linesOf(lines, all, allItems(ask));
+  if (row?.length && [...byLine?.keys() ?? []].some((index) => !row.includes(index))) return null;
+  return whatLinesSay(ask, all, byLine ?? (move === null ? null : new Map([[only.index, move]])), writtenAt);
 }
 
 type Asked = Pick<InboxCard, 'kind' | 'items' | 'summary' | 'recommendedDefault'> & Partial<Pick<InboxCard, 'askMessageId' | 'metadata'>>;
@@ -162,7 +168,7 @@ function exactDay(words: string, writtenAt: string): { day: string; time: string
  */
 export function withTypedAnswers<Payload extends DecisionRequestPayload>(card: InboxCard, payload: Payload): Payload & Pick<DecisionRequestPayload, 'typed' | 'moved' | 'toRead' | 'mayMove'> {
   const note = (payload.note ?? '').trim();
-  const all = itemsOf(card);
+  const all = onRow(itemsOf(card), payload.questions);
   const items = allItems(card);
   const said = note && items.length ? whatLinesSay(card, all, linesOf(nonemptyLines(ownWords(note)), all), new Date().toISOString()) : null;
   const changed = new Set(Array.isArray(card.metadata.changedItemIndices) ? card.metadata.changedItemIndices as unknown[] : []);

@@ -5,6 +5,7 @@ import { BRAND, type PageAlertAnswer, type PageAlertVerdict } from '@dusk/shared
 import { AGENTS, words } from '@/components/access/__tests__/browser';
 import { NewCardNotices, newCardWords } from '@/components/NewCardNotices';
 import { findAll, mount, unmountAll, type Mounted } from '@/components/onboarding/__tests__/harness';
+import { lastShown } from '@/components/inbox/queue-place';
 import { chooseAlerts } from '@/lib/alert-choice';
 import { notifyPageAlert } from '@/lib/live-events';
 import type { ContextVisibilityEntry, DashboardSnapshot, InboxCard } from '@/lib/types';
@@ -318,6 +319,30 @@ describe('a card whose day has come while the page is open', () => {
     expect(seen()).toEqual([['2 cards need you by tomorrow morning', 'Pick a, Pick b', 'Open']]);
     await dayComes({ c: TUESDAY });
     expect(seen()).toEqual([['3 cards need you', 'Pick a, Pick b, Pick c', 'Open']]);
+  });
+
+  it('names the question whose day has come, on a card with others, and opens the row of that one', async () => {
+    const ask = (words: string, day: string) => ({ ask: words, defaultAction: '', reversible: false, deadlinePkt: null, needed: { day, at: null, is: 'by', quote: day, messageId: 'm', saidBy: 'agent' } });
+    cards = [card('a', { summary: 'Pay the hall?', askMessageId: 'ask', items: [ask('Pay the hall?', '2026-12-28'), ask('Print the poster?', TUESDAY), ask('Post it?', '2026-12-31')] as unknown as InboxCard['items'] })];
+    await open();
+    await dayComes({ a: TUESDAY });
+    expect(seen()).toEqual([['Print the poster?', 'Needed today · Print shop · Northwind', 'Open']]);
+    queues.own.shown[0].action.onAction();
+    expect(opened).toHaveBeenCalledWith('a', 1);
+
+    // On the screen another row of the card has only a line that leads there.
+    await close();
+    page.openCardId = 'a';
+    const later = { a: '2026-12-31' };
+    vi.setSystemTime(new Date(2026, 11, 31, 9));
+    lastShown.row = { cardId: 'a', questions: [0], alone: false };
+    await turn();
+    await dayComes(later);
+    expect(seen()).toEqual([['Post it?', 'Needed today · Print shop · Northwind', 'Open']]);
+    lastShown.row = { cardId: 'a', questions: [2], alone: false };
+    await turn();
+    expect(seen()).toEqual([]);
+    lastShown.row = null;
   });
 
   it('is named with the others of its morning, and only counted with one that is new', async () => {

@@ -3,8 +3,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { groupOf } from '@dusk/shared/groups';
 import { card, installSessionStorage } from '@/components/composer/__tests__/card-harness';
-import { emptyDraft, groupIn, type DecisionDraft } from '@/components/decision/logic';
-import { changeDraft } from '@/components/decision/useDecisionDraft';
+import { draftOfRow, emptyDraft, groupIn, parseStoredDraft, type DecisionDraft } from '@/components/decision/logic';
+import { changeDraft, wordsAsked } from '@/components/decision/useDecisionDraft';
 import { api } from '@/lib/api';
 import { askedOn } from '@/lib/card-request';
 import { askForCards } from '@/lib/closed-cards';
@@ -15,6 +15,7 @@ import {
 } from '@/lib/draft-store';
 import { askOf, change, nextOf, outgoing, send, subscribeOutgoing, take, type Outgoing } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
+import { rowsOfCard } from '@/lib/urgency';
 import { nextAskOf } from '../card-actions';
 import { deleteUnsent, leftBehind, syncUnsentGroups, unsentOn, useClosedCards, useFollowAsks, useNotSent, type GroupScope, type NotSentCard } from '../unsent';
 
@@ -141,6 +142,21 @@ describe('what was written for a card', () => {
     // Unrelated late text (such as dictation written to the now-empty old box) still joins rather than replacing it.
     await write(first, 'And bold');
     expect([box('first'), box('second')]).toEqual([null, ['Blue is what I thought\n\nBlue!! Thanks\n\nAnd bold', 'text']]);
+  });
+
+  it('goes to the row of the next ask that opens, with its files and its mark', async () => {
+    const day = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
+    const next = asks('second', 5, { items: [
+      { ...item('Which day?'), needed: { day, at: null, is: 'by', quote: day, messageId: 'm', saidBy: 'agent' } }, item('Red or blue?'),
+    ] as InboxCard['items'] });
+    const [now, later] = rowsOfCard(next);
+    expect([now.part?.first, later.part?.first]).toEqual([1, 0]);
+    await write(first, 'Blue', { note: '', notes: { 1: { note: 'Blue', askChanged: 'reply' } } });
+    await on(() => setStagedCardAttachments('first', { ask: askOf(first), files: [new File(['plan'], 'plan.pdf')], uploads: {}, lane: null }));
+    await show(closed(first), next);
+    const draft = parseStoredDraft(readCardDraft(draftStorageKey('second')), next.askMessageId ?? null, wordsAsked(next));
+    expect([draftOfRow(draft, now.part).note, draftOfRow(draft, now.part).askChanged, draftOfRow(draft, later.part).note]).toEqual(['Blue', 'reply', '']);
+    expect([getStagedCardAttachments('second', now.part)?.files.length, getStagedCardAttachments('second', later.part)]).toEqual([1, null]);
   });
 
   it('takes files, their uploads and the lane along', async () => {
@@ -771,6 +787,14 @@ describe('what "Not sent" lists of a closed card', () => {
     expect([listed(), box('typed'), box('sent'), words('sent')]).toEqual([[SENT], ['Defer this', undefined], ['And bold', undefined], ['Take blue']]);
     await show(typed, sent, open);
     expect([box('typed'), getStagedCardAttachments('typed')?.files.length, hasUnsentComposerInput()]).toEqual([['Defer this', undefined], 1, true]);
+  });
+
+  it('holds no new version back for files on one row of a card that is over', async () => {
+    await show(typed, open);
+    await act(async () => setStagedCardAttachments('typed', { ask: askOf(typed), files: [new File(['x'], 'plan.pdf')], uploads: {}, lane: null }, { first: 1, shows: [1] }));
+    expect(hasUnsentComposerInput()).toBe(true);
+    await show(...end('cleared_at_source'), open);
+    expect([listed(), hasUnsentComposerInput()]).toEqual([[], false]);
   });
 
   it('writes nothing into the words when a card closes, so another window loses nothing', async () => {

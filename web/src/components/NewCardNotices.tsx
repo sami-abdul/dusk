@@ -4,6 +4,7 @@ import { plainWords } from '@dusk/shared/markdown';
 import { isNeededTodayOrOverdue, neededTogether, neededWords, whenCardNeeded } from '@dusk/shared/when-needed';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { newerInThread } from '@/components/inbox/NewerInThread';
+import { lastShown } from '@/components/inbox/queue-place';
 import { createToaster, toast } from '@/components/liquid-glass/glass-toast';
 import { usePageAlerts } from '@/hooks/usePageAlerts';
 import { chosenAlerts } from '@/lib/alert-choice';
@@ -13,6 +14,7 @@ import { agentState, linkedCard } from '@/lib/card-request';
 import { cardToastRef } from '@/lib/cardToast';
 import { groupNamer } from '@/lib/groups';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
+import { openPlacesOf, rowKey, rowsOfCard, type CardRow } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
 
 /** How long a notice stays while the page is looked at and the pointer is not on it. */
@@ -71,6 +73,21 @@ function dueOf(card: InboxCard): string {
   return `${item?.day.iso} ${item?.atMs}`;
 }
 
+/** The row of a card whose day has come, with the questions of that day alone. */
+function rowOfDay(card: InboxCard, day: string): CardRow {
+  return rowsOfCard(card).find((row) => {
+    const { item } = whenCardNeeded(row);
+    return item !== null && (item.day.iso === day || (item.atMs !== null && item.atMs === Date.parse(day)));
+  }) ?? card;
+}
+
+/** Whether the open card shows this one, or this row of it. Another row of the card has only a line that leads to it. */
+function isOnScreen(card: CardRow, openCardId: string | null): boolean {
+  if (card.id !== openCardId) return false;
+  const { row } = lastShown;
+  return !card.part || row?.cardId !== card.id || openPlacesOf(card).some((place) => row.questions.includes(place));
+}
+
 /**
  * Tells of each card that newly needs the person while the page is in view, or whose day has come, with the way to it.
  * Several are one notice. It goes once they are dealt with, on whatever device, or on the screen.
@@ -84,7 +101,8 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
   tallHead: boolean;
   /** The chat with the maintenance agent lies over the right part of the page. */
   chatOpen: boolean;
-  onOpen: (cardId: string) => void;
+  /** With the place of a question it opens the row of that one. */
+  onOpen: (cardId: string, question?: number) => void;
 }) {
   const queue = phone ? toast : topRight;
   /** The cards of the notice, with the time each was named, the day that has come for it, and what it asks for when, once the page has it. */
@@ -99,21 +117,22 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
   const missed = useRef<'no' | 'untold' | 'told'>('no');
 
   const update = () => {
-    const cards: InboxCard[] = [];
+    const cards: CardRow[] = [];
     const ofTheDay = new Set<InboxCard>();
     const onPage = snapshot?.cards ?? [];
     const open = onPage.find(({ id }) => id === openCardId);
     // A strip in the open card leads to a newer one of its thread.
     const inStrip = open && newerInThread(onPage, open)?.id;
     for (const [id, news] of fresh.current) {
-      const card = linkedCard(onPage, id);
-      if (card?.status === 'open') {
+      const whole = linkedCard(onPage, id);
+      if (whole?.status === 'open') {
+        const card = news.day ? rowOfDay(whole, news.day) : whole;
         const ask = `${asking(card).askCreatedAt} ${news.day ?? ''}`;
-        if (card.id === openCardId || card.id === inStrip) told.current.set(id, ask);
+        if (isOnScreen(card, openCardId) || card.id === inStrip) told.current.set(id, ask);
         if (told.current.get(id) !== ask && (!news.day || (news.due ??= dueOf(card)) === dueOf(card))) {
           news.ask = ask;
           if (news.day) ofTheDay.add(card);
-          if (!cards.includes(card)) cards.push(card);
+          if (!cards.some((one) => rowKey(one) === rowKey(card))) cards.push(card);
           continue;
         }
       }
@@ -122,7 +141,7 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
     }
     const words = snapshot && cards.length > 0 && !covered ? newCardWords(cards, groupNamer(snapshot),
       (card) => ofTheDay.has(card), open?.status === 'open' && isNeededTodayOrOverdue(open)) : null;
-    const next = words ? JSON.stringify([words, cards[0].id]) : '';
+    const next = words ? JSON.stringify([words, rowKey(cards[0])]) : '';
     if (next !== said.current) {
       said.current = next;
       if (words) {
@@ -130,7 +149,7 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
           id: NEW_CARDS,
           duration: STAYS_MS,
           description: words.from && <span className="line-clamp-2">{words.from}</span>,
-          action: { label: 'Open', onAction: () => onOpen(cards[0].id) },
+          action: { label: 'Open', onAction: () => onOpen(cards[0].id, ...(cards[0].part ? openPlacesOf(cards[0]).slice(0, 1) : [])) },
           onDismiss: () => {
             // Here its cards are dealt with, something covers the page, or the notice goes to its other place.
             if (closing.current) return;
@@ -163,7 +182,13 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
   const latest = useRef(update);
   latest.current = update;
 
-  usePageAlerts({ shows: (id) => linkedCard(snapshot?.cards ?? [], id)?.id === openCardId, covered }, (cardIds, days) => {
+  usePageAlerts({
+    shows: (id, day) => {
+      const card = linkedCard(snapshot?.cards ?? [], id);
+      return card !== undefined && isOnScreen(day ? rowOfDay(card, day) : card, openCardId);
+    },
+    covered,
+  }, (cardIds, days) => {
     for (const id of cardIds) fresh.current.set(id, { at: Date.now(), day: days[id] });
     latest.current();
   }, () => {

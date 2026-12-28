@@ -629,6 +629,10 @@ const expectedTextHash = z.string().length(64).optional();
  * stand wrong. What they pressed wins over what they wrote before it, and over nothing they wrote later.
  */
 const waitedMs = z.number().int().min(0).optional();
+/** The questions of the row that the words were typed on, by their places on the card. The others are not what they are for. */
+const questions = z.array(z.number().int().min(0).max(63)).max(64).optional();
+/** The agent's words behind each of these questions, as the page has them. By then a plan can have read the card anew and given them other places. */
+const questionsQuoted = z.array(z.string().max(4000)).max(64).optional();
 
 /** The zone of the preview, for the time in the line above a reply. The person's own stands in for one that is not known here. */
 const timeZone = z.string().max(100).refine(isZone).optional().catch(undefined);
@@ -636,6 +640,8 @@ const timeZone = z.string().max(100).refine(isZone).optional().catch(undefined);
 /** `POST /api/cards/:id/reply`. */
 export const cardReplyRequestSchema = z.object({
   message: z.string().max(REPLY_MAX_CHARS).trim().min(1),
+  questions,
+  questionsQuoted,
   timeZone,
   waitedMs,
   clientRequestId: z.string().trim().min(1).max(200).optional(),
@@ -746,6 +752,8 @@ export const cardDecideRequestSchema = z.object({
     )
     .max(50)
     .default([]),
+  questions,
+  questionsQuoted,
   note: z.string().max(8000).optional(),
   timeZone,
   lane: z.enum(['min', 'max']).nullable().optional(),
@@ -791,6 +799,17 @@ export const undoMoveRequestSchema = z.object({
   index: z.number().int().min(0).optional(),
   day: z.string().optional(),
   messageId: nullableText,
+});
+
+/**
+ * `POST /api/cards/:id/close-questions`: closes some questions of a card without a word to the agent, or takes that back.
+ * `revision` is when each was last answered, put off or closed, as the page shows it.
+ */
+export const closeQuestionsRequestSchema = cardReplyRequestSchema.pick({
+  expectedAskMessageId: true, expectedItems: true, expectedItemHashes: true,
+}).extend({
+  questions: z.array(z.object({ index: z.number().int().min(0).max(63), revision: z.string().max(128).nullable() })).min(1).max(64),
+  undo: z.boolean().optional().default(false),
 });
 
 /** `POST /api/cards/:id/status`. */
