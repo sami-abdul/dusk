@@ -123,6 +123,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     slowToTell: false,
     /** The newest part of a thread does not have the sign-in that it waits for, and T3 does not say what one is for. */
     leavesOut: false, failEntries: 0,
+    /** What T3 was asked to find in a thread, in order. Turned off, this T3 is from before it could search one. */
+    finds: [] as string[], canSearch: true,
     /** T3 says of a thread that is read by itself all but how it stands. */
     hidesThread: false,
     /** A thread's own list of its runs, when it says more than the thread's row. */
@@ -253,6 +255,22 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     ];
   }).sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))
     .map((item, position) => ({ position, visibility: 'local', item: { ...item, ordinal: position + 1 } }));
+  /** T3's search of one thread: each place of the words, the oldest first, and the entries around the one that was asked for. */
+  const found = ({ threadId, query, index = 0, start }: { threadId: string; query: string; index?: number; start?: { entryId: string; occurrence: number } }) => {
+    let totalMatches = 0;
+    const all = entries(threadId).flatMap(({ item }) => {
+      const count = 'text' in item ? item.text.toLowerCase().split(query.toLowerCase()).length - 1 : 0;
+      if (!count) return [];
+      totalMatches += count;
+      return [{ entryId: (item as { messageId: string }).messageId, runId: null, startIndex: totalMatches - count, count }];
+    });
+    const named = start ? all.find(({ entryId }) => entryId === start.entryId) : undefined;
+    const activeIndex = named?.startIndex ?? Math.min(index, Math.max(totalMatches - 1, 0));
+    const active = all.findLastIndex(({ startIndex }) => startIndex <= activeIndex);
+    // T3 goes round at both ends of the thread.
+    const navigation = all.length <= 17 ? all : Array.from({ length: 17 }, (_, at) => all[(active - 8 + at + all.length) % all.length]).sort((a, b) => a.startIndex - b.startIndex);
+    return { complete: true, snapshotSequence: state.sequence, totalMatches, activeIndex, match: all[active] ? { entryId: all[active].entryId, runId: null, occurrence: activeIndex - all[active].startIndex } : null, navigation };
+  };
   const projection = (threadId: string, whole = true) => {
     const all = entries(threadId);
     const live = new Set(runs(threadId).filter((r) => LIVE.has(r.status)).map((r) => r.id));
@@ -401,7 +419,13 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
           return exit({ _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2ReadError' } } });
         }
         const all = [...asked.get(payload.threadId) ?? [], ...siblings.get(payload.threadId) ?? [], wanted.get(payload.threadId)];
-        return exit({ _tag: 'Success', value: { item: all.find((one) => one?.id === payload.itemId) ?? null } });
+        const said = entries(payload.threadId).find(({ item }) => item.id === decodeURIComponent(payload.itemId))?.item;
+        return exit({ _tag: 'Success', value: { item: all.find((one) => one?.id === payload.itemId) ?? said ?? null } });
+      }
+      if (tag === 'orchestration.searchThread') {
+        state.finds.push(payload.query);
+        if (!state.canSearch) return exit({ _tag: 'Failure', cause: [{ _tag: 'Die', defect: `Unknown request tag: ${tag}` }] });
+        return exit({ _tag: 'Success', value: found(payload) });
       }
       if (tag === 'secrets.answerRequest') {
         if (state.loses) return client.terminate();

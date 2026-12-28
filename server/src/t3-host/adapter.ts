@@ -15,7 +15,7 @@ import type { RuntimeConfig } from '../types.js';
 import { routeKindOf, usableTargets } from './address.js';
 import { approvalNow, isStepBefore, linkOfRawItem, matchesSibling } from './approvals.js';
 import { inOrder } from './asks.js';
-import { Conversation } from './conversation.js';
+import { Conversation, partLines } from './conversation.js';
 import { launchOf, pickedPlan, planFor, setupOf, whyNotStarted, type NewThread } from './new-thread.js';
 import { RouteManager } from './route-manager.js';
 import type { T3ProviderLimits } from './provider-limits.js';
@@ -873,11 +873,20 @@ export class T3HostAdapter {
    * few are kept, so that reading further back goes on from where it was.
    */
   conversation(id: string): Conversation {
+    const kept = this.conversations.get(id) ?? new Conversation(this.reader(id));
+    this.conversations.delete(id);
+    this.conversations.set(id, kept);
+    if (this.conversations.size > KEPT_CONVERSATIONS) this.conversations.delete(this.conversations.keys().next().value!);
+    return kept;
+  }
+
+  /** What T3 says of one thread, each time as it is now. */
+  reader(id: string) {
     const client = () => {
       if (!this.client?.ready || !this.connected) throw offline();
       return this.client;
     };
-    const kept = this.conversations.get(id) ?? new Conversation({
+    return {
       newest: async () => {
         const live = await client().newest(id);
         const { thread } = live;
@@ -887,12 +896,10 @@ export class T3HostAdapter {
         }
         return live;
       },
-      part: async (cursor, ms) => client().part(id, cursor, ms),
-    });
-    this.conversations.delete(id);
-    this.conversations.set(id, kept);
-    if (this.conversations.size > KEPT_CONVERSATIONS) this.conversations.delete(this.conversations.keys().next().value!);
-    return kept;
+      part: async (cursor: string | null, ms?: number) => client().part(id, cursor, ms),
+      find: async (query: string, at: Parameters<RpcClient['find']>[2]) => client().find(id, query, at),
+      said: async (messageId: string) => partLines(await client().said(id, messageId))[0] ?? null,
+    };
   }
 
   /** Whether T3 has a message that this app gave an ID. Throws when the thread cannot be read now. */

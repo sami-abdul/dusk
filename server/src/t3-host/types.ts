@@ -453,6 +453,17 @@ export const threadPart = z.union([
 ]);
 export type ThreadPart = z.infer<typeof threadPart>;
 /**
+ * Where a thread holds some words. T3 counts each place, from the oldest on, and `navigation` names the entries around the one that was
+ * asked for, each with the number of its first place.
+ */
+export const threadFind = z.object({
+  totalMatches: z.number(), match: z.object({ entryId: z.string() }).nullable(),
+  navigation: z.array(z.object({ entryId: z.string(), startIndex: z.number(), count: z.number() })).default([]),
+});
+export type ThreadFind = z.infer<typeof threadFind>;
+/** One entry of a thread by its ID, as part of it. */
+export const threadEntry = z.object({ item: z.unknown() }).transform(({ item }): ThreadPart => ({ entries: entry.safeParse({ item }).data?.item ? [entry.parse({ item }).item] : [], cursor: null }));
+/**
  * T3's number of a message. It counts everything that happens on a machine, so of a row of T3's list and
  * a message of the thread itself it says which one is older. A T3 that sends no number is taken at its word.
  */
@@ -494,6 +505,10 @@ export type ForCards = 'certain' | 'perhaps' | null;
 export class HostError extends Error {
   /** `said` is what T3 itself gave as the reason. It can name folders, so it is read here and never shown. */
   constructor(message: string, readonly status = 400, readonly said?: string) { super(message); }
+}
+/** This T3 has nothing by that name, such as one from before it was added. */
+export class UnknownMethod extends HostError {
+  constructor() { super('T3 refused the request.', 502); }
 }
 /** T3 gave no part of a thread from before the ones that are known. */
 export const notGiven = () => new HostError('T3 did not give the earlier messages.', 502);

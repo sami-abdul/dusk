@@ -1,0 +1,107 @@
+import { asksForAccess } from '../asks/reading.js';
+import { inOrder } from '../t3-host/conversation.js';
+import type { ThreadMessageItem } from '../types.js';
+import { THREAD } from './look.js';
+import { MOST_HITS, type LookHits, type LookMessage, type LookPlace, type Writer } from './places.js';
+import { holdsWord, searchWords, wordsAround } from './words.js';
+
+/** What stood before a message when it was written. `agent` is undefined when nobody can say, and null when the agent had said nothing yet. */
+export interface Before { agent: string | null | undefined; person: string | null }
+
+/** One thread from its first message to its last, wherever T3 keeps it. Each part of it throws when T3 does not answer. */
+export interface ThreadSource {
+  /** Messages that hold one of the words, the ones with most of the rare words first, and how many hold each. A word inside another one counts too. */
+  find(words: readonly string[], signal: AbortSignal): Promise<{ ids: string[]; heldBy: Record<string, number> }>;
+  /** Those of these messages that are part of the conversation. */
+  read(ids: readonly string[], signal: AbortSignal): Promise<ThreadMessageItem[]>;
+  /** The IDs of the last message of the agent and of the person's last real one before each of these. */
+  before(ids: readonly string[], signal: AbortSignal): Promise<Map<string, Before>>;
+}
+
+/** So many of what a source found are read, to see which ones hold the words themselves. */
+export const MOST_READ = 60;
+/** "Go ahead" or "yes, do it" is no order that tells what an entry is about. */
+export const REAL_ORDER = 15;
+
+export const writerOf = ({ role, createdBy, byProgram, sentByOperator }: ThreadMessageItem): Writer =>
+  role === 'assistant' ? 'agent' : role === 'user' && (sentByOperator || (createdBy === 'user' && !byProgram)) ? 'person' : 'other';
+
+/**
+ * The conversation as a place to look. What the person wrote after a question for a password, a key or a sign-in goes to no plan,
+ * however old it is. When nobody can say what the agent had asked before it, it stays out too.
+ */
+export function threadPlace(source: ThreadSource): LookPlace {
+  /** The messages that may go out, each with its writer. */
+  const readable = async (ids: readonly string[], signal: AbortSignal): Promise<ThreadMessageItem[]> => {
+    const lines = (await source.read([...new Set(ids)], signal)).filter(({ role, text, deliveryState }) => role !== 'system' && text.trim() && deliveryState !== 'queued');
+    const persons = lines.filter((line) => writerOf(line) === 'person').map(({ id }) => id);
+    if (!persons.length) return lines;
+    const before = await source.before(persons, signal);
+    const asked = new Map((await source.read([...new Set(persons.flatMap((id) => before.get(id)?.agent ?? []))], signal)).map((line) => [line.id, line.text]));
+    return lines.filter((line) => {
+      if (!persons.includes(line.id)) return true;
+      const agent = before.get(line.id)?.agent;
+      if (agent === null) return true;
+      const text = agent && asked.get(agent);
+      return Boolean(text) && !asksForAccess(text!);
+    });
+  };
+  const asMessage = (line: ThreadMessageItem): LookMessage => ({ id: line.id, by: writerOf(line), who: null, at: line.writtenAt ?? line.createdAt, text: line.text, title: null, url: null });
+  return {
+    id: THREAD, name: 'This conversation', holds: 'all messages of the person and the agent, back to the first one',
+    async search(find, signal): Promise<LookHits> {
+      const words = searchWords(find);
+      if (!words.length) return { hits: [], heldBy: null, more: false };
+      const { ids, heldBy } = await source.find(words, signal);
+      const lines = (await source.read(ids.slice(0, MOST_READ), signal)).map((line) => ({ line, held: words.filter((word) => holdsWord(line.text, word)) }));
+      const isWhole = ids.length <= MOST_READ;
+      // T3 finds WEB-63 in WEB-630 too. Once each entry was read, the count is the one of the word itself.
+      const counts = Object.fromEntries(words.map((word) => {
+        const real = lines.filter(({ held }) => held.includes(word)).length;
+        return [word, isWhole && (heldBy[word] ?? 0) <= MOST_READ ? real : Math.max(real, heldBy[word] ?? 0)];
+      }));
+      const worth = (held: string[]) => held.reduce((sum, word) => sum + 1 / Math.log2(2 + counts[word]), 0);
+      const best = lines.filter(({ held }) => held.length).sort((a, b) => worth(b.held) - worth(a.held) || inOrder(b.line, a.line)).slice(0, MOST_HITS);
+      const allowed = new Set((await readable(best.map(({ line }) => line.id), signal)).map(({ id }) => id));
+      return {
+        hits: best.filter(({ line }) => allowed.has(line.id)).map(({ line, held }) => {
+          const { id: key, by, who, at, title } = asMessage(line);
+          return { key, by, who, at, title, around: wordsAround(line.text, held, by) };
+        }),
+        heldBy: counts, more: Math.max(...Object.values(counts)) > best.length,
+      };
+    },
+    async open(key, signal) {
+      const order = (await source.before([key], signal)).get(key)?.person;
+      const lines = await readable(order ? [order, key] : [key], signal);
+      return lines.some(({ id }) => id === key) ? lines.sort(inOrder).map(asMessage) : [];
+    },
+  };
+}
+
+/** A thread whose messages are all here, in the order in which T3 has them. */
+export function readThread(lines: readonly ThreadMessageItem[]): ThreadSource {
+  const places = new Map(lines.map(({ id }, place) => [id, place]));
+  return {
+    async find(words) {
+      const held = lines.map(({ id, text }) => ({ id, words: words.filter((word) => text.toLowerCase().includes(word)) })).filter((one) => one.words.length);
+      const heldBy = Object.fromEntries(words.map((word) => [word, held.filter((one) => one.words.includes(word)).length]));
+      const worth = (one: { words: string[] }) => one.words.reduce((sum, word) => sum + 1 / heldBy[word], 0);
+      return { ids: held.reverse().sort((a, b) => worth(b) - worth(a)).map(({ id }) => id), heldBy };
+    },
+    async read(ids) {
+      return ids.flatMap((id) => lines[places.get(id) ?? -1] ?? []);
+    },
+    async before(ids) {
+      return new Map(ids.flatMap((id): [string, Before][] => {
+        const place = places.get(id);
+        if (place === undefined) return [];
+        const earlier = lines.slice(0, place);
+        return [[id, {
+          agent: earlier.findLast(({ role }) => role === 'assistant')?.id ?? null,
+          person: earlier.findLast((line) => writerOf(line) === 'person' && line.text.trim().length > REAL_ORDER)?.id ?? null,
+        }]];
+      }));
+    },
+  };
+}

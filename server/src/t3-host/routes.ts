@@ -1354,6 +1354,14 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   }, { prefix: '/api/environments' });
 
   // Keep the existing receipt, stale-ask and duplicate protections for upgraded local cards.
+  /** The machine of a thread and its ID there, by the name a page has for it: `@machine/thread`, or this device's by its own ID. */
+  const placeOf = (name: string) => {
+    const [, id = config.t3EnvironmentId, thread = name] = /^@([^/]+)\/(.+)$/.exec(name) ?? [];
+    const adapter = hosts.get(id);
+    if (!adapter?.host.enabled) throw new HostError('This machine is not connected.', 404);
+    return { adapter, thread: threadId.parse(thread) };
+  };
+
   return {
     /** Paired machines' live thread lists, for setup and the search for workstreams. */
     threadLists: () => aggregate.threadLists(),
@@ -1405,11 +1413,14 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     /** The check the 15-second refresh runs for this device, which keeps to the waits between tries. */
     checkLocal: () => checkPass(false),
     /** The conversation of a thread, by the name a page has for it: `@machine/thread`, or this device's by its own ID. */
-    conversation(name: string): Conversation {
-      const [, id = config.t3EnvironmentId, thread = name] = /^@([^/]+)\/(.+)$/.exec(name) ?? [];
-      const adapter = hosts.get(id);
-      if (!adapter?.host.enabled) throw new HostError('This machine is not connected.', 404);
-      return adapter.conversation(threadId.parse(thread));
+    conversation: (name: string): Conversation => {
+      const { adapter, thread } = placeOf(name);
+      return adapter.conversation(thread);
+    },
+    /** What T3 says of that thread by itself, each time as it is now, to look through all of it. */
+    threadReader: (name: string) => {
+      const { adapter, thread } = placeOf(name);
+      return adapter.reader(thread);
     },
     /** The look at each machine's route in use, which runs every few seconds. */
     watchRoutes,
