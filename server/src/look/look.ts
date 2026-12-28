@@ -341,11 +341,11 @@ export class Look {
     }
     if (!pieces.length) return { refused: 'Those line numbers are not there.' };
     if (pieces.length > MOST.pieces) return { refused: 'Those are too many places. Take the newest version that still counts.' };
-    const isWords = this.need.what === 'message' || this.need.what === 'text';
     return {
       end: {
         is: 'found', finished: isFinished,
-        pieces: pieces.map((one) => ({ ...one, what: one.by === 'other' && one.what === 'link' ? 'text' : isWords ? (isFinished && isOutbound ? 'message' : 'text') : one.what })),
+        // A link that somebody else wrote is shown as their words, and nothing opens it.
+        pieces: pieces.map((one) => ({ ...one, what: isOutbound ? (isFinished ? 'message' : 'text') : one.what === 'message' || (one.by === 'other' && one.what === 'link') ? 'text' : one.what })),
       },
     };
   }

@@ -4,7 +4,7 @@ import {
   BRAND,
   samePlan,
   TIDYING_ASK,
-  tidyingDisclosure,
+  LOOKING_DISCLOSURE, tidyingDisclosure,
   type AutomationSettingsState,
   type MaintenanceModelConfig,
   type TidyingPlans,
@@ -32,6 +32,7 @@ export interface PlanChange {
   profile: string;
   sorting?: true;
   discovery?: true;
+  looking?: true;
 }
 
 function planOf(settings: AutomationSettingsState): MaintenanceModelConfig | null {
@@ -178,10 +179,12 @@ export function TidyingPlanSection({
       Check again
     </Button>
   );
+  // Beside a new pick stands all that it agrees to, and that is asked only where a connected tool can be searched.
+  const saysLooking = settings.looking !== undefined && Boolean(change && !sortToo);
   const save = () => {
     if (!change) return;
     const { plan, profile, sorting } = change.consent;
-    onSave({ provider: plan.providerInstanceId, model: plan.model, effort: plan.effort, profile, sorting, ...(!sortToo && { discovery: true }) });
+    onSave({ provider: plan.providerInstanceId, model: plan.model, effort: plan.effort, profile, sorting, ...(!sortToo && { discovery: true }), ...(saysLooking && { looking: true }) });
     // The button goes away once the plan is in use, so the keyboard moves to its card.
     section.current?.querySelector<HTMLElement>('[data-plan][aria-checked="true"]')?.focus();
   };
@@ -212,6 +215,15 @@ export function TidyingPlanSection({
           </Button>
         </div>
       )}
+      {inUse && settings.looking === false && plans?.profile === settings.profile && samePlan(inUse, shown) && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-[12px] leading-[17px] text-[var(--ink-secondary)]">
+          <p className="min-w-0 flex-1 basis-52">{LOOKING_DISCLOSURE.replace(' it can ', ' your plan can ')}</p>
+          <Button type="button" variant="secondary" size="compact" data-look disabled={saving}
+            onClick={() => onSave({ provider: inUse.providerInstanceId, model: inUse.model, effort: inUse.effort, profile: settings.profile, looking: true })}>
+            Turn on
+          </Button>
+        </div>
+      )}
       {notes.map((note) => (
         <p key={note} role="status" data-plan-list-note className="mb-3 text-[12px] leading-[17px] text-[var(--ink)]">
           {note}
@@ -233,7 +245,7 @@ export function TidyingPlanSection({
 
       <div className="mt-3 flex flex-col sm:flex-row sm:items-center sm:justify-between sm:gap-3">
         <p data-tidy-disclosure className="text-[12px] leading-[17px] text-[var(--ink-secondary)]">
-          {tidyingDisclosure(!inUse || settings.discovery || Boolean(change && !sortToo))}
+          {tidyingDisclosure(!inUse || settings.discovery || Boolean(change && !sortToo), settings.looking || saysLooking)}
         </p>
         {/* Said where the button was that saved it. */}
         <span role="status" data-plan-saved className="shrink-0">

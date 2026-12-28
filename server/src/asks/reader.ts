@@ -13,9 +13,11 @@ import { allItems, asksOf } from './laid.js';
 import { lay } from './on-card.js';
 import { outcomeOf, type CardOutcome } from './outcome.js';
 import { askQuestion, givesAccess, MOST, QUESTION_VERSION, type AskQuestion, type PlanAnswer, type ThreadMessage } from './question.js';
-import { readAnswer, readParts, type ReadAsk } from './reading.js';
+import { asksForAccess, needOf, readAnswer, readParts, withLooked, type ReadAsk } from './reading.js';
 import type { AskReadings, ReadingNote } from './readings.js';
-import { short } from './words.js';
+import { loose, short } from './words.js';
+import { Looker, type LookDeps, type Wanted } from '../look/looker.js';
+import type { Need } from '../look/question.js';
 
 /** What says whose text goes out, and whether anybody still needs the answer. */
 export interface AboutAsk {
@@ -51,6 +53,8 @@ export interface AskReaderDeps {
   answers: Pick<AnswerReader, 'hasRead' | 'isPutOff' | 'keptBy' | 'readFor' | 'tookBack'>;
   /** The first reading of a card is over, or the card has changed. `closed`: it is done. */
   changed: (card: InboxCard, closed: boolean) => void;
+  /** Where and with whom to look for what an item points at and the reading did not find. Without it nothing is looked for. */
+  looks?: LookDeps;
   /** Tests make these short. */
   lookMs?: number;
   waitMs?: number;
@@ -109,6 +113,9 @@ const readOf = ({ metadata, askMessageId }: InboxCard): AskRead | undefined => {
 export class AskReader {
   private readonly readings: AskReadings;
   private readonly endings?: Endings;
+  private readonly looker?: Looker;
+  /** What the reading of each card did not find, by the time of that reading. */
+  private readonly needs = new Map<string, { readAt: string; needs: Need[] }>();
   private readonly waiting = new Map<string, Due>();
   private readonly going = new Set<string>();
   /** When an ask that could not be read is tried again, and how often that was so. */
@@ -130,12 +137,14 @@ export class AskReader {
     this.readings = deps.store.asksRead;
     this.askedAt = new Map(JSON.parse(deps.store.getMeta('plan_ask_turns') ?? '[]'));
     if (deps.endings) this.endings = new Endings(deps.store, deps.endings, (id) => this.takeTurn(id), this.stop.signal);
+    if (deps.looks) this.looker = new Looker(deps.store, this.readings.looks, deps.looks, (card) => this.lookedFor(card));
     // The person can have looked at these before.
     for (const card of deps.store.listCards('open')) if (isReadable(card)) this.since.set(nameOf(card), 0);
   }
 
   close(): void {
     this.stop.abort();
+    this.looker?.close();
     clearTimeout(this.timer);
     for (const { timer } of this.awaited.values()) clearTimeout(timer);
     this.waiting.clear();
@@ -154,6 +163,8 @@ export class AskReader {
 
   /** The person takes back that a plan reads for them. What was read goes, from the cards too. What it closed or folded stays. */
   forget(): void {
+    this.looker?.want([]);
+    this.needs.clear();
     this.waiting.clear();
     this.again.clear();
     const { store } = this.deps;
@@ -219,13 +230,17 @@ export class AskReader {
   }
 
   private look(): void {
-    if (this.stop.signal.aborted || !this.canRead) return;
+    if (this.stop.signal.aborted) return;
+    if (!this.canRead) {
+      this.looker?.want([]);
+      return;
+    }
     const open = this.deps.store.listCards('open').filter(isReadable);
     const cards = open.filter(this.deps.mayRead());
     const activity = this.deps.activity(new Set(cards.map(({ threadId }) => threadId)));
     const names = new Set(cards.map(nameOf));
     for (const name of this.awaited.keys()) if (!names.has(name)) this.letGo(name);
-    for (const map of [this.again, this.beside]) for (const name of map.keys()) if (!names.has(name)) map.delete(name);
+    for (const map of [this.again, this.beside, this.needs]) for (const name of map.keys()) if (!names.has(name)) map.delete(name);
     // Those that no plan may read stay in it, since they lie there already when one may.
     const shown = new Set(open.map(nameOf));
     for (const name of this.since.keys()) if (!shown.has(name)) this.since.delete(name);
@@ -238,6 +253,71 @@ export class AskReader {
     this.waiting.clear();
     for (const one of due) this.waiting.set(nameOf(one.card), one);
     this.next();
+    this.lookFor(cards);
+  }
+
+  // ---- What a reading did not find ----
+
+  /** What the items of a card still wait for, that no reading of it found. */
+  private needsOf(card: AskCard): Need[] {
+    const name = nameOf(card);
+    const readAt = this.readings.get(card.threadId, card.askMessageId)?.readAt;
+    if (!readAt || card.kind === 'auth_grant') return [];
+    let known = this.needs.get(name);
+    if (known?.readAt !== readAt) {
+      known = { readAt, needs: this.readings.reading(card.threadId, card.askMessageId)?.items.flatMap((item) => needOf(item) ?? []) ?? [] };
+      this.needs.set(name, known);
+    }
+    if (!known.needs.length) return [];
+    const { items: answered } = extractDecisionProgress(card);
+    const waiting = allItems(card).flatMap(({ reading }, index) => (reading && !answered[index] ? [loose(reading.quote).text] : []));
+    return known.needs.filter(({ quote, ask }) => waiting.includes(loose(quote).text) && !asksForAccess(quote) && !asksForAccess(ask));
+  }
+
+  private lookFor(cards: readonly AskCard[]): void {
+    const { looker, deps: { store, mayRead } } = this;
+    if (!looker) return;
+    const wanted = cards.flatMap((card) => this.needsOf(card).filter((need) => looker.isOld(card, need)).map((need): Wanted & { isNew: boolean } => ({
+      card, need, isNew: !this.readings.looks.of(card.threadId, card.askMessageId, need),
+      stillWanted: () => {
+        const now = store.getCardById(card.id);
+        return this.canRead && now !== null && isReadable(now) && nameOf(now) === nameOf(card) && now.workspace === card.workspace && (now.groupId ?? null) === (card.groupId ?? null) &&
+          mayRead()(now) && this.needsOf(now).some(({ quote, what }) => quote === need.quote && what === need.what);
+      },
+    })));
+    // First what a card shows as missing, and of these the newest, since that is the one that the person has just got.
+    wanted.sort((a, b) => Number(b.isNew) - Number(a.isNew) || Date.parse(b.card.askCreatedAt) - Date.parse(a.card.askCreatedAt));
+    looker.want(wanted);
+  }
+
+  /** A look has ended, and the card gets what it brought. */
+  private lookedFor({ id }: AskCard): void {
+    const card = this.deps.store.getCardById(id);
+    if (this.stop.signal.aborted || !card || !isReadable(card)) return;
+    const last = this.readings.get(card.threadId, card.askMessageId);
+    const reading = last && this.readings.reading(card.threadId, card.askMessageId);
+    // While the person acts on the card, the next look at the inbox writes it.
+    if (this.deps.isBusy(card)) this.beside.delete(nameOf(card));
+    else if (last && reading) this.write(card, reading, last, last.activity !== null);
+    this.noticed();
+  }
+
+  /** Whether what an item lacks is looked for now, or soon. */
+  isLookedFor(card: InboxCard, quote: string): boolean {
+    if (!this.looker || !this.canRead || !isReadable(card)) return false;
+    const need = this.needsOf(card).find((one) => loose(one.quote).text === loose(quote).text);
+    return need !== undefined && this.looker.isOld(card, need) && this.deps.mayRead()(card);
+  }
+
+  /** A reading with what the looks after it brought. */
+  private withLooks({ threadId, askMessageId }: AskCard, reading: ReadAsk): ReadAsk {
+    const { looks } = this.readings;
+    if (!looks.all(threadId, askMessageId).length) return reading;
+    return { ...reading, items: reading.items.map((item) => {
+      const need = needOf(item);
+      const result = need && looks.of(threadId, askMessageId, need);
+      return result ? withLooked(item, result.end) : item;
+    }) };
   }
 
   private dueOf(card: AskCard, activity: ThreadActivity | undefined, beside: string): Due | null {
@@ -276,6 +356,8 @@ export class AskReader {
     const times = this.again.get(name)?.times ?? 0;
     if (ended === 'done') this.again.delete(name);
     else this.again.set(name, { at: Date.now() + MINUTE_MS * (ended === 'soon' ? 1 : AGAIN_AFTER[Math.min(times, AGAIN_AFTER.length - 1)]), times: ended === 'soon' ? times : times + 1 });
+    // What this reading did not find is looked for now, also when the card shows nothing new.
+    if (ended === 'done' && this.looker) this.noticed();
     // The alert that waited goes out now, whether anybody could read the card or not, and the buttons show.
     if (this.letGo(name) && isFirst) this.deps.changed(card, false);
   }
@@ -307,6 +389,7 @@ export class AskReader {
     const thread = await this.deps.conversation(threadId, askMessageId).catch(() => null);
     const upTo = thread?.messages.at(-1)?.id;
     if (!thread || !upTo) return 'later';
+    this.looker?.heard(card, thread.messages);
     const asks = asksIn(card);
     const last = this.readings.get(threadId, askMessageId);
     if (last?.asks === asks) {
@@ -367,7 +450,7 @@ export class AskReader {
     const { answers, isForOther } = this.deps;
     // With the times that the rules found, and not the days that were read since.
     const asFiled = { ...filed, ...store.asFiled(id) };
-    const { askReading, reading } = lay(asFiled, whole, { by, at: readAt, isTouched: answers.readFor(filed.threadId, filed.askMessageId).length > 0 });
+    const { askReading, reading } = lay(asFiled, this.withLooks(filed, whole), { by, at: readAt, isTouched: answers.readFor(filed.threadId, filed.askMessageId).length > 0 });
     const { askReading: had, ...facts } = filed.metadata;
     const card = { ...asFiled, metadata: { ...facts, ...(askReading && { askReading }) } };
     const outcome = outcomeOf(card, reading, {

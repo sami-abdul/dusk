@@ -392,7 +392,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
             </>
           )}
           {reading?.missing && (
-            <MissingBox missing={reading.missing} roomy={roomy}>
+            <MissingBox missing={reading.missing} hasNotes={reading.brings.some(({ isNotes }) => isNotes)} roomy={roomy}>
               {asksForMissing && !reads && button(asksForMissing, asksForMissing.label)}
             </MissingBox>
           )}

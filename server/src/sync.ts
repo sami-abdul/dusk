@@ -203,7 +203,7 @@ export class SyncEngine {
   /** Reads what the person writes to their agents, and folds what their words settle. */
   answers?: AnswerReader;
   /** Has the picked plan read what agents ask, and closes what waits for nobody any more. */
-  asks?: Pick<AskReader, 'isAwaited' | 'waitsSince'>;
+  asks?: Pick<AskReader, 'isAwaited' | 'waitsSince' | 'isLookedFor'>;
   /** How far T3 is on this computer while no tool is connected, and null when one is. Asked only without a T3. */
   unconnected?: () => DashboardSnapshot['unconnected'] | null;
   /** Knows who the person is, for the messages in Comms. */
@@ -611,7 +611,9 @@ export class SyncEngine {
       ...shown,
       items: shown.items.map((item) => {
         if (!item.reading) return { ...item, sensitive: isDecisionItemSensitive(item), onceMore: wordsAskOnceMore(item), confirmDone: doneAsksOnceMore(item) };
-        const read = withSecondPresses(shown, { ...item, reading: item.reading });
+        const { missing } = item.reading;
+        const lookedFor = missing && this.asks?.isLookedFor(card, item.reading.quote) ? { missing: { ...missing, isLookedFor: true as const } } : {};
+        const read = withSecondPresses(shown, { ...item, reading: { ...item.reading, ...lookedFor } });
         return { ...item, sensitive: read.kind === 'do', reversible: Boolean(item.hasDefault) && !read.default?.confirm, reading: read };
       }),
     };
