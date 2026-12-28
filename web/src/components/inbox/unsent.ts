@@ -390,9 +390,9 @@ export function notSentOn(cards: readonly InboxCard[], scope?: GroupScope): NotS
     // An open card shows it in its box, and a snoozed one will. What has a newer ask goes there right now.
     if (onPage && (isOpenYet(onPage) || nextAskOf(onPage, cards))) return [];
     const found = onPage ?? askedCard(id);
-    // Nothing shows until the server has said what became of the card. When it could not say, the card may stand in a
-    // hidden group.
-    if (!found || found === 'hidden' || (found === 'failed' && someHidden)) return [];
+    // Nothing shows until the server has said what became of the card. Without a card it may stand in a hidden group, or
+    // have stood there last.
+    if (!found || found === 'hidden' || (typeof found === 'string' && someHidden)) return [];
     const card = typeof found === 'string' ? undefined : found;
     const its = card && groupOf(card);
     const state = onPage || its === null ? { group: its ?? null, hidden: false } : card ? resolveUnsentGroup(its!, scope) : storedGroupState(id, scope);

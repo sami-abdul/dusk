@@ -768,7 +768,7 @@ describe('a card that closes with something written for it', () => {
       shows(undefined, 'Blue, please', WS.shop),
       shows(undefined, 'Blue, please', null),
     ]).toEqual([true, false, true, false, false]);
-    // While a group is hidden, one that is gone goes by its group too, and without a group it may have stood in the hidden one.
+    // While any group is hidden, closed cards of the page still show, while one that is gone may have stood in the hidden one.
     await act(async () => page.setWorkspace('all'));
     await act(async () => page.receive(closed('c'), Object.values(WS), [WS.shop]));
     expect([
@@ -776,7 +776,7 @@ describe('a card that closes with something written for it', () => {
       shows(undefined, 'Blue, please', WS.studio),
       shows(undefined, 'Blue, please', WS.shop),
       shows(undefined, 'Blue, please', null),
-    ]).toEqual([true, true, false, false]);
+    ]).toEqual([true, false, false, false]);
     await act(async () => queue().onToggleSelectMode());
     expect(notSent()).toBeNull();
     await act(async () => queue().onToggleSelectMode());

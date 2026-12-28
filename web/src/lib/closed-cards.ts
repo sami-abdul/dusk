@@ -44,8 +44,11 @@ export function askForCards(ids: Iterable<string>, onPage: ReadonlySet<string>):
         const found = new Map<string, Asked>([...gone.map((id) => [id, 'gone'] as const), ...cards.map((card) => [card.id, card] as const)]);
         take(some, question, (id) => found.get(id) ?? 'hidden');
       },
-      // What the server said before still counts.
-      () => take(some, question, (id) => answers.get(id) ?? 'failed')
+      // What the server said before still counts, but a group that was hidden then may be back.
+      () => take(some, question, (id) => {
+        const before = answers.get(id);
+        return !before || before === 'hidden' ? 'failed' : before;
+      })
     );
   }
 }

@@ -570,6 +570,9 @@ describe('what "Not sent" lists of a closed card', () => {
     expect([listed(), notSent[0].title]).toEqual([[SENT], 'About sent']);
     // The words are still in the browser.
     expect(box('typed')).toEqual(['Defer this', undefined]);
+    // It may have stood last in a group that is hidden now.
+    await showScoped({ workspaces: [], contextVisibility: { contexts: [], hiddenContextIds: ['another'], hiddenWorkspaceIds: [] } } as unknown as GroupScope, open);
+    expect(listed()).toEqual([]);
   });
 
   it('is all of it when the server cannot say, and nothing while a group is hidden, because the card may stand there', async () => {
@@ -643,9 +646,15 @@ describe('what "Not sent" lists of a closed card', () => {
     server = () => Promise.resolve({ cards: [], gone: [] });
     await showScoped(scope('cedar'), open);
     expect([listed(), questions.length, hasUnsentComposerInput()]).toEqual([[], 2, false]);
-    server = has(...moved);
+    // The group is back, and the server cannot say.
+    server = noAnswer;
     await showScoped(scope(), open);
     expect([listed(), questions.length]).toEqual([[SENT, TYPED], 3]);
+    await showScoped(scope('cedar'), open);
+    expect([listed(), questions.length]).toEqual([[], 4]);
+    server = has(...moved);
+    await showScoped(scope(), open);
+    expect([listed(), questions.length]).toEqual([[SENT, TYPED], 5]);
   });
 
   it('asks about more than a hundred cards in several questions', async () => {
