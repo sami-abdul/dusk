@@ -1,0 +1,65 @@
+## ADDED Requirements
+
+### Requirement: A Look Searches Chats Mail And Notes
+With the agreement for connected tools, a look SHALL search the messages of WhatsApp on the Mac, Slack, Missive, Outlook and the notes that Dusk reads on this computer, of any age. An opened chat message SHALL come with up to ten messages before and ten after it, and an opened mail with the others of its conversation. A look SHALL NOT write, send or mark anything as seen, and SHALL NOT ask a service for a wider access. Where a computer has no WhatsApp, no such account or no notes, there SHALL be no such place, and nothing SHALL say so.
+
+#### Scenario: A text from long ago
+- **WHEN** the person wrote the text for Kim in WhatsApp 5,000 messages ago
+- **THEN** a search for its words finds it, and the opened entry has the messages around it
+
+#### Scenario: A voice note
+- **WHEN** a voice note without a text stands next to the opened message
+- **THEN** the entry says that a voice note could not be read
+
+#### Scenario: A computer without them
+- **WHEN** no chat, mail account or notes are there
+- **THEN** a look stays in the thread, and the card names none of them
+
+### Requirement: Only What The Person Chose And Whose It Is
+A look SHALL search only WhatsApp chats that the person chose, only Slack channels that Dusk is in, and only notes that Dusk shows as conversations. What Dusk would file under another client than the card's, or under a hidden group, SHALL never appear, neither as a hit nor opened. What names no client SHALL count as nobody's and may appear. An account that the person gave to certain groups SHALL be searched only for cards of these groups. The choice SHALL be read anew for every search and every opened entry.
+
+#### Scenario: A chat that was not chosen
+- **WHEN** WhatsApp holds the words only in a chat that the person did not choose
+- **THEN** no hit names that chat
+
+#### Scenario: A chat of another client
+- **WHEN** the card belongs to Northwind and the words stand in a chat that Dusk files under Contoso
+- **THEN** that chat does not appear, also when it is asked for by its key
+
+#### Scenario: A chat taken out meanwhile
+- **WHEN** the person takes a chat out of their choice while a look goes on
+- **THEN** the look finds nothing in it any more
+
+### Requirement: Who Wrote It
+The person's own messages SHALL count as theirs, and everybody else's as somebody else's with the name that Dusk shows. A mail SHALL count as the person's only when their mailbox says that they sent it, whatever its sender line says. A quoted or forwarded mail SHALL belong to whoever wrote it first, SHALL NOT count as the words of the one who sent it on, and SHALL never count as the person's.
+
+#### Scenario: A quoted text in a reply
+- **WHEN** Kim answers a mail and the text of Lee stands quoted below
+- **THEN** the opened entry has Kim's own words under Kim, and the quote under Lee
+
+#### Scenario: A mail with the person's address as its sender
+- **WHEN** a mail in the inbox names the person's own address as its sender
+- **THEN** its text is not offered as the person's
+
+### Requirement: Codes And Passwords Of Chats Stay Out
+A one-time code, a password and a link that signs somebody in SHALL go to no plan, in a hit as well as in an opened entry. A message that comes after somebody else's question for a password, a key, a code or a sign-in SHALL stay out whoever wrote it, also when it does not name what it is. A place SHALL look at what stood before a message before it shows any words of it.
+
+#### Scenario: A code from a bank
+- **WHEN** a message says "482 913 is your code for Northwind Bank"
+- **THEN** no question to a plan holds the number
+
+#### Scenario: A password without a name
+- **WHEN** Lee asked "what's the password for the shop?" and Kim answered "harbour-7-lamp"
+- **THEN** neither a hit nor an opened entry has the answer
+
+### Requirement: A Slow Service Holds Nothing Up
+Where a service cannot search by words, Dusk SHALL read it back in parts, the likeliest first, and SHALL keep what it has read for later searches. It SHALL leave the greater part of what the service allows to the sync of the Inbox. While a place is still reading, the look SHALL use what it already has, SHALL say on the card that it goes on, and SHALL NOT end with "not there". When a service asks to wait, the look SHALL wait that long and go on where it stopped. A place that cannot be read SHALL end nothing but its own part of the look.
+
+#### Scenario: Slack asks to wait
+- **WHEN** Slack answers a page with "wait a minute"
+- **THEN** the look waits a minute and goes on with that page
+- **AND** the pages before it are not read again
+
+#### Scenario: A Mac that refuses the file
+- **WHEN** macOS does not let Dusk read WhatsApp's file
+- **THEN** the look goes on without it, and the card says that WhatsApp could not be read
