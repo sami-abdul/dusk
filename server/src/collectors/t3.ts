@@ -4036,16 +4036,44 @@ const HELD_BATCH_LIMIT = 250;
 const HELD_MAX_PAGES = 20;
 const HELD_MSG_CHUNK = 100;
 
+const NOT_AUTOMATED = `message_id NOT LIKE 'scheduled-task-message:%' AND COALESCE(json_extract(payload_json, '$.scheduledTaskId'),
+  json_extract(payload_json, '$.senderThreadId'), json_extract(payload_json, '$.linkedSender'),
+  json_extract(payload_json, '$.idleCompaction')) IS NULL`;
+
+/** Match before selecting a page. A receipt spent on an older reply cannot claim a later echo. */
+async function dispatchedForReading(config: RuntimeConfig, thread: string, receipts: DispatchedReplyRecord[]) {
+  const matched: DispatchedReplyRecord[] = [];
+  let pending = receipts;
+  let after = '';
+  while (pending.length) {
+    const page = await runT3Sql<DispatchTurn>(config, `SELECT message_id, role, created_at,
+        json_extract(payload_json, '$.createdBy') AS created_by, json_extract(payload_json, '$.text') AS text
+      FROM orchestration_v2_projection_messages WHERE thread_id = ${thread} AND role = 'user' AND ${NOT_AUTOMATED}
+        AND json_extract(payload_json, '$.createdBy') = 'agent' ${after}
+      ORDER BY created_at, message_id LIMIT 200`, 200, ['message_id', 'role', 'created_at', 'created_by', 'text']);
+    if (page.error) throw new Error('Could not check the replies sent from Dusk.');
+    const found = matchDispatchedReplies(page.rows, pending, false);
+    for (const [i, receipt] of found) matched.push({ ...receipt, messageId: page.rows[i].message_id });
+    if (page.rows.length < 200) break;
+    const spent = new Set(found.values());
+    pending = pending.filter((r) => !spent.has(r));
+    const last = page.rows.at(-1)!;
+    after = `AND (created_at, message_id) > (${sqlId(last.created_at)}, ${sqlId(last.message_id)})`;
+  }
+  return matched;
+}
+
 /** Read the recent conversation plus the person's replies to this ask. Keep the last message
  * of each reply's run, even after many scheduled checks. */
-export async function messagesForReading(config: RuntimeConfig, threadId: string, askId: string, recent: number) {
+export async function messagesForReading(config: RuntimeConfig, threadId: string, askId: string, recent: number, receipts: DispatchedReplyRecord[] = []) {
   if (!isValidThreadId(threadId) || !isMessageId(askId) || !Number.isSafeInteger(recent) || recent <= 0) return null;
-  const thread = sqlId(threadId);
+  const thread = sqlId(threadId)!;
   const ask = sqlId(askId);
-  const person = `role = 'user' AND json_extract(payload_json, '$.createdBy') = 'user'
-          AND message_id NOT LIKE 'scheduled-task-message:%' AND COALESCE(json_extract(payload_json, '$.scheduledTaskId'),
-            json_extract(payload_json, '$.senderThreadId'), json_extract(payload_json, '$.linkedSender'),
-            json_extract(payload_json, '$.idleCompaction')) IS NULL`;
+  const sent = await dispatchedForReading(config, thread, receipts);
+  // Keep the twenty replies and enough earlier replies for the access check, as well as the recent page.
+  const cli = sent.slice(-Math.max(recent, 23)).map(({ messageId }) => sqlId(messageId!));
+  const person = `role = 'user' AND ${NOT_AUTOMATED} AND (json_extract(payload_json, '$.createdBy') = 'user'
+    ${cli.length ? `OR message_id IN (${cli.join(',')})` : ''})`;
   const rows = await runT3Sql<{ message_id: string; person: number }>(config, `WITH words AS (
       SELECT message_id, created_at, role, json_extract(payload_json, '$.runId') AS run,
         ${person} AS person
@@ -4067,7 +4095,7 @@ export async function messagesForReading(config: RuntimeConfig, threadId: string
   const ids = rows.rows.flatMap(({ message_id }) => message_id && isMessageId(message_id) ? [sqlId(message_id)] : []);
   if (!ids.length) {
     const page = await getThreadTimelineMessagesWithMeta(config, threadId, recent);
-    return page && { ...page, earlier, unknownPrevious: new Set(page.messages.filter(({ role }) => role === 'user').map(({ id }) => id)) };
+    return page && { ...page, messages: markOperatorMessages(page.messages, sent), earlier, unknownPrevious: new Set(page.messages.filter(({ role }) => role === 'user').map(({ id }) => id)) };
   }
   // Earlier agent words are only for checking access requests. They need neither runs nor turn items.
   const replies = rows.rows.filter(({ person }) => Number(person)).map(({ message_id }) => sqlId(message_id));
@@ -4093,7 +4121,7 @@ export async function messagesForReading(config: RuntimeConfig, threadId: string
     }
   }
   const batch = await readTimelineBatch(config, threadId, ids.length, undefined, undefined, false, ids.join(','));
-  return batch && { messages: batch.messages.reverse(), activeRun: batch.activeRun, partial: batch.partial, earlier, unknownPrevious };
+  return batch && { messages: markOperatorMessages(batch.messages.reverse(), sent), activeRun: batch.activeRun, partial: batch.partial, earlier, unknownPrevious };
 }
 
 async function readTimelineBatch(

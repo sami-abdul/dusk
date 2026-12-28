@@ -665,6 +665,31 @@ describe('what the page shows of it', () => {
     box.store.updateCardMetadata(card.id, { ...metadata, answeredDecisions: { askMessageId, revisions: { ...revisions, [index]: at },
       ...(text ? { items: { ...items, [index]: { choice: 'override', text, answeredAt: at, itemHash, itemNumber: index + 1 } }, held } : { items, held: { ...held, [index]: at } }) } });
   };
+  it.each(['The PIN of the till.', 'The PIN the bank sent to you.', 'The six-digit code from your phone.', 'The door code.', 'The key for the till.',
+    'The password of the till.', 'Your passcode.', 'The shop credentials.', 'The API token.'])('keeps the typed answer to %s out of both copies', async (ask) => {
+    for (const text of ['4815', 'It is 4815.', 'cedar and clover']) {
+      const box = inbox();
+      const body = 'Needs operator: 1. ' + ask + (text === '4815' ? ' ' : '\n') + '2. ' + COLOUR;
+      box.thread('shop', [body, ['person', '[Re: ' + ask + ']\n1. Answer: ' + text], 'Thanks.']);
+      const card = box.file({ body, summary: ask, items: [rule(ask), rule(COLOUR)] });
+      does(box, card, { index: 0, text });
+      await box.look();
+      const { prompt, messages } = box.asked[0].question;
+      expect(prompt).toContain('"answered":true');
+      expect(prompt).not.toMatch(/4815|cedar/);
+      expect(messages[1].text).toBe('[redacted]');
+    }
+  });
+
+  it.each(['Review the code for the checkout?', 'Merge the branch with the new key colours?', 'Pin the post to the top?',
+    'Which token colours for the button?', 'Shall I rotate the key?', 'Login'])('keeps the answer to %s', (ask) => {
+    const q = askQuestion(conversation(ask, ['person', 'yes']), 'message-0', [rule(ask)], {
+      answers: { 0: { text: 'yes', answeredAt: '2026-12-24T14:05:00Z' } },
+    })!;
+    expect(q.prompt).toContain('"answered":"yes"');
+    expect(q.messages[1].text).toBe('yes');
+  });
+
   /** The agent writes on, and the plan reads it all again. */
   const readsAgain = async (box: Inbox, body: string, reading: Parameters<Inbox['says']>[0]) => {
     box.thread('shop', [body, 'I look at the prices meanwhile.']);
