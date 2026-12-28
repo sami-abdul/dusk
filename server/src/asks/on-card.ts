@@ -119,7 +119,7 @@ export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = fal
   const rules = asksOf(card);
   const asks = all.length ? all : rules;
   const [marks, ruleMarks] = [asks, rules].map(marksOf);
-  const guesses = reading.marks ?? ruleMarks;
+  const guesses = reading.marks ?? (reading.ofRules.length === marks.length ? marks : ruleMarks);
   const foundMarks = reading.items.map(foundMark);
   const says = whatSays(card.body);
   const isHere = (place: number) => reading.askedIn[place] === card.askMessageId && says({ reading: reading.items[place].reading });
@@ -131,6 +131,15 @@ export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = fal
   const meant = marks.map((mark) => reading.ofRules[guesses.indexOf(mark)] ?? []);
   const homes = new Map<number, number>();
   for (let index = own.length; index < all.length; index += 1) if (foundMarks.includes(marks[index])) homes.set(foundMarks.indexOf(marks[index]), index);
+  // An answer may have arrived since the reading began. A quote that still includes that part
+  // cannot replace a different part of the same sentence.
+  for (const index of all.keys()) {
+    const part = all[index].reading?.quote;
+    if (!answered[index] || !part) continue;
+    for (const place of meant[index]) {
+      if (!homes.has(place) && isHere(place) && loose(reading.items[place].reading!.quote).text.includes(loose(part).text)) homes.set(place, index);
+    }
+  }
   for (const index of waitingFirst(all.keys(), answered)) {
     if ([...homes.values()].includes(index)) continue;
     const free = meant[index].filter((place) => !homes.has(place));
@@ -149,6 +158,9 @@ export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = fal
     const place = placeOf(index);
     if (place === undefined || answered[index] || !isHere(place) || isSecret(place) || asksForSecret(asks[index].ask)) return undefined;
     const read = reading.items[place];
+    // A fallback to the entire line cannot undo an earlier split.
+    if (had?.reading && read.ask === asks[index].ask && had.reading.quote !== read.reading!.quote &&
+      loose(read.reading!.quote).text.includes(loose(had.reading.quote).text)) return undefined;
     return (meant[index].length < 2 && saysNoMore(read, asks[index])) || (had && substanceOf(had) === substanceOf(read)) ? undefined : place;
   };
   const items: LaidReading['items'] = {};
