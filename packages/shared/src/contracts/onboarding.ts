@@ -116,6 +116,8 @@ export interface MaintenanceConsent {
   sorting?: true;
   /** The person agreed to look for missed questions in finished runs. */
   discovery?: true;
+  /** The person agreed that the plan searches the tools they connected for what a request leaves out. */
+  looking?: true;
 }
 
 export interface OnboardingPreferences {

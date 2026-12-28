@@ -4,7 +4,7 @@ import { numberedMessages, type Sentence, type SentMessage } from '../asks/quest
 import { hidesSomething, holdsMost, isMasked, loose, SentText, touches, wholeText } from '../asks/words.js';
 import { withoutLinksAndKeys } from '../services/automation-llm.js';
 import type { AtOnceAnswer } from '../services/ask-at-once.js';
-import { MOST_HITS, PlaceUnread, type LookMessage, type LookPlace, type Writer } from './places.js';
+import { MOST_HITS, NoLongerAgreed, PlaceUnread, type LookMessage, type LookPlace, type Writer } from './places.js';
 import { stepQuestion, type Done, type Entry, type Need, type OpenedMessage, type StepAnswer } from './question.js';
 import { cleanOf, searchWords } from './words.js';
 
@@ -26,8 +26,8 @@ export interface FoundPiece {
 export type LookEnd =
   /** `finished`: it can be sent or used as it stands. Else it only says what is to be asked or told. */
   | { is: 'found'; finished: boolean; pieces: FoundPiece[] }
-  /** `searched` and `unread` are names of places other than the thread. */
-  | { is: 'not there'; searched: string[]; unread: string[] };
+  /** `searched` and `unread` are names of places other than the thread. `incomplete` are opened entries of which a part could not be read. */
+  | { is: 'not there'; searched: string[]; unread: string[]; incomplete: { entry: string; what: string }[] };
 
 /** The look cannot go on now. The same one goes on later from where it stood. */
 export class LookWaits extends Error {
@@ -166,7 +166,7 @@ export class Look {
     const { searches } = this;
     if (!searches.length) return false;
     return searches.every(({ hits, more }) => !hits.length && !more) ? new Set(searches.map(({ find }) => sameWords(find))).size > 1
-      : this.opened.size > 0 && new Set(searches.map(({ find }) => sameWords(find))).size > 1;
+      : [...this.opened.values()].some(({ incomplete }) => !incomplete) && new Set(searches.map(({ find }) => sameWords(find))).size > 1;
   }
 
   /** The end without anything. While another place could not be read, it is tried again first. */
@@ -179,6 +179,7 @@ export class Look {
     const others = this.places.filter(({ id }) => id !== THREAD);
     return {
       is: 'not there', unread: others.filter(({ id }) => this.unread.has(id)).map(({ name }) => name),
+      incomplete: [...new Map([...this.opened.values()].flatMap(({ entry, title, incomplete }) => (incomplete ? [[entry, { entry: title ?? entry.place.name, what: incomplete }] as const] : []))).values()].slice(0, 3),
       searched: others.filter(({ id }) => !this.unread.has(id) && this.done.some((one) => ('find' in one ? one.place.id === id : one.messages.some(({ entry }) => entry.place.id === id)))).map(({ name }) => name),
     };
   }
@@ -186,8 +187,9 @@ export class Look {
   /** The steps that "not there" needs and that the plan did not take. */
   private async goOn(signal: AbortSignal): Promise<boolean> {
     let isNew = false;
-    if (!this.opened.size) {
-      const best = this.searches.flatMap(({ place, hits }) => hits.slice(0, 3).map(({ key }) => this.entry(place, key)));
+    if (![...this.opened.values()].some(({ incomplete }) => !incomplete)) {
+      const seen = new Set([...this.opened.values()].map(({ entry }) => entry));
+      const best = this.searches.flatMap(({ place, hits }) => hits.filter(({ key }) => !seen.has(this.entry(place, key))).slice(0, 3).map(({ key }) => this.entry(place, key)));
       isNew = await this.open(best.slice(0, 5), signal);
     }
     const tried = new Set(this.searches.map(({ find }) => sameWords(find)));
@@ -234,6 +236,7 @@ export class Look {
       return await inTime(read, signal, this.placeMs);
     } catch (error) {
       signal.throwIfAborted();
+      if (error instanceof NoLongerAgreed) throw error;
       const { why, againMs } = error instanceof PlaceUnread ? error : { why: `${place.name} could not be read.`, againMs: undefined };
       if (place.id === THREAD) throw new LookWaits(why, againMs ?? null);
       const now = known ?? { place, tries: 0, againMs, isBroken: true, missed: [] };
@@ -287,11 +290,11 @@ export class Look {
     return isNew;
   }
 
-  private asSent({ id, by, who, at, text: whole, title, url }: LookMessage, entry: Entry): OpenedMessage {
+  private asSent({ id, by, who, at, text: whole, title, url, incomplete }: LookMessage, entry: Entry): OpenedMessage {
     // In the thread each message is an entry, also one that came along with another.
     const own = entry.place.id === THREAD ? this.entry(entry.place, id) : entry;
     const text = cleanOf(whole, by);
-    return { id, by, who, at, text, title: title && withoutLinksAndKeys(title).slice(0, 160), url, entry: own, sent: new SentText(text, this.links, MOST.opened) };
+    return { id, by, who, at, text, title: title && withoutLinksAndKeys(title).slice(0, 160), url, ...(incomplete && { incomplete: withoutLinksAndKeys(cleanOf(incomplete, 'other')).slice(0, 120) }), entry: own, sent: new SentText(text, this.links, MOST.opened) };
   }
 
   private makeRoom(): void {

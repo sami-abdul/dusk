@@ -29,6 +29,8 @@ export interface LookMessage {
   title: string | null;
   /** Where the person can open it. Only https, and never with a key in it. */
   url: string | null;
+  /** What of this entry the place could not read, in words for the person, such as "12 older comments". It is no text of the entry. */
+  incomplete?: string;
 }
 
 /** Somewhere a look can search and read. It never writes and never marks anything as seen. */
@@ -56,7 +58,35 @@ export class PlaceUnread extends Error {
 }
 
 /** The places for one card, without those of another client and of a hidden group. */
-export type PlacesFor = (card: InboxCard) => LookPlace[];
+export interface PlacesFor {
+  (card: InboxCard): LookPlace[];
+  /** Whether a tool is connected that it could search for any card. Only then is the person asked to agree to that. */
+  isConnected?(): boolean;
+}
+
+/** The person took back that their connected tools are searched. The look that did so ends, and what it brought from them goes to no plan any more. */
+export class NoLongerAgreed extends Error {}
+
+/**
+ * The connected tools for a card, as long as `isAgreed`. That is asked again before each search and each opened entry. One of the
+ * tools that fails takes only itself out.
+ */
+export function agreedPlaces(all: readonly PlacesFor[], isAgreed: () => boolean): (card: InboxCard) => LookPlace[] {
+  const agreed = <T>(read: () => Promise<T>): Promise<T> => (isAgreed() ? read() : Promise.reject(new NoLongerAgreed('The connected tools are not searched any more.')));
+  return (card) => (!isAgreed() ? [] : all.flatMap((placesFor) => {
+    try {
+      return placesFor(card);
+    } catch (error) {
+      console.warn('[look] A connected tool could not be asked for its places:', error instanceof Error ? error.message : error);
+      return [];
+    }
+  })).map((place): LookPlace => ({
+    id: place.id, name: place.name, holds: place.holds,
+    search: (words, signal) => agreed(() => place.search(words, signal)),
+    open: (key, signal) => agreed(() => place.open(key, signal)),
+    ...(place.named && { named: (words: string) => place.named!(words) }),
+  }));
+}
 
 /** So many entries of one search go to the plan. */
 export const MOST_HITS = 30;

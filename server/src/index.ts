@@ -19,6 +19,7 @@ import { isInOnePiece, withReading } from './asks/on-card.js';
 import { ANSWER_SCHEMA, answerValidator as askValidator, asWritten, type ThreadMessage } from './asks/question.js';
 import { endingSchema, endingValidator, type ReadEnding } from './asks/endings.js';
 import { AskReader, type ReadAskWithPlan } from './asks/reader.js';
+import { agreedPlaces, type PlacesFor } from './look/places.js';
 import { PlanAtOnce, type NotAsked } from './services/ask-at-once.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import { SIGN_IN_ANSWERS } from './t3-host/sign-ins.js';
@@ -922,6 +923,9 @@ export async function createApp(opts?: {
     },
   });
   sync.answers = answers;
+  // Where a look for what a request leaves out can search beside the thread. Each connected tool adds one line here.
+  const connectedPlaces: PlacesFor[] = [];
+  const connected = agreedPlaces(connectedPlaces, () => automation.mayLook);
   const asks = new AskReader({
     store,
     endings: {
@@ -2738,6 +2742,7 @@ export async function createApp(opts?: {
     withoutT3: () => withoutT3(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
+  automation.canLook = () => connectedPlaces.some((places) => places.isConnected?.() ?? true);
   planAtOnce = new PlanAtOnce({ config, store, automation });
   const commsTurns = new CommsTurns({
     store,
@@ -2809,21 +2814,22 @@ export async function createApp(opts?: {
   app.patch('/api/automation/settings', async (req, reply) => {
     // Any change to the plan names the T3 profile the page listed it under, and is saved only while
     // that is still the profile on disk. `sorting` says that the page named what sorting the work sends.
-    const { profile, sorting, discovery, ...patch } = automationSettingsPatch
+    const { profile, sorting, discovery, looking, ...patch } = automationSettingsPatch
       .extend({
         profile: z.string().min(1).max(200).optional(),
         sorting: z.literal(true).optional(),
         discovery: z.literal(true).optional(),
+        looking: z.literal(true).optional(),
       }).parse(req.body);
     if (touchesPlan(patch) && !profile) {
       return reply.code(400).send({ ok: false, error: 'Reload Settings and pick the plan again: this request did not say which T3 profile its plans came from.' });
     }
     try {
-      const settings = automation.update(patch, { profile, sorting, discovery });
+      const settings = automation.update(patch, { profile, sorting, discovery, looking });
       if (!settings.enabled || !automation.planInUse()) asks.forget();
       if (touchesPlan(patch)) {
         const plan = automation.planInUse();
-        onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }), ...(settings.discovery && { discovery: true }) });
+        onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }), ...(settings.discovery && { discovery: true }), ...(settings.looking && { looking: true }) });
         if (plan) commsTurns.look();
       }
       configureAutomationTimer();
@@ -2883,7 +2889,7 @@ export async function createApp(opts?: {
       const maintenance = consent && consent.profile === t3ProfileOnDisk(config) ? maintenanceToAutomationPatch(consent.plan) : null;
       if (maintenance) {
         // Recorded under the profile just checked, not one read from disk a moment later.
-        automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile, sorting: consent!.sorting, discovery: consent!.discovery });
+        automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile, sorting: consent!.sorting, discovery: consent!.discovery, looking: consent!.looking });
         configureAutomationTimer();
         commsTurns.look();
       } else {

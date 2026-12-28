@@ -645,6 +645,8 @@ export interface AutomationSettingsState {
   /** The person agreed that the plan in use also sorts their work: see `MaintenanceConsent.sorting`. */
   sorting: boolean;
   discovery?: boolean;
+  /** Whether they agreed that it searches the tools they connected. Left out while none of them can be searched. */
+  looking?: boolean;
 }
 
 export interface AutomationSuggestedPlan {
