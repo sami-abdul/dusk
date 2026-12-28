@@ -44,7 +44,7 @@ describe('addresses', () => {
       const service = SIGN_IN_SERVICES[id];
       expect(serviceAddress(service.resource, service)).toBe(service.resource);
       expect(service.scopes.join(' ')).not.toMatch(/write|admin|manage|create|delete/);
-      for (const tool of Object.keys(service.tools)) expect(tool).toMatch(/^(list|get|search|atlassianUserInfo$|workitem$|module$|member$|workspace$|project$)/i);
+      for (const tool of Object.keys(service.tools)) expect(tool).toMatch(/^(list|get|search|atlassianUserInfo$|workitem$|workitem_comment$|module$|member$|workspace$|project$)/i);
     }
   });
 

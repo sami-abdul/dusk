@@ -120,13 +120,16 @@ function timeUntil(text: string | null, nowMs: number): number {
  * How long the service asks to wait: `Retry-After`, or else the time until the last of its limits that
  * are used up starts again. An hour at most.
  */
-export function askedWaitMs(headers: Headers, nowMs: number): number | null {
+export function askedWaitMs(headers: Headers, nowMs: number, status?: number): number | null {
   const resets = [...headers].map(([name, value]) => {
     const limit = LIMIT_RESET.exec(name)?.[1];
     return limit && headers.get(`${limit}remaining`)?.trim() === '0' ? timeUntil(value, nowMs) : 0;
   });
   const ms = timeUntil(headers.get('retry-after'), nowMs) || Math.max(0, ...resets);
-  return ms > 0 ? Math.min(ms, MAX_WAIT_MS) : null;
+  if (ms > 0) return Math.min(ms, MAX_WAIT_MS);
+  // A service may report an exhausted quota without giving the next reset time.
+  if (status === 403 && [...headers].some(([name, value]) => /^(?:x-)?ratelimit-(?:[a-z]+-)*remaining$/.test(name) && value.trim() === '0')) return USUAL_WAIT_MS;
+  return null;
 }
 
 /** The problem a status names by itself, or null when the body has to say. */
