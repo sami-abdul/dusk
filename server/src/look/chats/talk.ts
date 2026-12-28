@@ -1,0 +1,100 @@
+import { asksForAccessBefore } from '../../asks/reading.js';
+import { withoutSecrets } from '../../answers/question.js';
+import { MOST_HITS, type LookHits, type LookMessage, type LookPlace, type Writer } from '../places.js';
+import { NAMES_A_SECRET, searchWords, wordsAround } from '../words.js';
+import { withoutSignInLinks } from './links.js';
+
+/**
+ * What chats, mail and notes have in common: messages in a conversation. A source says which of them hold some words and what
+ * stands around one. What of it may go to a plan is decided here, the same for all of them.
+ */
+
+export interface Line {
+  id: string;
+  by: Writer;
+  who: string | null;
+  at: string | null;
+  text: string;
+  /** What of it could not be read, in words for the person. */
+  incomplete?: string;
+}
+
+/** A piece of a conversation, the oldest line first. */
+export interface Talk {
+  title: string | null;
+  url: string | null;
+  lines: Line[];
+}
+
+/** `held`: which of the words it holds, also in the name of its conversation. */
+export interface Found { key: string; at: string | null; held: readonly string[] }
+
+export interface TalkSource {
+  /** `again` is there while the source is still reading: it has more to say then. */
+  find(words: readonly string[], signal: AbortSignal): Promise<{ found: Found[]; more: boolean; again?: { ms: number } }>;
+  /** Each of these messages with at least `LINES_BEFORE` lines before it, as far as there are any. `at` is its index. One that is gone is left out. */
+  read(keys: readonly string[], signal: AbortSignal): Promise<Map<string, { talk: Talk; at: number }>>;
+}
+
+/** So many lines before and behind an opened message come along. */
+export const LINES_AROUND = 10;
+/** So many lines before each one that goes out are looked at for a question for a password. */
+export const LINES_BEFORE = 2 * LINES_AROUND;
+
+/**
+ * A line as it may go out, or null. What follows a question for a password, a key or a sign-in stays here, whoever wrote it:
+ * in a chat each side asks and answers. Where a line before it only speaks of a password, a word that stands alone stays here.
+ */
+function mayGo(lines: readonly Line[], at: number): Line | null {
+  const before = lines.slice(Math.max(0, at - LINES_AROUND), at).map(({ text }) => text);
+  if (asksForAccessBefore(before)) return null;
+  const line = lines[at];
+  const text = withoutSignInLinks(line.text);
+  return { ...line, text: before.some((one) => NAMES_A_SECRET.test(one)) ? withoutSecrets(text, true) : text };
+}
+
+/** Entries that hold more of the rare words first, and of two alike the newer one. */
+export function bestOf(found: readonly Found[]): { best: Found[]; heldBy: Record<string, number> } {
+  const heldBy: Record<string, number> = {};
+  for (const { held } of found) for (const word of held) heldBy[word] = (heldBy[word] ?? 0) + 1;
+  const worth = ({ held }: Found) => held.reduce((sum, word) => sum + 1 / Math.log2(2 + heldBy[word]), 0);
+  const best = found.map((one) => ({ one, worth: worth(one) }))
+    .sort((a, b) => b.worth - a.worth || (Date.parse(b.one.at ?? '') || 0) - (Date.parse(a.one.at ?? '') || 0)).map(({ one }) => one);
+  return { best: best.slice(0, MOST_HITS), heldBy };
+}
+
+/** `shows`: what comes along with an opened message, the lines next to it or all of its conversation. */
+export function talkPlace(place: Pick<LookPlace, 'id' | 'name' | 'holds'>, source: TalkSource, shows: 'around' | 'whole'): LookPlace {
+  return {
+    ...place,
+    async search(find, signal): Promise<LookHits> {
+      const words = searchWords(find);
+      if (!words.length) return { hits: [], heldBy: null, more: false };
+      const { found, more, again } = await source.find(words, signal);
+      const { best, heldBy } = bestOf(found);
+      const read = await source.read(best.map(({ key }) => key), signal);
+      return {
+        hits: best.flatMap(({ key, held }) => {
+          const { talk, at } = read.get(key) ?? {};
+          const line = talk && mayGo(talk.lines, at!);
+          return line ? [{ key, title: talk.title, by: line.by, who: line.who, at: line.at, around: wordsAround(line.text, held, line.by) }] : [];
+        }),
+        heldBy: { ...Object.fromEntries(words.map((word) => [word, 0])), ...heldBy }, more: more || found.length > best.length,
+        ...(again && { againMs: again.ms }),
+      };
+    },
+    async open(key, signal): Promise<LookMessage[]> {
+      const { talk, at = 0 } = (await source.read([key], signal)).get(key) ?? {};
+      if (!talk || !mayGo(talk.lines, at)) return [];
+      const [from, to] = shows === 'whole' ? [0, talk.lines.length] : [Math.max(0, at - LINES_AROUND), at + LINES_AROUND + 1];
+      const messages = talk.lines.flatMap((_, index): LookMessage[] => {
+        const line = index >= from && index < to ? mayGo(talk.lines, index) : null;
+        return line ? [{ ...line, title: talk.title, url: talk.url }] : [];
+      });
+      if (shows === 'around') return messages;
+      // A long conversation may not fit into one step, so the mail that was asked for comes first, and then the newest ones.
+      const own = messages.findIndex(({ id }) => id === talk.lines[at].id);
+      return [messages[own], ...messages.filter((_, index) => index !== own).reverse()];
+    },
+  };
+}

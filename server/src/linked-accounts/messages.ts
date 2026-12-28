@@ -17,6 +17,7 @@ export const messageServices = {
   missive: 'https://public.missiveapp.com/v1/',
   'outlook-zoho': 'https://graph.microsoft.com/v1.0/me/',
 };
+export type MessageServiceId = Provider;
 export function refused(id: Provider, res: LinkedHttpResponse) {
   return res.status === 401 || (id === 'slack' &&
     slackProbeVerdict(JSON.stringify(res.body)).kind === 'auth');

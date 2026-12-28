@@ -30,11 +30,18 @@ export function placeOfWord(text: string, word: string): number {
 }
 export const holdsWord = (text: string, word: string): boolean => placeOfWord(text, word) >= 0;
 
+/** SQLite makes only A to Z small, so a word with another letter is looked for in each form that a sentence can have. */
+export const formsOf = (word: string): string[] => {
+  const ascii = (words: string) => words.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  return [...new Set([word, ascii(word[0].toUpperCase() + word.slice(1)), ascii(word.toUpperCase())])];
+};
+
 /** "Your code is 482 913", "verification code: 482913", "482913 is your login code" */
 const CODE = String.raw`(?:[A-Z]{1,3}-)?\d(?:[\s-]?\d){3,7}`;
 const CODE_AFTER = new RegExp(String.raw`(\b(?:codes?|passcode|pin|otp|2fa|tan)\b[^\n\d]{0,40}?)(?<![\d.,])${CODE}(?![\d.,]?\d)`, 'gi');
 const CODE_BEFORE = new RegExp(String.raw`(?<![\d.,-])${CODE}(?![\d.,]?\d)(?=[^\n\d]{0,30}\b(?:code|passcode|pin|otp|tan)\b)`, 'gi');
-const NAMES_A_SECRET = /passwor[dt]|passphrase|passcode|kennwort|\b(?:pin|otp|token|secret)\b/i;
+/** Whether a line speaks of a password, so that one can stand in it or below it. */
+export const NAMES_A_SECRET = /passwor[dt]|passphrase|passcode|kennwort|\b(?:pin|otp|token|secret)\b/i;
 const HIDDEN = '[redacted]';
 
 /**

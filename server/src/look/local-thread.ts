@@ -2,6 +2,7 @@ import { checkThreadExclusionStatus, markOperatorMessages, messagesOfThread, run
 import type { RuntimeConfig, ThreadMessageItem } from '../types.js';
 import { PlaceUnread } from './places.js';
 import { MOST_READ, REAL_ORDER, type Before, type ThreadSource } from './thread.js';
+import { formsOf } from './words.js';
 
 const UNREAD = () => new PlaceUnread('T3 on this computer could not be read.');
 /** T3's own reader gives so many messages with all their entries at a time. */
@@ -60,8 +61,3 @@ export function localThread(config: RuntimeConfig, threadId: string, receipts: r
 }
 
 const sqlText = (words: string) => `'${words.replaceAll("'", "''")}'`;
-/** SQLite makes only A to Z small, so a word with another letter is looked for in each form that a sentence can have. */
-const formsOf = (word: string): string[] => {
-  const ascii = (words: string) => words.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
-  return [...new Set([word, ascii(word[0].toUpperCase() + word.slice(1)), ascii(word.toUpperCase())])];
-};
