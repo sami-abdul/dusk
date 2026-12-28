@@ -295,7 +295,7 @@ describe('a look', () => {
   it('shows the plan what a place had brought before it went away', async () => {
     const slack = readBack([[], [says('t', 'person', TEXT)], ...Array.from({ length: 90 }, () => [])]);
     let isGone = false;
-    const { run } = lookOf([placeOf(THREAD, 'This conversation', [says('b', 'agent', 'I moved WEB-63 to Tuesday.')]),
+    const { run, prompts } = lookOf([placeOf(THREAD, 'This conversation', [says('b', 'agent', 'I moved WEB-63 to Tuesday.')]),
       { ...slack, search: (...all) => (isGone ? Promise.reject(new PlaceUnread('Slack did not answer.', 0)) : slack.search(...all)) }],
     (sent, step) => (step === 1 ? search('Kim production') : sent.hits.some(({ around }) => around.includes('what runs')) ? holds('what runs in production', true)(sent, step) : ABSENT));
     await expect(run()).rejects.toBeInstanceOf(LookWaits);
@@ -303,7 +303,9 @@ describe('a look', () => {
     isGone = true;
     let end;
     for (let at = 0; !end && at < 5; at++) end = await run().catch((error: unknown) => { expect(error).toBeInstanceOf(LookWaits); });
-    expect(end).toMatchObject({ is: 'found', pieces: [{ from: { id: 'slack' } }] });
+    expect(read(prompts.at(-1)!).looked.some(({ hits }) => hits?.some(({ around }) => around.includes('what runs')))).toBe(true);
+    // Nobody can open the message any more, so the card says which place could not be read.
+    expect(end).toMatchObject({ is: 'not there', unread: ['Slack'] });
   });
 
   it('sends no code that stands in the name of an entry', async () => {

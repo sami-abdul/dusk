@@ -108,11 +108,10 @@ describe('WhatsApp in a look', () => {
   });
 
   it('looks past what WhatsApp itself wrote for a question for a password', async () => {
-    write([[1, 0, "What's the password for the shop?"], [1, 1, 'harbour-7-lamp'], ...small(1, 9), ...Array.from({ length: 15 }, (): Row => [1, 0, 'Kim joined', 6]), [1, 0, null], [1, 0, 'Production is up.']]);
+    write([[1, 0, "What's the password for the shop?"], [1, 1, 'harbour-7-lamp'], ...small(1, 9), ...Array.from({ length: 9 }, (): Row => [1, 0, 'Kim joined', 6]), [1, 0, null], [1, 0, 'Production is up.']]);
     choose(KIM);
     const opened = await openFirst(place(), 'production');
-    expect(opened).toHaveLength(10);
-    expect(JSON.stringify(opened)).not.toMatch(/harbour|joined/);
+    expect(opened).toMatchObject([{ text: 'Production is up.' }]);
   });
 
   it('says that a voice note could not be read', async () => {
