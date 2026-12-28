@@ -65,6 +65,66 @@ describe('the notes in a look', () => {
     expect((await place().search('shop', never)).hits).toEqual([]);
   });
 
+  const [QUESTION, ANSWER] = ["What's the password for the shop?", 'harbour-7-lamp for production'];
+  const [SENT, RECEIVED] = ['2026-03-02-team-zoho-sent-101500.md', '2026-03-01-team-zoho-inbox-101500.md'];
+  const KIM = 'Kim Sato <kim@northwind.example>';
+  const json = (value: unknown) => `~~~json\n${JSON.stringify(value)}\n~~~`;
+  const quoting = (text: string) => `${ANSWER}\n\nOn Mon, 2 Mar 2026 at 10:00, ${KIM} wrote:\n> ${text}`;
+  const shown = async () => (await place().search('production', never)).hits.length;
+
+  it('counts what the parser of Comms takes out of a mail', async () => {
+    for (const [text, hits] of [[quoting(QUESTION), 0], [quoting('Hello'), 1], [json({ htmlContent: `<p>${ANSWER}</p><blockquote>${QUESTION}</blockquote>` }), 0]] as const) {
+      write(SENT, mail(ROBIN, text));
+      expect(await shown()).toBe(hits);
+    }
+    write(SENT, mail(ROBIN, `${json({ subject: 'Shop', htmlContent: `<p>${QUESTION}</p>` })}\n\n${json({ subject: 'Shop', htmlContent: `<p>${ANSWER}</p>` })}`));
+    expect(await shown()).toBe(0);
+  });
+
+  it('counts a mail without a word, and one of which the note has no words', async () => {
+    write(SENT, mail(ROBIN, ANSWER, { subject: 'Terms' }));
+    expect(await shown()).toBe(1);
+    write(RECEIVED, mail(KIM, json({ content: null }), { to: ROBIN, subject: 'Re: Terms' }));
+    expect(await place().search('production', never)).toMatchObject({ hits: [], incomplete: 'the older messages' });
+  });
+
+  it('takes notes of one thread for one conversation, whatever their subjects are', async () => {
+    const threaded = (text: string, thread: string) => text.replace('Subject:', `Thread ID: ${thread}\nSubject:`);
+    for (const [thread, hits] of [['71234', 0], ['99999', 1]] as const) {
+      write(SENT, threaded(mail(ROBIN, ANSWER, { subject: 'Shop launch' }), '71234'));
+      write(RECEIVED, threaded(mail(KIM, QUESTION, { to: ROBIN, subject: 'Hours' }), thread));
+      expect(await shown()).toBe(hits);
+    }
+  });
+
+  it('counts the subject of each message of Missive', async () => {
+    const messages = (subject: string) => json({ messages: [
+      { id: '1', subject, body: '', delivered_at: 1_770_000_000, from_field: { address: 'kim@northwind.example' } }, { id: '2', subject: 'Shop', body: ANSWER, delivered_at: 1_770_000_100, from_field: { address: 'me@studio.example' } },
+    ] });
+    for (const [subject, hits] of [[QUESTION, 0], ['Shop', 1]] as const) {
+      write('2026-03-02-shop-missive-101500.md', `---\ntitle: "Shop"\nsource: missive\n---\n\n${messages(subject)}\n`);
+      expect(await shown()).toBe(hits);
+    }
+  });
+
+  it.each([
+    ['bccAddress', 0], ['toRecipients', 0], ['cc_fields', 0], ['topic', 1], ['total', 1],
+  ])('goes by everybody in a field for recipients: %s', async (field, hits) => {
+    write(SENT, mail(ROBIN, json({ htmlContent: `<p>${ANSWER}</p>`, [field]: [{ address: 'lee@contoso.example' }] })));
+    expect(await shown()).toBe(hits);
+  });
+
+  it('keeps back what somebody of another client wrote in a chat that names none, and what answers them', async () => {
+    const lines = (text: string) => [`[2026-03-01 09:00:00 +00:00] [id A1] Lee Contoso: ${text}`, `[2026-03-01 09:01:00 +00:00] [id A2] Kim Sato: ${ANSWER}`];
+    chat('2026-03-01-shop-whatsapp.md', lines('Production is up.'));
+    expect(await shown()).toBe(1);
+    chat('2026-03-01-shop-whatsapp.md', lines(QUESTION));
+    expect(await shown()).toBe(0);
+    fs.rmSync(path.join(vaultDir, 'meetings', '2026-03-01-shop-whatsapp.md'));
+    chat('2026-03-01-northwind-shop-whatsapp.md', lines('Production is up.'));
+    expect(await shown()).toBe(2);
+  });
+
   it('shows no chat that Comms files under another group, whatever its title says', async () => {
     write('2023-03-01-kim-sato-whatsapp.md', '---\ntitle: "Northwind on WhatsApp"\n---\n\n[2023-03-01 09:00:00 +00:00] [id A1] Kim Sato: Production is up.\n');
     const workspaces = ['northwind', 'whatsapp'].map((id) => ({ id, commsFilePatterns: [id] }));

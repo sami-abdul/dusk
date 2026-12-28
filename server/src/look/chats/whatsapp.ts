@@ -2,7 +2,7 @@ import { WHATSAPP_MEDIA_LABELS, type WhatsAppChat } from '@dusk/shared/whatsapp'
 import type { WhatsAppMessageKey, WhatsAppRead } from '../../adapters/whatsapp-mac.js';
 import type { WhatsAppIntake } from '../../whatsapp/intake.js';
 import { PlaceUnread, type PlacesFor } from '../places.js';
-import { LINES_AROUND, LINES_BEFORE, talkPlace, type Line, type Read } from './talk.js';
+import { ANYWHERE, LINES_AROUND, LINES_BEFORE, talkPlace, type Line, type Read } from './talk.js';
 import type { WhoseIs } from './whose.js';
 
 /** WhatsApp holds its file for a moment, or macOS waits for the person's answer. */
@@ -36,17 +36,20 @@ export function whatsappPlaces(intake: Pick<WhatsAppIntake, 'isChosen' | 'find' 
       async read(keys, signal) {
         const read = valueOf(await intake.around(keys.map(ofKey), mayRead, LINES_BEFORE, LINES_BEHIND, signal));
         const timeOf = (sentAt: string | null | undefined, unknown: number) => Date.parse(sentAt ?? '') || unknown;
-        return new Map(read.map(({ key, chat, messages, at, places }): [string, Read] => [keyOf(key), {
+        return new Map(read.map(({ key, chat, messages, at, places, undated }): [string, Read] => [keyOf(key), {
           at, mayShow: () => intake.isChosen(chat.id) && mayRead(chat), talk: {
             title: chat.kind === 'group' ? `${chat.name} (group)` : chat.name, url: null,
             gaps: [
               ...(at >= LINES_BEFORE ? [{ after: -Infinity, upTo: timeOf(messages[0].sentAt, Infinity) }] : []),
               // One of the same second as the last one can be missing too.
+              // Nobody can say what came before one without a time.
+              ...(undated.length >= LINES_BEFORE || messages[at].sentAt === null ? [ANYWHERE] : []),
               ...(messages.length > at + LINES_BEHIND ? [{ after: timeOf(messages.at(-1)!.sentAt, -Infinity) - 1, upTo: Infinity }] : []),
             ],
-            lines: messages.map(({ fromMe, sender, text, sentAt }, index): Line => ({
+            lines: [...messages.map(({ fromMe, sender, text, sentAt }, index): Line => ({
               id: keyOf({ place: places[index], chatId: chat.id }), by: fromMe ? 'person' : 'other', who: fromMe ? null : sender, at: sentAt, text, ...(text === VOICE_NOTE && { incomplete: 'a voice note' }),
-            })),
+              ...(!fromMe && !whose.mayWrite([chat.name, chat.alias], [sender]) && { isKept: true }),
+            })), ...undated.map((text, index): Line => ({ id: `${chat.id}/undated-${index}`, by: 'other', who: null, at: null, text, isKept: true }))],
           },
         }]));
       },

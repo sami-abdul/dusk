@@ -45,6 +45,10 @@ const CODE_AFTER = new RegExp(String.raw`(\b(?:${CODE_NAME}|passcode|pin|otp|2fa
 const CODE_BEFORE = new RegExp(String.raw`(?<![\d.,-])${CODE}(?![\d.,]?\d)(?=[^\n\d]{0,30}\b(?:${CODE_NAME}|passcode|pin|otp|tan)\b)`, 'gi');
 const ANY_CODE = new RegExp(String.raw`(?<![\d.,])${CODE}(?![\d.,]?\d)`, 'g');
 const ONLY_CODE = new RegExp(String.raw`^[^\p{L}\p{N}]*${CODE}[^\p{L}\p{N}]*$`, 'u');
+const FIRST_CODE = new RegExp(String.raw`^([^\p{L}\p{N}]*)${CODE}(?![\d.,]?\d)`, 'u');
+const ENDS_WITH_A_COLON = /:[\s*_]*$/;
+/** Whether a text is nothing but a number that can be a code. */
+export const isOnlyCode = (text: string): boolean => ONLY_CODE.test(text);
 const NAMES_A_CODE = new RegExp(String.raw`\b(?:${CODE_NAME}|passcode|pin|otp|2fa|tan)\b`, 'i');
 /**
  * A message without the codes that stand on another line than the words that name them. Under a subject that names one, that is each
@@ -53,6 +57,13 @@ const NAMES_A_CODE = new RegExp(String.raw`\b(?:${CODE_NAME}|passcode|pin|otp|2f
 export function withoutCodes(text: string, subject: string | null = null): string {
   if (subject && NAMES_A_CODE.test(subject)) return text.replace(ANY_CODE, HIDDEN);
   const lines = text.split('\n');
+  // "Your code for the shop:" says that the next line begins with it, whatever stands behind it.
+  let isNamed = false;
+  lines.forEach((line, at) => {
+    if (!line.trim()) return;
+    if (isNamed) lines[at] = line.replace(FIRST_CODE, `$1${HIDDEN}`);
+    isNamed = ENDS_WITH_A_COLON.test(line) && NAMES_A_CODE.test(line);
+  });
   const filled = lines.flatMap((line, at) => (line.trim() ? [at] : []));
   let place = -1;
   return lines.map((line) => {

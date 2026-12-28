@@ -41,6 +41,11 @@ it('says nothing about colleagues whose domain names no client', () => {
   for (const workspace of ['northwind', 'contoso']) expect(whose({ workspace, groupId: workspace } as InboxCard)!.mayAppear([...names, 'Hours'], colleagues)).toBe(true);
 });
 
+it('lets everybody write in a chat of the card\'s client, and nobody of another client in one that names none', () => {
+  const mayWrite = (chat: string, ...writer: string[]) => whose({ workspace: 'northwind', groupId: 'northwind' } as InboxCard)!.mayWrite([chat], writer);
+  expect([mayWrite('northwind-shop', 'Dana Contoso'), mayWrite('shop', 'Dana Contoso'), mayWrite('shop', 'Dana Reyes', 'Dana Contoso'), mayWrite('shop', 'Dana Reyes'), mayWrite('Shop on WhatsApp', 'Kim Northwind')]).toEqual([true, false, false, true, true]);
+});
+
 it('keeps a conversation of two clients from both, and goes by the name of a tool only where nothing else says whose it is', () => {
   const on = (...names: string[]) => ['northwind', 'contoso', 'whatsapp'].filter((workspace) => whose({ workspace, groupId: workspace } as InboxCard)!.mayAppear(names));
   expect(on('northwind-contoso')).toEqual([]);

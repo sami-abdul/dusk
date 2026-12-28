@@ -51,6 +51,8 @@ export interface LookPlace {
   open(key: string, signal: AbortSignal): Promise<LookMessage[]>;
   /** The keys of the entries that these words name, such as WEB-63 or a link. Dusk opens them before the plan's first step. */
   named?(words: string): string[];
+  /** Whether an entry that it brought may still be shown, by what is chosen and named now. It asks no service. A place without it always says yes. */
+  mayShow?(key: string): boolean;
 }
 
 /** A place that cannot be read now. `why` is for the person, `againMs` when it says so itself. */
@@ -100,6 +102,7 @@ export function agreedPlaces(all: readonly PlacesFor[], isAgreed: () => boolean)
     search: (words, signal) => agreed(() => place.search(words, signal)),
     open: (key, signal) => agreed(() => place.open(key, signal)),
     ...(place.named && { named: (words: string) => place.named!(words) }),
+    ...(place.mayShow && { mayShow: (key: string) => isAgreed() && place.mayShow!(key) }),
   }));
 }
 

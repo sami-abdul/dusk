@@ -105,6 +105,20 @@ describe('WhatsApp in a look', () => {
     expect((await place().search('production', never)).hits).toEqual([]);
   });
 
+  it('keeps back a message without a time, and counts it for all others', async () => {
+    const file = write([[1, 0, "What's the password for the shop?"], ...small(1, 25), [1, 1, 'harbour-7-lamp for production']]);
+    choose(KIM);
+    const undated = (n: number) => {
+      const db = new DatabaseSync(file);
+      db.exec(`UPDATE ZWAMESSAGE SET ZMESSAGEDATE = 780000000 + Z_PK * 60; UPDATE ZWAMESSAGE SET ZMESSAGEDATE = NULL WHERE Z_PK = ${n}`);
+      db.close();
+      return place().search('production', never);
+    };
+    expect((await undated(10)).hits).toHaveLength(1);
+    expect((await undated(1)).hits).toEqual([]);
+    expect(await undated(27)).toMatchObject({ hits: [], incomplete: 'the older messages' });
+  });
+
   it.each([['before', 1], ['behind', 33]])('keeps back messages whose second goes on %s what was read around them', async (_, asked) => {
     const file = write([[1, 1, 'Production is up.'], ...small(1, 32), [1, 1, 'Production is down.']]);
     const db = new DatabaseSync(file);
@@ -113,7 +127,8 @@ describe('WhatsApp in a look', () => {
     db.close();
     choose(KIM);
     const opened = await place().open(`${asked === 1 ? 34 : 1}:${KIM}`, never);
-    expect(opened.map(({ text }) => text)).toEqual([asked === 1 ? 'Production is down.' : 'Production is up.']);
+    // Ten before the last one share their second with the question, and any of them can be the one that came last.
+    expect(opened.map(({ text }) => text)).toEqual(asked === 1 ? [] : ['Production is up.']);
   });
 
   it('shows a chat of another client on no card but theirs, and nothing on a card of a hidden group', async () => {

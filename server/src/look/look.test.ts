@@ -553,3 +553,45 @@ describe('a look', () => {
     expect(look.steps).toBe(0);
   });
 });
+
+describe('what may no longer be shown', () => {
+  /** A chat that the person takes out of Dusk while the look goes on. */
+  const chosen = () => {
+    const state = { isChosen: true };
+    const chat = placeOf('chat', 'Chat', [says('c1', 'person', TEXT)]);
+    return { state, chat: { ...chat, open: async (key: string, signal: AbortSignal) => (state.isChosen ? chat.open(key, signal) : []), mayShow: () => state.isChosen } };
+  };
+
+  it('is in no further question to the plan', async () => {
+    const { state, chat } = chosen();
+    const { prompts, run } = lookOf([placeOf(THREAD, 'Thread', []), chat], (_, step) => {
+      if (step === 2) state.isChosen = false;
+      return step === 1 ? search('production terms') : ABSENT;
+    });
+    expect(await run()).toMatchObject({ is: 'not there' });
+    expect(prompts[1]).toContain('what runs in production');
+    expect(prompts.slice(2).join()).not.toContain('what runs in production');
+    expect(prompts).toHaveLength(3);
+  });
+
+  it('is no end, also when the plan had just named it', async () => {
+    const { state, chat } = chosen();
+    const { prompts, run } = lookOf([placeOf(THREAD, 'Thread', []), chat], (sent, step) => {
+      if (step === 1) return search('production terms');
+      const line = sent.line('what runs in production');
+      if (line === 9999) return sent.hits.length ? open(sent.n('what runs')) : ABSENT;
+      state.isChosen = false;
+      return { ...NOTHING, found: [{ first: line, last: line }], finished: true, state: 'found' };
+    });
+    expect(await run()).toMatchObject({ is: 'not there' });
+    expect(prompts.at(-1)).not.toContain('what runs in production');
+  });
+
+  it('ends the reading of a place as soon as the look has its answer', async () => {
+    let own: AbortSignal | undefined;
+    const slow = { ...placeOf('slow', 'Slow', []), search: async (_: string, signal: AbortSignal) => { own = signal; throw new PlaceUnread('Slow could not be read.'); } };
+    const { run } = lookOf([placeOf(THREAD, 'Thread', [says('m1', 'agent', TEXT)]), slow], (sent, step) => (step === 1 ? search('production terms') : holds('what runs in production', true)(sent, step)));
+    expect(await run()).toMatchObject({ is: 'found' });
+    expect(own?.aborted).toBe(true);
+  });
+});

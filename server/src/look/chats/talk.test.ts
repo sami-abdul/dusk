@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { never } from '../../__tests__/fixtures/chats.js';
 import { agreedPlaces, NoLongerAgreed } from '../places.js';
+import { withoutCodes } from '../words.js';
 import { ANYWHERE, heldIn, talkPlace, type Line, type Talk, type TalkSource } from './talk.js';
 
 /** What holds for each source alike. The first line of a talk is written at second 0, and `at` says another one. */
@@ -48,13 +49,13 @@ describe('what stands before a message', () => {
 
   it('has to be read whole, or the message stays here', async () => {
     const lines = [...chatter(10), ANSWER, ...chatter(4, 20)];
-    expect(await shown(talkOf(lines, { gaps: [{ after: -Infinity, upTo: until(0) }] }))).toEqual([ANSWER]);
-    for (const gap of [{ after: -Infinity, upTo: until(1) }, { after: until(9), upTo: Infinity }, ANYWHERE]) {
+    expect(await shown(talkOf(lines, { gaps: [{ after: -Infinity, upTo: until(0) - 1 }] }))).toEqual([ANSWER]);
+    for (const gap of [{ after: -Infinity, upTo: until(0) }, { after: -Infinity, upTo: until(1) }, { after: until(9), upTo: Infinity }, ANYWHERE]) {
       expect(await search(talkOf(lines, { gaps: [gap] }))).toMatchObject({ hits: [] });
     }
     // What is missing later on, or in another thread, does no harm.
     expect(await shown(talkOf(lines, { gaps: [{ after: until(10), upTo: Infinity }] }))).toEqual([ANSWER]);
-    expect(await shown(talkOf([...chatter(10), { text: ANSWER, strands: ['t'] }], { gaps: [{ after: -Infinity, upTo: until(0), strand: 'other' }] }))).toEqual([ANSWER]);
+    expect(await shown(talkOf([...chatter(10), { text: ANSWER, strands: ['t'] }], { gaps: [{ after: -Infinity, upTo: until(0) - 1, strand: 'other' }] }))).toEqual([ANSWER]);
   });
 
   it('is not known where the end of a text is missing', async () => {
@@ -120,4 +121,70 @@ describe('what may appear', () => {
       await expect(place.open('m0', never)).rejects.toBeInstanceOf(NoLongerAgreed);
     }
   });
+});
+
+describe('what a mail brings', () => {
+  const brings = [{ text: QUESTION }];
+
+  it('counts for that mail and for what stands behind it, also when it does not stand there itself', async () => {
+    expect(await shown(talkOf([{ text: ANSWER, brings }]))).toEqual([]);
+    expect(await shown(talkOf([{ text: ANSWER, brings: [{ text: 'Thanks.', subject: `Re: ${QUESTION}` }] }]))).toEqual([]);
+    expect(await shown(talkOf([{ text: 'Hello', brings }, ANSWER]))).toEqual([]);
+    expect(await shown(talkOf([{ text: 'Hello', brings }, ...chatter(10, 1), { text: ANSWER, at: 20 }]))).toEqual([ANSWER]);
+  });
+
+  it('counts only for what stands behind when the writer of the mail wrote it too', async () => {
+    const own = [{ text: QUESTION, isOwn: true }];
+    expect(await shown(talkOf([{ text: ANSWER, brings: own }]))).toEqual([ANSWER]);
+    expect(await shown(talkOf([{ text: 'Hello', brings: own }, ANSWER]))).toEqual([]);
+  });
+
+  it('is not known where a part of it is missing', async () => {
+    expect(await shown(talkOf([{ text: ANSWER, brings: [{ text: 'Hello', isCut: true }] }]))).toEqual([]);
+  });
+});
+
+describe('the time of a message', () => {
+  it('is not known where others have one, so it stays here and counts for all of them', async () => {
+    expect(await shown(talkOf(['Hello', { text: ANSWER, at: null }]))).toEqual([]);
+    expect(await shown(talkOf([...chatter(12), { text: ANSWER, at: 20 }, { text: QUESTION, at: null }]))).toEqual([]);
+    expect(await shown(talkOf([...chatter(12), { text: ANSWER, at: 20 }, { text: 'Lunch?', at: null }]))).toEqual([ANSWER]);
+  });
+
+  it('can be shared by the tenth before it and a question', async () => {
+    const tied = [{ text: QUESTION, at: 1 }, ...Array.from({ length: 10 }, (_, n) => ({ text: `Update ${n}`, at: 1 })), { text: ANSWER, at: 2 }];
+    expect(await shown(talkOf(tied))).toEqual([]);
+    expect(await shown(talkOf([{ text: QUESTION, at: 0 }, ...tied.slice(1)]))).toEqual([ANSWER]);
+  });
+
+  it('is as exact as the source knows it', async () => {
+    const at = until(0);
+    const lines = [{ text: 'The shop', at: 0, moment: at }, { text: ANSWER, at: 0, moment: at + 0.2 }];
+    expect(await shown(talkOf(lines, { gaps: [{ after: at, upTo: at + 0.2 }] }))).toEqual([]);
+    expect(await shown(talkOf([{ text: ANSWER, at: 0, moment: at }, { text: QUESTION, at: 0, moment: at + 0.2 }]))).toEqual([ANSWER]);
+  });
+});
+
+describe('a code', () => {
+  it('begins the line behind one that names it and ends with a colon', async () => {
+    expect(await shown(talkOf([{ text: 'Your one-time code for production:\n\n735 918 (it ends in 5 minutes)' }]))).toEqual(['Your one-time code for production: [redacted] (it ends in 5 minutes)']);
+    expect(withoutCodes('The code for the door:\n> 735 918, and then push')).toBe('The code for the door:\n> [redacted], and then push');
+    for (const text of ['With the discount code:\nAll 20345 units', 'It costs:\n20345 units', 'No code today.\n20345 units']) expect(withoutCodes(text)).toBe(text);
+  });
+
+  it('can be the subject, and any mail with that subject says so', async () => {
+    const lines = (text: string) => [{ text, subject: '735 918' }, { text: 'Production is up.', subject: 'Re: 735 918' }];
+    const titles = async (text: string) => (await search(talkOf(lines(text), { title: '735 918' }))).hits.map(({ title }) => title);
+    expect(await titles('This is your one-time code.')).toEqual(['[redacted]']);
+    expect(await titles('This is the number of the order.')).toEqual(['735 918']);
+  });
+});
+
+it('gives everything else a turn while it reads a long text', async () => {
+  const text = `production\n${'08:15 ok\n'.repeat(30_000)}`;
+  let turnsOfOthers = 0;
+  const others = setInterval(() => { turnsOfOthers += 1; }, 1);
+  await search(talkOf(Array.from({ length: 4 }, () => text)));
+  clearInterval(others);
+  expect(turnsOfOthers).toBeGreaterThan(3);
 });

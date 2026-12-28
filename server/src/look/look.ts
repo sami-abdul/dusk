@@ -123,10 +123,11 @@ export class Look {
     }
     const wasResting = this.isResting;
     const isNews = await this.readAgain(signal);
-    if (wasResting && !(await this.readOn(signal)) && !isNews) return this.absent();
+    if (wasResting && !(await this.readOn(signal)) && !isNews && !this.dropHidden()) return this.absent();
     this.isResting = false;
     for (;;) {
       signal.throwIfAborted();
+      this.dropHidden();
       const { prompt, sentences } = stepQuestion({ need: this.sought, request: this.request, places: this.places, done: this.done, note: this.note, now: Date.now() });
       const said = await this.ask(prompt, signal);
       signal.throwIfAborted();
@@ -137,8 +138,37 @@ export class Look {
       this.steps += 1;
       const answer: StepAnswer = 'data' in said ? said.data : { look: [], found: [], finished: false, state: 'looking' };
       const end = await this.take(answer, sentences, signal);
-      if (end) return end;
+      if (!end) continue;
+      if (!this.dropHidden()) return end;
+      // The end can rest on something that went away while the plan was asked, so it is asked once more without that.
+      this.passed = null;
     }
+  }
+
+  /**
+   * Takes out what its place would not show any more, such as a chat that the person took out of Dusk meanwhile. Returns whether
+   * something was there.
+   */
+  private dropHidden(): boolean {
+    const known = new Map<string, boolean>();
+    const isHidden = (place: LookPlace, key: string) => {
+      const name = `${place.id}\n${key}`;
+      if (!known.has(name)) known.set(name, place.mayShow?.(key) === false);
+      return known.get(name)!;
+    };
+    let isAny = false;
+    const without = <T>(all: T[], isGone: (one: T) => boolean): T[] => {
+      const left = all.filter((one) => !isGone(one));
+      isAny ||= left.length < all.length;
+      return left;
+    };
+    for (const one of this.done) {
+      if ('find' in one) one.hits = without(one.hits, ({ key }) => isHidden(one.place, key));
+      else one.messages = without(one.messages, ({ entry }) => isHidden(entry.place, entry.key));
+    }
+    for (const [name, { entry }] of this.opened) if (isHidden(entry.place, entry.key)) this.opened.delete(name);
+    if (isAny) [this.passed, this.dry, this.note] = [null, 0, 'Some of what was found may not be shown any more, and is gone.'];
+    return isAny;
   }
 
   /** The first step is no matter of the plan: what the request names, and the words of the item in the thread. */
@@ -656,5 +686,7 @@ async function inTime<T>(read: (signal: AbortSignal) => Promise<T>, signal: Abor
     })]);
   } finally {
     clearTimeout(timer);
+    // What still runs beside a part that failed asks nothing more.
+    own.abort();
   }
 }
