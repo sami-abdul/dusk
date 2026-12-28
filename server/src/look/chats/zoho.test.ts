@@ -176,6 +176,9 @@ describe('Whose a Zoho mail is', () => {
     await mailbox();
     const one = sent({ to });
     expect(await place().search('production', never)).toMatchObject({ hits: [], incomplete: 'the older messages' });
+    // The copy of it in the Inbox says no more.
+    one.folder = ARCHIVE;
+    expect(await place().search('production', never)).toMatchObject({ hits: [], incomplete: 'the older messages' });
     one.cc = 'lee@northwind.example';
     expect(await search('production')).toHaveLength(1);
   });

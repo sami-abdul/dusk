@@ -185,8 +185,9 @@ export function zohoPlaces(account: () => Account | null, whoseIs: WhoseIs): Pla
     const peopleOf = ({ from, sender, to, cc, bcc }: Row): Person[] => [{ address: from, names: [sender] }, ...[to ?? '', cc ?? '', bcc].flatMap(peopleIn)];
     const mine = new Set(own.addresses.map((address) => address.trim().toLowerCase()));
     const namesSomebody = ({ to, cc, bcc }: Row) => [to ?? '', cc ?? '', bcc].flatMap(addressesIn).some((address) => !mine.has(address));
-    // Without the recipients nobody can say whose a mail is. One from the person that names nobody else can have gone to blind copies.
-    isWhole &&= all.every((row) => row.to !== null && row.cc !== null && (!isSent(row) || namesSomebody(row))) && (all.length < 2 || all.every(({ at }) => at !== null));
+    // Without the recipients nobody can say whose a mail is. One from the person that names nobody else can have gone to blind copies,
+    // and its copy in the Inbox says as little.
+    isWhole &&= all.every((row) => row.to !== null && row.cc !== null && (namesSomebody(row) || !(isSent(row) || addressesIn(row.from).some((address) => mine.has(address))))) && (all.length < 2 || all.every(({ at }) => at !== null));
     const { names, colleagues } = namesOfOthers(all.flatMap(peopleOf), own.addresses);
     names.push(...new Set(all.map(({ subject }) => subject)));
     if (!whose.mayAppear(names, colleagues)) return null;
