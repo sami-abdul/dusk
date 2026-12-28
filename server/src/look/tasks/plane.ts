@@ -1,6 +1,14 @@
 import { stripHtmlToText } from '../../collectors/comms.js';
 import { rec, str } from '../../linked-accounts/ask.js';
-import { connection, id, message, origin, pages, rows, strongest, ticket, tickets, type Entry, type Reader, type Row, type Source } from './source.js';
+import { connection, id, message, origin, pages, rows, strongest, tickets, type Entry, type Reader, type Row, type Source } from './source.js';
+
+const ticket = /^[\p{L}\p{N}_]{1,61}-[1-9]\d{0,12}$/u;
+const namedTicket = /(?<![\p{L}\p{N}_-])[\p{Lu}\p{N}_]{1,61}-[1-9]\d{0,12}(?![\p{L}\p{N}_-])/gu;
+function identifier(row: Row) {
+  const prefix = str(rec(row.project).identifier ?? row.project__identifier);
+  const sequence = id(row.sequence_id);
+  return prefix && sequence ? prefix + '-' + sequence : null;
+}
 
 const part = /^[\w-]{1,100}$/;
 const plain = (value: unknown) => stripHtmlToText(str(value) ?? '', false);
@@ -9,9 +17,9 @@ export function plane({ credential: c, facts, get, tool, allows, projects, viewe
   const app = host.replace('//api.plane.so', '//app.plane.so');
   const workspace = facts.workspace || c.settings.workspace;
   const headers: Record<string, string> = c.via === 'oauth' ? { Authorization: 'Bearer ' + c.token } : { 'X-API-Key': c.token! };
-  const api = (path: string) => {
+  const api = (path: string, single = false) => {
     if (!part.test(workspace ?? '')) throw new Error('Missing workspace');
-    return get(host + '/api/v1/workspaces/' + workspace + '/' + path, headers);
+    return get(host + '/api/v1/workspaces/' + workspace + '/' + path, headers, undefined, single);
   };
   const viewer = async () => tool ? c.account : cachedViewer(async () => id(rec(await get(host + '/api/v1/users/me/', headers)).id));
   const names = () => projects(async () => {
@@ -26,18 +34,17 @@ export function plane({ credential: c, facts, get, tool, allows, projects, viewe
     }
     return byId;
   });
-  async function entry(row: Row, me: string | null, requested?: string): Promise<Entry> {
+  async function entry(row: Row, me: string | null, requested?: string): Promise<Entry | null> {
     const project = rec(row.project);
-    const prefix = str(project.identifier ?? row.project__identifier);
-    const key = prefix && row.sequence_id ? prefix + '-' + row.sequence_id : requested;
-    if (!key || !ticket.test(key) || !str(row.name)) throw new Error('Invalid Plane task');
+    const key = identifier(row) ?? requested;
+    if (!key || !ticket.test(key) || !str(row.name)) return null;
     const pid = id(project.id ?? row.project_id ?? row.project);
     const url = pid && part.test(pid) && part.test(id(row.id) ?? '') ? app + '/' + workspace + '/projects/' + pid + '/issues/' + row.id : null;
     const body = [row.name, plain(row.description_html ?? row.description)].filter(Boolean).join('\n');
     const name = str(project.name ?? row.project__name) ?? (pid && (await names()).get(pid));
     if (!name) incomplete();
     return { key, task: key, project: name, groups: [
-      { scope: 'planeProjects', entity: { id: pid ?? '', name: name ?? '', identifier: prefix ?? key.split('-')[0] } },
+      { scope: 'planeProjects', entity: { id: pid ?? '', name: name ?? '', identifier: str(project.identifier ?? row.project__identifier) ?? key.split('-')[0] } },
     ], messages: [
       message('plane:' + key, key, url, me, row.created_by_detail ?? row.created_by, body, row.created_at, !!row.external_source, row),
     ] };
@@ -51,7 +58,7 @@ export function plane({ credential: c, facts, get, tool, allows, projects, viewe
   };
   return {
     named(words) {
-      const found = new Set(tickets(words));
+      const found = new Set(tickets(words, namedTicket));
       for (const [, base, slug, project, task] of words.matchAll(/(https:\/\/[\w.:-]+)\/([\w-]+)\/projects\/([\w-]+)\/(?:issues|work-items)\/([\w-]+)/g)) {
         if (base === app && slug === workspace) found.add(project + '/' + task);
       }
@@ -63,7 +70,9 @@ export function plane({ credential: c, facts, get, tool, allows, projects, viewe
       const matches = new Map<string, { row: Row; count: number }>();
       for (const word of strongest(words).slice(0, 3)) {
         for (const row of await find(word)) {
-          const key = id(row.id) ?? row.project__identifier + '-' + row.sequence_id;
+          const number = identifier(row);
+          if (!number || !ticket.test(number) || !str(row.name)) { incomplete(); continue; }
+          const key = id(row.id) ?? number;
           matches.set(key, { row, count: (matches.get(key)?.count ?? 0) + 1 });
         }
       }
@@ -73,8 +82,8 @@ export function plane({ credential: c, facts, get, tool, allows, projects, viewe
       const ref = /^([\w-]{1,100})\/([\w-]{1,100})$/.exec(key);
       if (!ref && !ticket.test(key)) return null;
       const raw = tool ? await tool('workitem', ref ? { action: 'retrieve', project_id: ref[1], workitem_id: ref[2], expand: 'project' }
-        : { action: 'retrieve_by_identifier', workitem_identifier: key, expand: 'project' })
-        : await api((ref ? 'projects/' + ref[1] + '/work-items/' + ref[2] : 'work-items/' + key) + '/?expand=project');
+        : { action: 'retrieve_by_identifier', workitem_identifier: key, expand: 'project' }, true)
+        : await api((ref ? 'projects/' + ref[1] + '/work-items/' + ref[2] : 'work-items/' + encodeURIComponent(key)) + '/?expand=project', true);
       if (!raw) return null;
       const row = rec(raw);
       const me = await viewer();
@@ -84,6 +93,7 @@ export function plane({ credential: c, facts, get, tool, allows, projects, viewe
       }
       if (ref && !row.project) row.project_id ??= ref[1];
       const found = await entry(row, me, ref ? undefined : key);
+      if (!found) throw new Error('Invalid Plane task');
       if ((!ref && found.key !== key) || !allows(found)) return null;
       const first = found.messages[0];
       const project = id(rec(row.project).id ?? row.project_id ?? row.project ?? ref?.[1]);

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseGhApiOutput } from '../../adapters/gh-api.js';
 import { STARTING_WORKSPACES } from '../../config.js';
 import { Store } from '../../db.js';
 import { FoundWorkstreams } from '../../workstreams/found/service.js';
@@ -24,7 +25,7 @@ const fromJo = 'The text for Kim is mine. Send it.';
 const ok = (body: unknown) => ({ status: 200, body });
 const page = (...nodes: unknown[]) => ({ nodes, pageInfo: { hasNextPage: false } });
 
-function setup(service: Service, via: LinkedCredential['via'] = 'api_key', filing?: () => ReturnType<FoundWorkstreams['filing']>) {
+function setup(service: Service, via: LinkedCredential['via'] = 'api_key', filing?: () => ReturnType<FoundWorkstreams['filing']>, useFetch = false) {
   const credential: LinkedCredential = { via, connectorId: service, token: via === 'api_key' ? 'example' : null, account: 'mine', generation: 3,
     settings: { workspace: 'shop', site: 'shop.atlassian.net', email: 'pat@example.com' } };
   const state = { connected: true, locked: false, busy: false, agreed: true, now: Date.parse(old), route: [] as string[],
@@ -47,7 +48,7 @@ function setup(service: Service, via: LinkedCredential['via'] = 'api_key', filin
     } },
     repository: () => state.repository, busy: () => state.busy, hidden: () => state.hidden,
     filing: filing ?? (() => ({ groups: [], groupOfPlace, hasTracker: (group: string) => state.hasProject || state.group === group } as never)),
-    http, ghApi, refused, now: () => state.now, paceMs: 0,
+    http: useFetch ? undefined : http, ghApi, refused, now: () => state.now, paceMs: 0,
   });
   const forCard = agreedPlaces([places], () => state.agreed);
   const [place] = forCard(card);
@@ -214,7 +215,7 @@ describe('what can go to the plan', () => {
     expect(await read()).toEqual([]);
     expect((await place.search('Price', signal)).hits).toEqual([]);
     state.group = undefined;
-    expect(await read()).toEqual([]);
+    await expect(read()).rejects.toThrow('Linear could not be read.');
     state.group = null;
     state.route = ['other'];
     expect(forCard(card)).toEqual([]);
@@ -564,4 +565,101 @@ it('asks Linear only after a project moves to the group and stops when it moves 
     expect(await linear.open('linear:WEB-63', signal)).toEqual([]);
     expect(http).toHaveBeenCalledTimes(calls);
   } finally { found.stop(); store.close(); }
+});
+
+describe('limits of a task lookup', () => {
+  it.each(['linear', 'plane'] as const)('requires the task itself when another group claims part of a %s project', async (service) => {
+    const { place, http, config, groupOfPlace } = setup(service);
+    const claims = service === 'linear' ? { linearInitiatives: ['Coast'] } : { planeModules: ['Taxes'] };
+    config.workspaces = [workspace('shop', 'Shop', { trackerSources: [service] }),
+      workspace('books', 'Books', { trackerSources: [service], ...claims })];
+    groupOfPlace.mockImplementation((item) => item.kind === 'task' && item.project ? 'shop' : null);
+    http.mockImplementation(async ({ url }) => ok(service === 'linear' ? { data: { viewer: me, issue, searchIssues: page(issue) } } :
+      url.endsWith('/me/') ? me : url.includes('search/?') ? { issues: [work] } : url.includes('/comments/') ? [] : work));
+    expect(await place.search('Price', signal)).toMatchObject({ hits: [], incomplete: expect.any(String) });
+    expect(await place.open('WEB-63', signal)).toEqual([]);
+    groupOfPlace.mockReturnValue('shop');
+    expect((await place.search('Price', signal)).hits).toHaveLength(1);
+    expect((await place.open('WEB-63', signal))[0].title).toBe('WEB-63');
+    groupOfPlace.mockReturnValue(null);
+    expect(await place.open('WEB-63', signal)).toEqual([]);
+  });
+
+  it.each(['linear', 'plane', 'github', 'gitlab', 'jira'] as const)('keeps a good %s result after an unreadable row', async (service) => {
+    const { place, http, state } = setup(service);
+    const lists = {
+      linear: { data: { viewer: me, searchIssues: page(null, issue) } }, plane: { issues: [null, work] },
+      github: { items: [null, pull] }, gitlab: [null, mr], jira: { issues: [null, jira] },
+    };
+    http.mockImplementation(async ({ url }) => ok(/user$|me\/$|myself$/.test(url) ? { ...me, accountId: me.id } : lists[service]));
+    expect(await place.search('Price', signal)).toMatchObject({ hits: [{ by: 'person' }], incomplete: expect.any(String) });
+    if (service !== 'jira') {
+      state.group = undefined;
+      await expect(place.search('Price', signal)).rejects.toThrow('could not be read');
+    }
+  });
+
+  it.each(['github', 'gitlab', 'linear', 'plane', 'jira'] as const)('distinguishes one denied %s entry from a limit or outage', async (service) => {
+    const { place, http, refused } = setup(service);
+    const key = service === 'github' ? 'shop/web#15' : service === 'gitlab' ? 'shop/web!15' : 'WEB-63';
+    for (const status of [301, 403, 404, 410]) {
+      http.mockResolvedValueOnce({ status, body: null });
+      expect(await place.open(key, signal)).toEqual([]);
+    }
+    http.mockResolvedValueOnce({ status: 503, body: null }).mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce({ status: 403, retryAfterMs: 40_000, body: null });
+    for (let n = 0; n < 2; n++) await expect(place.open(key, signal)).rejects.toThrow('could not be read');
+    await expect(place.open(key, signal)).rejects.toMatchObject({ againMs: 40_000 });
+    expect(refused).not.toHaveBeenCalled();
+  });
+
+  it('keeps Jira text search errors separate from a rejected ticket number', async () => {
+    const { place, http } = setup('jira');
+    http.mockResolvedValueOnce({ status: 400, body: {} }).mockResolvedValueOnce(ok(me)).mockResolvedValue({ status: 400, body: {} });
+    expect(await place.open('OLD-5', signal)).toEqual([]);
+    await expect(place.search('Price', signal)).rejects.toThrow('Jira could not be read.');
+  });
+
+  it.each(['plane', 'linear', 'gitlab', 'jira'] as const)('handles a failed %s sign-in tool only for a single entry', async (service) => {
+    const { place, tool } = setup(service, 'sign_in');
+    tool.mockImplementation(async (name) => {
+      if (name === 'getAccessibleAtlassianResources') return [{ id: 'a', url: 'https://shop.atlassian.net' }];
+      throw new ServiceError('tool_failed');
+    });
+    expect(await place.open(service === 'gitlab' ? 'shop/web!15' : 'WEB-63', signal)).toEqual([]);
+    await expect(place.search('Price', signal)).rejects.toThrow('could not be read');
+  });
+
+  it('opens Plane identifiers with digits and Turkish letters, encoding only the path segment', async () => {
+    const { place, http } = setup('plane');
+    const tasks = ['3D', 'İŞ'].map((identifier, index) => ({ ...work, id: 'task' + index, project: { ...work.project, identifier } }));
+    http.mockImplementation(async ({ url }) => ok(url.endsWith('/me/') ? me : url.includes('search/?') ? { issues: tasks }
+      : url.includes('/comments/') ? [] : tasks.find(({ project }) => url.includes('/' + encodeURIComponent(project.identifier) + '-63/'))));
+    const keys = ['plane:3D-63', 'plane:İŞ-63'];
+    expect(place.named!('Compare 3D-63 with İŞ-63 on 2026-12-28.')).toEqual(keys);
+    expect((await place.search('Price', signal)).hits.map(({ key }) => key)).toEqual(keys);
+    for (const key of keys) expect((await place.open(key, signal))[0].id).toBe(key);
+    expect(http.mock.calls.some(([req]) => req.url.endsWith('/%C4%B0%C5%9E-63/?expand=project'))).toBe(true);
+  });
+});
+
+it('reads a redirect without following it and honours a 403 with no calls left', async () => {
+  const { place, refused } = setup('github', 'api_key', undefined, true);
+  const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected call'))
+    .mockResolvedValueOnce(new Response(null, { status: 301, headers: { location: 'https://elsewhere.example/' } }))
+    .mockResolvedValueOnce(new Response(null, { status: 403, headers: { 'x-ratelimit-remaining': '0' } }));
+  try {
+    expect(await place.open('shop/web#15', signal)).toEqual([]);
+    expect(fetch.mock.calls[0][1]?.redirect).toBe('manual');
+    await expect(place.open('shop/web#16', signal)).rejects.toMatchObject({ againMs: 60_000 });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(refused).not.toHaveBeenCalled();
+  } finally { fetch.mockRestore(); }
+});
+
+it('keeps an exhausted GitHub CLI quota separate from access to one issue', async () => {
+  const { place, ghApi, refused } = setup('github', 'gh_cli');
+  ghApi.mockResolvedValue(parseGhApiOutput('HTTP/2.0 403 Forbidden\r\nX-RateLimit-Remaining: 0\r\n\r\n{}', '', 1));
+  await expect(place.open('shop/web#15', signal)).rejects.toMatchObject({ againMs: 60_000 });
+  expect(refused).not.toHaveBeenCalled();
 });

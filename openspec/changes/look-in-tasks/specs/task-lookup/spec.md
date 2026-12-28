@@ -30,6 +30,17 @@ With permission Dusk SHALL let the reader search and open work of any age throug
 - **AND** for a task Workstreams cannot place, if any workspace lists the tracker, only the group of its assigned owner may see it. A task without an owner stays out. If no workspace lists the tracker, the task may appear
 - **AND** if somebody else last edited the person's words, Dusk treats them as another writer's
 
+#### Scenario: A task that Workstreams has not seen
+- **WHEN** another group claims a Linear initiative or Plane module and Workstreams knows only the project or has no record of the task
+- **THEN** Dusk omits that task and marks the search incomplete
+- **AND** while Workstreams cannot answer who owns an entry, Dusk reports a failed read so it can try again later
+
 #### Scenario: Limited access or a partial search
-- **WHEN** the service refuses one entry or stops a search early
-- **THEN** Dusk reports the gap without treating it as proof of absence or a refused sign-in
+- **WHEN** a service refuses access to one named entry
+- **THEN** Dusk skips it and continues to the next entry
+- **AND** a failed search, missing comment page, account failure or rate limit still interrupts the read
+
+#### Scenario: An unreadable search result
+- **WHEN** a search includes a row Dusk cannot read
+- **THEN** Dusk skips the row, marks the search incomplete and keeps the other results
+- **AND** Plane identifiers may begin with digits or letters such as İ and Ş

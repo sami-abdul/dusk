@@ -24,7 +24,7 @@ export function linear({ credential: c, get, tool, allows }: Reader): Source {
   async function query(document: string, variables: Row) {
     const raw = rec(await get('https://api.linear.app/graphql', {
       'Content-Type': 'application/json', Authorization: linearAuthorization(c)!,
-    }, JSON.stringify({ query: document, variables })));
+    }, JSON.stringify({ query: document, variables }), document === open && !variables.after));
     if (Array.isArray(raw.errors) && raw.errors.length) {
       const errors = raw.errors.map(rec);
       const codes = errors.map((error) => rec(error.extensions).code);
@@ -36,9 +36,9 @@ export function linear({ credential: c, get, tool, allows }: Reader): Source {
     }
     return rec(raw.data);
   }
-  function entry(row: Row, me: string | null): Entry {
+  function entry(row: Row, me: string | null): Entry | null {
     const key = str(row.identifier ?? row.id);
-    if (!key || !ticket.test(key) || !str(row.title)) throw new Error('Invalid Linear issue');
+    if (!key || !ticket.test(key) || !str(row.title)) return null;
     const text = [row.title, str(row.description)].filter(Boolean).join('\n');
     const author = row.creator ?? { id: row.createdById, name: row.createdBy };
     const project = str(rec(row.project).name ?? row.project);
@@ -56,7 +56,7 @@ export function linear({ credential: c, get, tool, allows }: Reader): Source {
     if (!tool) return;
     try {
       if (exact) {
-        const issue = await tool('get_issue', { id: words });
+        const issue = await tool('get_issue', { id: words }, true);
         if (issue) yield rec(rec(issue).issue ?? issue);
       } else {
         yield* pages(async (cursor) => {
@@ -70,7 +70,7 @@ export function linear({ credential: c, get, tool, allows }: Reader): Source {
         creator: { select: { id: true, name: true } }, project: { select: { id: true, name: true } }, team: { select: { id: true, name: true, key: true } } };
       for (let skip = 0; ;) {
         const result = rec(await tool('ListIssues', { view: { type: 'All' }, select, archiveMode: 'all', limit: 50, skip,
-          ...(exact ? { filter: { identifier: { $is: words } } } : { query: words }) }));
+          ...(exact ? { filter: { identifier: { $is: words } } } : { query: words }) }, exact && !skip));
         const list = rows(result.issues);
         yield* list;
         if (!list.length && rec(result.page).hasMore) throw new Error('Missing Linear results');
@@ -112,6 +112,7 @@ export function linear({ credential: c, get, tool, allows }: Reader): Source {
         me = id(rec(data.viewer).id);
       }
       const found = entry(issue, me);
+      if (!found) throw new Error('Invalid Linear issue');
       if (found.key !== key || !allows(found)) return null;
       const first = found.messages[0];
       try {

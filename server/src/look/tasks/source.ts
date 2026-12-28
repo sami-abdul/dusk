@@ -4,7 +4,6 @@ import { asksForAccess } from '../../asks/reading.js';
 import { withoutLinksAndKeys } from '../../services/automation-llm.js';
 import { rec, str } from '../../linked-accounts/ask.js';
 import type { LinkedCredential } from '../../linked-accounts/types.js';
-import type { AskTool } from '../../connectors/sign-in/reading.js';
 import type { LookMessage } from '../places.js';
 import { cleanOf, searchWords } from '../words.js';
 
@@ -20,17 +19,22 @@ export type Entry = {
   messages: LookMessage[];
 };
 
+/** A refusal or absence of one entry. Other entries on this account can still be read. */
+export class Missing extends Error {}
+
 export interface Source {
   named(text: string, repository: string | null): string[];
-  search(words: string): AsyncIterable<Entry>;
+  /** A null row leaves the rest of the page readable. */
+  search(words: string): AsyncIterable<Entry | null>;
   open(key: string): Promise<Entry | null>;
 }
 
 export interface Reader {
   credential: LinkedCredential;
   facts: Record<string, string>;
-  tool?: AskTool;
-  get(url: string, headers: Record<string, string>, body?: string): Promise<unknown>;
+  /** Only the initial request for one entry can treat an access failure as absence. */
+  tool?(name: string, args: Row, single?: boolean): Promise<unknown>;
+  get(url: string, headers: Record<string, string>, body?: string, single?: boolean): Promise<unknown>;
   allows(entry: Entry): boolean;
   incomplete(): void;
   viewer(load: () => Promise<string | null>): Promise<string | null>;
@@ -43,9 +47,9 @@ export function strongest(words: string) {
   return terms.length ? terms.sort((a, b) => b.length - a.length) : words.match(/[\p{L}\p{N}]/u)?.slice(0, 1) ?? [];
 }
 export const ticket = /^[a-z][a-z0-9_]{0,60}-[1-9]\d{0,12}$/i;
-export function tickets(words: string) {
+export function tickets(words: string, pattern = /\b[A-Z][A-Z0-9_]{0,60}-[1-9]\d{0,12}\b/g) {
   words = words.replace(/https?:\/\/[^\s<>"]+/gi, ' ');
-  return [...new Set([...words.matchAll(/\b[A-Z][A-Z0-9_]{0,60}-[1-9]\d{0,12}\b/g)].map(([key]) => key))];
+  return [...new Set([...words.matchAll(pattern)].map(([key]) => key))];
 }
 
 export function rows(value: unknown): Row[] {

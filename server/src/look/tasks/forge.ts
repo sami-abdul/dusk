@@ -10,9 +10,9 @@ export function forge({ credential: c, get, tool, allows, incomplete }: Reader):
   const lab = c.connectorId === 'gitlab';
   const host = lab ? origin(c.settings.baseUrl ?? 'https://gitlab.com') : 'https://github.com';
   const domain = new URL(host).host;
-  const api = (path: string) => lab ? get(host + '/api/v4/' + path, c.via === 'oauth'
-    ? { Authorization: 'Bearer ' + c.token } : { 'PRIVATE-TOKEN': c.token! })
-    : get('https://api.github.com/' + path, githubHeaders(c));
+  const api = (path: string, single = false) => lab ? get(host + '/api/v4/' + path, c.via === 'oauth'
+    ? { Authorization: 'Bearer ' + c.token } : { 'PRIVATE-TOKEN': c.token! }, undefined, single)
+    : get('https://api.github.com/' + path, githubHeaders(c), undefined, single);
   let mine: Promise<string | null> | undefined;
   const viewer = () => mine ??= tool ? Promise.resolve(c.account) : api('user').then((row) => id(rec(row).id));
   function keyOf(url: string) {
@@ -80,7 +80,8 @@ export function forge({ credential: c, get, tool, allows, incomplete }: Reader):
     } else {
       for await (const project of byTool('list_projects', { archived: 'include' }, 'projects')) {
         const repo = str(project.fullPath ?? project.path_with_namespace);
-        if (!repo || !validRepo(repo, true) || !allows({ key: '', repository: domain + '/' + repo.toLowerCase(), messages: [] })) continue;
+        if (!repo || !validRepo(repo, true)) { incomplete(); continue; }
+        if (!allows({ key: '', repository: domain + '/' + repo.toLowerCase(), messages: [] })) continue;
         const args = { project_id: repo, search: words, state: 'all' };
         yield* byTool('list_work_items', args, 'workItems');
         yield* byTool('list_merge_requests', args, 'mergeRequests');
@@ -91,10 +92,7 @@ export function forge({ credential: c, get, tool, allows, incomplete }: Reader):
     named,
     async *search(words) {
       const me = await viewer();
-      for await (const item of matches(words)) {
-        const found = entry(item, me);
-        if (found) yield found;
-      }
+      for await (const item of matches(words)) yield entry(item, me);
     },
     async open(key) {
       const match = /^([^#!]+)([#!])([1-9]\d{0,10})$/.exec(key);
@@ -104,11 +102,11 @@ export function forge({ credential: c, get, tool, allows, incomplete }: Reader):
       const mr = sign === '!';
       const path = lab ? 'projects/' + encodeURIComponent(repo) + (mr ? '/merge_requests/' : '/issues/') + number : 'repos/' + repo + '/issues/' + number;
       const read = async (after?: string) => {
-        if (!tool) return rec(await api(path));
+        if (!tool) return rec(await api(path, true));
         const raw = rec(await tool(mr ? 'get_merge_request' : 'get_work_item', {
           project_id: repo, [mr ? 'merge_request_iid' : 'work_item_iid']: Number(number), include: ['notes'], notes_first: 100,
           ...(after && { notes_after: after }),
-        }));
+        }, !after));
         return rec((mr ? raw.mergeRequest : raw.workItem) ?? raw);
       };
       const raw = await read();

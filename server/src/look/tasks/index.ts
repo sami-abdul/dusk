@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
 import { existsSync } from 'node:fs';
-import { resolveTrackerOwners, trackerItemWorkspace, trackerOwners } from '../../collectors/tracker-ownership.js';
+import { resolveTrackerOwners, selectorValues, trackerItemWorkspace, trackerOwners } from '../../collectors/tracker-ownership.js';
 import { matchWorkspace } from '../../config.js';
 import { readTrackerFileKey } from '../../collectors/tracker-credentials.js';
 import { SignInsClosedError } from '../../connectors/closed.js';
@@ -22,7 +22,7 @@ import { forge } from './forge.js';
 import { jira } from './jira.js';
 import { linear } from './linear.js';
 import { plane } from './plane.js';
-import { clean, type Entry, type Reader, type Service } from './source.js';
+import { clean, Missing, type Entry, type Reader, type Service } from './source.js';
 
 const services = { linear: 'Linear', plane: 'Plane', jira: 'Jira', github: 'GitHub', gitlab: 'GitLab' };
 const sources = { linear, plane, jira, github: forge, gitlab: forge };
@@ -40,7 +40,11 @@ interface Deps extends LinkedAccountsOptions {
   paceMs?: number;
 }
 
-function allowed(deps: Deps, service: Service, card: InboxCard, entry: Entry): boolean {
+function partial(result: LookHits | undefined, service: Service) {
+  if (result) result.incomplete = services[service] + ' returned only part of the search.';
+}
+
+function allowed(deps: Deps, service: Service, card: InboxCard, entry: Entry, result?: LookHits): boolean {
   const list = deps.filing();
   const hidden = deps.hidden();
   const contexts = listContexts(deps.config.workspaces);
@@ -48,12 +52,21 @@ function allowed(deps: Deps, service: Service, card: InboxCard, entry: Entry): b
   const own = card.groupId ?? groupOf(card.workspace);
   const visible = (id: string) => !hidden.has(id) && !list.groups.some((one) => one.id === id && one.hidden);
   if (!visible(own)) return false;
+  const { config } = deps;
+  // A project alone cannot vouch for a task when another group claims an initiative or module.
+  const needTask = entry.task && (service === 'linear' || service === 'plane') &&
+    trackerOwners(config.workspaces, service).some((ws) => groupOf(ws.id) !== own &&
+      selectorValues(ws, service === 'linear' ? 'linearInitiatives' : 'planeModules').length);
   const group = entry.repository ? list.groupOfPlace({ kind: 'repository', key: entry.repository })
     : entry.task && (service === 'linear' || service === 'plane') ? list.groupOfPlace({
-      kind: 'task', tracker: service, key: entry.task, project: entry.project,
+      kind: 'task', tracker: service, key: entry.task, project: needTask ? undefined : entry.project,
     }) : null;
-  if (group === undefined || (group && (group !== own || !visible(group)))) return false;
-  const { config } = deps;
+  if (group === undefined) throw new PlaceUnread(services[service] + ' could not be read.');
+  if (group && (group !== own || !visible(group))) return false;
+  if (!group && needTask) {
+    partial(result, service);
+    return false;
+  }
   if (!entry.key && (service === 'linear' || service === 'plane')) {
     const owners = trackerOwners(config.workspaces, service);
     if (owners.length && !owners.some((ws) => groupOf(ws.id) === own) && !list.hasTracker?.(own, service)) return false;
@@ -75,7 +88,6 @@ function allowed(deps: Deps, service: Service, card: InboxCard, entry: Entry): b
 }
 
 const stamp = (c: LinkedCredential) => createHash('sha256').update(JSON.stringify(c)).digest('hex');
-class Missing extends Error {}
 
 /** One queue per account, shared between looks. The inbox can start a read at any time. */
 export function taskPlaces(deps: Deps): PlacesFor {
@@ -120,7 +132,7 @@ export function taskPlaces(deps: Deps): PlacesFor {
       const latest = credential(service);
       return latest && stamp(latest) === account;
     };
-    const allows = (entry: Entry) => allowed(deps, service, card, entry);
+    const allows = (entry: Entry, result?: LookHits) => allowed(deps, service, card, entry, result);
     const fail = (ms?: number) => new PlaceUnread(name + ' could not be read.', ms);
     const note = (error: unknown) => {
       if (!(error instanceof ReadStopped || error instanceof ServiceError)) return;
@@ -166,31 +178,36 @@ export function taskPlaces(deps: Deps): PlacesFor {
         projects: (load) => projects(account, load),
         viewer: (load) => viewer(account, load),
         facts: session?.signIn.facts ?? {},
-        ...(c.via === 'sign_in' && { tool: async (method, args) => {
+        ...(c.via === 'sign_in' && { tool: async (method, args, single) => {
           if (!session || !tool || session.generation !== c.generation || !isReadingCall(SIGN_IN_SERVICES[signedIn], method, args)) throw fail();
-          return run(() => tool(method, args));
+          try {
+            return await run(() => tool(method, args));
+          } catch (error) {
+            if (single && error instanceof ServiceError && error.problem === 'tool_failed' && !error.waitMs) throw new Missing();
+            throw error;
+          }
         } }),
-        get: (url, headers, body) => run(async () => {
+        get: (url, headers, body, single) => run(async () => {
           if (c.via === 'sign_in') throw fail();
           const cli = c.via === 'gh_cli';
           const github = 'https://api.github.com/';
           if (cli && (!url.startsWith(github) || body)) throw fail();
           const response = cli ? await (deps.ghApi ?? runGhApi)(url.slice(github.length), signal)
-            : await (deps.http ?? fetchLinkedHttp)({ url, headers, method: body ? 'POST' : 'GET', body, signal });
-          if (response?.status === 404 && /\/(?:issues|merge_requests)\/\d+$|\/work-items\/[\w-]+\/\?expand=project$/.test(url)) throw new Missing();
+            : await (deps.http ?? fetchLinkedHttp)({ url, headers, method: body ? 'POST' : 'GET', body, signal, reportRedirect: single });
           try {
             return (await ask(async () => response)).body;
           } catch (error) {
-            if (response?.status === 403 && error instanceof ReadStopped && error.kind === 'refused' &&
-              !/\/(?:user|users\/me\/|myself)$/.test(url)) throw fail();
+            const status = response?.status;
+            // ask has already separated a rate limit from an ordinary 403.
+            const denied = status === 403 && error instanceof ReadStopped && error.kind === 'refused';
+            if (single && (denied || status === 301 || status === 404 || status === 410 || (service === 'jira' && status === 400))) throw new Missing();
+            if (denied && !/\/(?:user|users\/me\/|myself)$/.test(url)) throw fail();
             throw error;
           }
         }, url.includes('/search/issues?') ? 2200 : pace[service]),
       };
     };
-    const source = (signal: AbortSignal, result?: LookHits) => sources[service](reader(signal, () => {
-      if (result) result.incomplete = name + ' returned only part of the search.';
-    }));
+    const source = (signal: AbortSignal, result?: LookHits) => sources[service](reader(signal, () => partial(result, service)));
     const problem = (error: unknown): never => {
       if (error instanceof PlaceUnread) throw error;
       // Linear can also report a limit in a successful GraphQL response.
@@ -213,7 +230,11 @@ export function taskPlaces(deps: Deps): PlacesFor {
         const seen = new Set<string>();
         try {
           for await (const entry of source(signal, result).search(words)) {
-            if (!allows(entry) || seen.has(entry.key)) continue;
+            if (!entry) {
+              partial(result, service);
+              continue;
+            }
+            if (!allows(entry, result) || seen.has(entry.key)) continue;
             const [first] = clean(entry).messages;
             if (!first) continue;
             if (hits.length === MOST_HITS) return { ...result, more: true };

@@ -1,6 +1,6 @@
 import { rec, str } from '../../linked-accounts/ask.js';
 import { SIGN_IN_SERVICES, itemLink } from '../../connectors/sign-in/services.js';
-import { id, message, origin, pages, rows, ticket, tickets, type Entry, type Reader, type Row, type Source } from './source.js';
+import { id, message, Missing, origin, pages, rows, ticket, tickets, type Entry, type Reader, type Row, type Source } from './source.js';
 
 function text(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -37,14 +37,21 @@ export function jira({ credential: c, tool, get, allows }: Reader): Source {
   const issues = (site: Site, jql: string, opening = false) => pages(async (cursor) => {
     const wanted = opening && tool ? [...fields, 'comment'] : fields;
     const token: Record<string, string> = cursor ? { nextPageToken: cursor } : {};
-    const raw = rec(tool ? await tool('searchJiraIssuesUsingJql', { cloudId: site.cloudId, jql, fields: wanted, maxResults: 100, ...token })
-      : await get(site.base + '/rest/api/3/search/jql?' + new URLSearchParams({ jql, fields: wanted.join(','), maxResults: '100', ...token }), headers));
+    const single = opening && !cursor;
+    let raw: Row;
+    try {
+      raw = rec(tool ? await tool('searchJiraIssuesUsingJql', { cloudId: site.cloudId, jql, fields: wanted, maxResults: 100, ...token }, single)
+        : await get(site.base + '/rest/api/3/search/jql?' + new URLSearchParams({ jql, fields: wanted.join(','), maxResults: '100', ...token }), headers, undefined, single));
+    } catch (error) {
+      if (error instanceof Missing) return { rows: [], next: null };
+      throw error;
+    }
     if (raw.isLast === false && !str(raw.nextPageToken)) throw new Error('Missing Jira page');
     return { rows: rows(rec(raw.issues).nodes ?? raw.issues), next: str(raw.nextPageToken) };
   });
-  function entry(site: Site, raw: Row, me: string | null): Entry {
+  function entry(site: Site, raw: Row, me: string | null): Entry | null {
     const name = str(raw.key);
-    if (!name || !ticket.test(name)) throw new Error('Invalid Jira issue');
+    if (!name || !ticket.test(name) || !str(rec(raw.fields).summary)) return null;
     const key = new URL(site.host).host + '/' + name;
     const data = rec(raw.fields);
     const body = [str(data.summary), text(data.description)].filter(Boolean).join('\n');
@@ -77,6 +84,7 @@ export function jira({ credential: c, tool, get, allows }: Reader): Source {
         for await (const raw of issues(site, 'key = "' + name + '"', true)) {
           const me = await viewer(site);
           const found = entry(site, raw, me);
+          if (!found) throw new Error('Invalid Jira issue');
           if (name !== found.task || !allows(found)) continue;
           const first = found.messages[0];
           let start = 0;
