@@ -31,7 +31,7 @@ Dusk SHALL renew the session shortly before its hour is over, once for all who r
 - **THEN** one card asks to sign in again, and a new code alone connects the mailbox again with all that waited there
 
 ### Requirement: What Waits in the Inbox
-A conversation SHALL wait when its newest mail stands in the Inbox and comes from somebody else, whether it was opened or not. When a mailbox is connected, of the mail that is there only the unread ones among the newest 30 SHALL come in, and everything that arrives later. A conversation SHALL go once the person answered it anywhere, from any of their addresses, or once it left the Inbox, and a new mail SHALL bring it back. It SHALL stay one conversation when Zoho gives it a thread ID later. One that is no longer on the first page SHALL stay until a look at the Inbox shows that it left. Mails that programs write SHALL NOT come in.
+A conversation SHALL wait when its newest mail stands in the Inbox and comes from somebody else, whether it was opened or not. When a mailbox is connected, of the mail that is there only the unread ones among the newest 30 SHALL come in, and everything that arrives later. A conversation SHALL go once the person answered it anywhere, from any of their addresses, or once it left the Inbox, and a new mail SHALL bring it back. It SHALL stay one conversation when Zoho gives it a thread ID later. One that is no longer on the first page SHALL stay until a look at the Inbox shows that it left. Mails that programs write SHALL NOT come in. The time from which mail counts SHALL belong to the mailbox: signing in again to the same one keeps it, another mailbox or a connection after a Disconnect begins anew. After a pause Dusk SHALL read back to the time of its last good look. A list that cannot be read whole SHALL close nothing.
 
 #### Scenario: Opened on the phone
 - **WHEN** the person opened a mail that came after the connection and did not answer it
@@ -44,6 +44,14 @@ A conversation SHALL wait when its newest mail stands in the Inbox and comes fro
 #### Scenario: Many mails at once
 - **WHEN** 45 mails arrived while Dusk was off
 - **THEN** all 45 come in, and each stays until it is answered or leaves the Inbox
+
+#### Scenario: Signed in again
+- **WHEN** Zoho ended the session, a mail came and was opened on the phone, and the person signs in again to the same mailbox
+- **THEN** that mail waits in Comms
+
+#### Scenario: A list that does not answer
+- **WHEN** the list of sent mail or the longer list of the Inbox fails or stops before its end
+- **THEN** nothing leaves Comms in that look
 
 ### Requirement: Nothing in the Mailbox Changes by Reading
 Dusk SHALL call no address that changes a mail. Before it reads the texts of unread mails it SHALL read one and look whether that one is still unread. While it is not, Dusk SHALL show the first lines of unread mails, say so in the tool's row, and try again with one mail a day later. A text SHALL come without the mail quoted below it, without scripts, and without loading a picture.
