@@ -34,7 +34,7 @@ A card SHALL show each thing that an agent asks in a box of its own: what is ask
 ## ADDED Requirements
 
 ### Requirement: Each answer stays with its part
-A new reading SHALL keep answered rows settled. The plan SHALL see each row by its own words with the answer and time, or just the fact of an answer for access requests. Its first page SHALL take up to twenty messages and 20,000 characters, preferring the ask, replies and their run endings, the two latest endings, then recent messages with progress updates last. Routine program messages SHALL take at most 200 characters each. Replies to requests for access SHALL stay out of the reading.
+A new reading SHALL keep answered rows settled. The plan SHALL see each row by its own words with the answer and time, or just the fact of an answer for access requests. Its first page SHALL take up to twenty messages and 20,000 characters, preferring the ask, replies and their run endings, the two latest endings, then recent messages with progress updates last. Routine program messages SHALL take at most 200 characters each. After a request for a secret the next three replies SHALL stay out of the reading even if the agent writes between them. A card about access alone SHALL keep ordinary replies.
 
 #### Scenario: A later reading after many scheduled checks
 - **WHEN** the plan names an answered part again while the agent has since confirmed the rest
@@ -42,8 +42,8 @@ A new reading SHALL keep answered rows settled. The plan SHALL see each row by i
 
 #### Scenario: Whose words count
 - **WHEN** the plan cites the agent's own later confirmation about the same matter
-- **THEN** that can settle even an outside action
-- **AND** a login, password, automatic action without a known time in the past or something the person put off still needs the person
+- **THEN** that can settle a plain request
+- **AND** a login, password, outside action, default, dated request or something the person put off still needs the person
 
 #### Scenario: The agent mentions the subject without confirming it
 - **WHEN** a later sentence asks about the same payment, sets a condition or says it has yet to happen

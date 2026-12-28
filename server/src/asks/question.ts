@@ -14,7 +14,7 @@ import { loose, SentText, short, type Span } from './words.js';
 export const QUESTION_VERSION = 6;
 
 /** A message of the thread, as T3 has it. `other`: another agent or a program wrote it, not the person. */
-export interface ThreadMessage { unknownPrevious?: boolean; runId?: string | null; id: string; by: 'agent' | 'person' | 'other'; text: string; at: string | null }
+export interface ThreadMessage { unknownPrevious?: boolean; askedForSecret?: boolean; runId?: string | null; id: string; by: 'agent' | 'person' | 'other'; text: string; at: string | null }
 
 /** The first page for the plan. The ask and the replies come first. Cut long messages in the middle. */
 export const MOST = { messages: 20, characters: 20_000, asked: 9_000, agent: 6_000, other: 1_500, least: 200, guess: 200, guesses: 60 };
@@ -191,24 +191,20 @@ export function askQuestion(
   if (place < 0 || guesses.length > MOST.guesses) return null;
   // A password that the person gave the agent stays between the two, also when an older ask was about it, and when it stands in
   // what they wrote for a schedule. The card quotes these words too.
-  isAccess ||= asksForAccessBefore(guesses.map(({ ask }) => ask));
+  const secret = asksForPassword(guesses) || asksForAccessBefore(guesses.map(({ ask }) => ask));
+  isAccess ||= secret;
   let isAsked = isAccess;
   // A word that this ask itself offers, such as "green", is none.
   const offered = new Set(isAsked ? [] : guesses.flatMap(({ ask }) => wordsOf(ask)));
   const isOffered = (text: string) => wordsOf(text).length === 1 && offered.has(wordsOf(text)[0]);
-  let access: 'waiting' | 'replied' | undefined;
+  let remaining = 0;
   const privateReply = new Set<string>();
-  const isPasswordAsked = thread.map(({ id, by, text, unknownPrevious }, index) => {
-    if (by === 'agent') {
-      if (access === 'replied') access = undefined;
-      if (asksForAccess(text) || (index === place && isAccess)) access = 'waiting';
-      isAsked ||= Boolean(access);
-    } else if (by === 'person') {
-      if (access) {
-        privateReply.add(id);
-        access = 'replied';
-      }
-      isAsked ||= Boolean(unknownPrevious);
+  const isPasswordAsked = thread.map(({ id, by, text, unknownPrevious, askedForSecret }, index) => {
+    if (askedForSecret || (index === place && secret) || (by === 'agent' && asksForAccess(text))) remaining = 3;
+    isAsked ||= remaining > 0 || Boolean(unknownPrevious);
+    if (by !== 'agent' && remaining) {
+      privateReply.add(id);
+      if (by === 'person') remaining--;
     }
     return isAsked && !(index > place && isOffered(text));
   });
