@@ -1,4 +1,5 @@
 import { askTextHash, hashDecisionItem } from '@dusk/shared/decisions';
+import { movesItem } from '@dusk/shared/moves';
 import type { InboxCard, NeedsOperatorItem } from '@dusk/shared/types';
 import { matchesCleanedMaskedText, stripMaskedMarkdownLinks } from '../collectors/t3-sign-in-links.js';
 import { extractDecisionProgress, isAsSeen, type DecisionRequestPayload, type DecisionSelectionInput, type NamedAnswer } from '../services/decisions.js';
@@ -34,7 +35,11 @@ function wordsSeen(card: InboxCard, { expectedQuote, expectedAsk }: DecisionSele
  */
 export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { expectedTextHash?: string }>(card: InboxCard, payload: Payload): Payload & Pick<DecisionRequestPayload, 'named'> {
   const shown = withReading(card).items;
-  const isPlaced = (one: DecisionSelectionInput) => (one.choice !== 'override' && one.choice !== 'hold') || (shown[one.index] && isAsSeen(shown[one.index], one));
+  // A plan can word two questions the same, so the agent's words have to be the same too.
+  const hasItsQuote = ({ reading }: NeedsOperatorItem, { expectedQuote }: DecisionSelectionInput) =>
+    !reading || expectedQuote === undefined || matchesCleanedMaskedText(reading.quote, expectedQuote);
+  const isPlaced = (one: DecisionSelectionInput) => (one.choice !== 'override' && one.choice !== 'hold') ||
+    (shown[one.index] && isAsSeen(shown[one.index], one) && hasItsQuote(shown[one.index], one));
   if (payload.decisions.every(isPlaced)) return payload;
   const all = allItems(card);
   const words = all.map(wordsOf);
@@ -81,8 +86,8 @@ export function withAnswersAsSeen<Payload extends DecisionRequestPayload & { exp
       decisions.push(one);
       continue;
     }
-    // A card without questions asks what its message says.
-    if (!all.length && (one.choice === 'hold' || !isWithin(asksOf(card)[0].ask))) markDone = false;
+    // A card without questions asks what its message says. Words that move it to another day do not answer it.
+    if (!all.length && (one.choice === 'hold' || movesItem(one.overrideText ?? '') || !isWithin(asksOf(card)[0].ask))) markDone = false;
     const numbers = new Set([...about.map((index) => (all[index].reading ? all[index].reading.number : all[index].itemNumber)),
       ...card.items.filter(({ ask }) => placeOf(ask, seen)).map(({ itemNumber }) => itemNumber)].filter((number) => typeof number === 'number'));
     const free = settles.filter(isFree);

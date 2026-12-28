@@ -146,7 +146,7 @@ export function useSendAtOnce(
     const onItsWay = earlier.findLast(({ stands }) => !stands);
     // A second press on the same question is no new answer. One on a question that a plan cut out of it since is, and it did not go out.
     const again = (one: DecisionSelection) => onItsWay!.answers!.some((sent) => sent.index === one.index && sent.expectedQuote === one.expectedQuote);
-    if (onItsWay) return withBox || !selections.some(again) ? warn(onItsWay) : undefined;
+    if (onItsWay) return withBox || !selections.every(again) ? warn(onItsWay) : undefined;
     if (last && !withBox && dirty) return warn(last, 'Your earlier message and what stands in the box go out together.');
 
     const same = !withBox && earlier.length === 1 && said(last!.answers!) === said(selections) && given(last!.answers!) === given(selections);

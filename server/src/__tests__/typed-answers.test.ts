@@ -131,6 +131,18 @@ it('sends all of a press at once, and has the plan tell whether the parts answer
   expect(quotes(await d.card(), 'held')).toEqual([DAY]);
 });
 
+it('names the words that the person saw when another question has the same wording by then', { timeout: 60_000 }, async () => {
+  const [first, then] = ['', FRAME].map((words) => cut(part(words, 'Which date?', [1])));
+  const d = await readTwice('a paired machine', first, then);
+  const now = await d.card();
+  expect([d.shown, now].map(({ items: [one] }) => [one.ask, one.reading!.quote])).toEqual([['Which date?', LINE], ['Which date?', FRAME]]);
+  // The words around them are the same too, as when the agent wrote none.
+  const seen = { ...d.shown, items: [{ ...d.shown.items[0], context: now.items[0].context }, ...d.shown.items.slice(1)] };
+  expect(await d.decideOn(seen, { index: 0, ...TYPED })).toBe('sent');
+  expect(lastSent(d)).toBe(`1, “${LINE}”: Answer: Take the first one.`);
+  expect(quotes(await d.card(), 'items')).toEqual([FRAME]);
+});
+
 it('leaves a question for a password to its own rules', { timeout: 60_000 }, async () => {
   // A plan never cuts one of these, so only what the agent wrote can differ.
   const d = await shop('a paired machine', false, { ...LIST, text: LIST.text.replace(LINE, `Send me the password of the shop, and ${FRAME}.`) });
