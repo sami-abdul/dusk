@@ -59,10 +59,11 @@ if (values.alone) {
 let bad = 0;
 for (const part of parts) {
   // Each in a program of its own, so one that breaks or hangs takes none of the others with it.
-  const { status, hung, errors } = await runWatched(process.execPath, [self, part, '--out', folder, '--alone'], { quietMs: QUIET_MINUTES * 60_000 });
+  const { status, hung, running, errors } = await runWatched(process.execPath, [self, part, '--out', folder, '--alone'], { quietMs: QUIET_MINUTES * 60_000 });
   const report = Report.goOn(path.join(folder, part));
   if (!report.finished) {
-    await broke(report, `${hung ? `It said nothing for ${QUIET_MINUTES} minutes after its last point, so it was stopped.` : `It broke off with ${status}.`}\n${errors}`);
+    const still = running.length > 0 ? `This still ran, by number, time and command:\n${running.join('\n')}` : 'Nothing that it started still ran.';
+    await broke(report, `${hung ? `It said nothing for ${QUIET_MINUTES} minutes after its last point, so it was stopped. ${still}` : `It broke off with ${status}.`}\n${errors}`);
     report.finish();
   }
   if (status !== 0) bad += 1;

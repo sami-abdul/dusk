@@ -119,9 +119,12 @@ function envFor(folder) {
   };
 }
 
-/** Runs git in the source, and never in a repository around it. The key agent is for a git that is set to fetch over SSH. */
+/**
+ * Runs the person's own git in the source, and never in a repository around it. Another one can lie beside Node.js.
+ * The key agent is for a git that is set to fetch over SSH.
+ */
 const gitIn = ({ folder, source }, env) => (...args) => run('git', args, {
-  cwd: source, env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_CEILING_DIRECTORIES: folder, SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK },
+  cwd: source, env: { ...env, PATH: process.env.PATH, GIT_TERMINAL_PROMPT: '0', GIT_CEILING_DIRECTORIES: folder, SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK },
 });
 
 /** T3's source at a tag, as its maker's repository has it. Gives back the commit. */
