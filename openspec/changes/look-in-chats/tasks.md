@@ -12,5 +12,5 @@
 - [x] 3.1 A place that is still reading
 - [x] 3.2 The places join the look and its agreement
 ## 4. Proof
-- [ ] 4.1 WhatsApp with a made-up database on GitHub's Mac
-- [ ] 4.2 The server's tests, types and build
+- [x] 4.1 WhatsApp with a made-up database on GitHub's Mac
+- [x] 4.2 The server's tests, types and build
