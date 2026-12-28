@@ -5,7 +5,7 @@ While the repository is public, each push to a branch, except one that would onl
 
 #### Scenario: Everything passes
 - **WHEN** a push passes the type check, every test, the build, the start and the look at the app in a browser
-- **THEN** its commit has a green `dusk/tests` status within seven minutes of a machine being free
+- **THEN** its commit has a green `dusk/tests` status within ten minutes of a machine being free
 
 #### Scenario: A test fails
 - **WHEN** a test fails twice, the second time with its file running alone

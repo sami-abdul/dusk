@@ -190,8 +190,8 @@ export function decide(results, needs, { cancelled = [] } = {}) {
     const [, count = 0] = shares[0]?.part.match(/:\d+\/(\d+)$/) ?? [];
     const absent = Array.from({ length: Number(count) }, (_, i) => `${need}:${i + 1}/${count}`).filter((name) => !shares.some(({ part }) => part === name));
     if (shares.length === 0) trouble.push(`${need}: did not finish`);
-    else if (absent.length > 0) trouble.push(...absent.map((name) => `${name}: did not finish`));
-    else if (missing.length > 0) trouble.push(`${need}: ${missing.length} of ${all.size} test files did not run`);
+    trouble.push(...absent.map((name) => `${name}: did not finish`));
+    if (missing.length > 0) trouble.push(`${need}: ${missing.length} of ${all.size} test files did not run`);
   }
   const ok = needs.length > 0 && trouble.length === 0 && failed.length === 0;
   return { ok, line: statusLine({ ok, trouble, failed, secondTry, tests }), trouble, details, failed, secondTry, tests };

@@ -87,10 +87,10 @@ describe('the answer for a commit', () => {
     const others = everything().slice(0, 4);
     expect(decide([...others, ...shares])).toMatchObject({ ok: true, tests: 17 });
     // Whichever is missing is named, and so is each of two.
-    expect(decide([...others, shares[0], shares[2]])).toMatchObject({ ok: false, line: 'server:2/3: did not finish' });
-    expect(decide([...others, shares[1]]).trouble).toEqual(['server:1/3: did not finish', 'server:3/3: did not finish']);
+    expect(decide([...others, shares[0], shares[2]])).toMatchObject({ ok: false, line: 'server:2/3: did not finish; server: 1 of 3 test files did not run' });
+    expect(decide([...others, shares[1]]).trouble).toEqual(['server:1/3: did not finish', 'server:3/3: did not finish', 'server: 2 of 3 test files did not run']);
     const onOldest = shares.slice(1).map((result) => ({ ...result, part: `oldest-node ${result.part}` }));
-    expect(rules.decide(onOldest, ['oldest-node server']).trouble).toEqual(['oldest-node server:1/3: did not finish']);
+    expect(rules.decide(onOldest, ['oldest-node server']).trouble).toEqual(['oldest-node server:1/3: did not finish', 'oldest-node server: 1 of 3 test files did not run']);
   });
 
   it('is a failure when a part left out some of its test files', () => {

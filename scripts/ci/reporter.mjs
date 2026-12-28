@@ -13,7 +13,7 @@ export default class Reporter {
       return {
         file: module.moduleId,
         passed: module.state() === 'passed' || module.state() === 'skipped',
-        seconds: seconds(tests.reduce((sum, test) => sum + (test.diagnostic()?.duration ?? 0), 0)),
+        seconds: seconds(onTheClock(module.diagnostic())),
         tests: tests.map((test) => ({ name: test.fullName, state: test.result().state, seconds: seconds(test.diagnostic()?.duration), ...firstError(test.result().errors) })),
         setup: [module, ...suites].filter((suite) => suite.errors().length > 0).map((suite) => ({ name: suite.fullName ?? '', ...firstError(suite.errors()) })),
       };
@@ -21,6 +21,11 @@ export default class Reporter {
     const stray = strayErrors.map((error) => ({ file: error.VITEST_TEST_PATH, ...firstError([error]) }));
     fs.writeFileSync(process.env.CHECKS_REPORT, JSON.stringify({ files, stray }));
   }
+}
+
+/** How long a file took from its setup to its last test. Its tests can overlap, so their times say nothing about that. */
+function onTheClock({ setupDuration, collectDuration, duration }) {
+  return setupDuration + collectDuration + duration;
 }
 
 function seconds(ms = 0) {
