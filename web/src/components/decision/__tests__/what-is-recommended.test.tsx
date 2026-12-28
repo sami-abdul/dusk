@@ -170,6 +170,17 @@ describe('a word that the agent wants to hear', () => {
     expect(previewReply(buildRowModels(AFTER('fix it')), selections())).toBe('1. fix it');
   });
 
+  it('says which words of the agent it is for, and at which place they stand, once a reading has it', async () => {
+    const { press, becomes, selections } = await questions(asked(REPAIR, TRIAL));
+    await press(0, 'offered:0');
+    expect(selections()[0]).not.toHaveProperty('expectedQuote');
+    const after = AFTER('fix it');
+    await becomes({ ...after, items: after.items.map((one, index) => (index ? one : { ...one, reading: { ...one.reading!, place: 2 } })) });
+    expect(selections()).toMatchObject([{ choice: 'offered', expectedQuote: FIX, expectedPlace: 2, reading: 'reading-1' }]);
+    await becomes({ ...after, items: after.items.map((one, index) => (index ? one : { ...one, reading: { ...one.reading!, place: 0, apart: '1//1' } })) });
+    expect(selections()).toMatchObject([{ choice: 'offered', expectedPlace: 0, expectedApart: '1//1' }]);
+  });
+
   it('can then be changed for another answer to the question as it stands now', async () => {
     const { press, becomes, selections, row, buttons } = await questions(asked(REPAIR, TRIAL));
     await press(0, 'offered:0');

@@ -43,6 +43,8 @@ export const askItemSchema = z.object({
   quote: z.string(),
   wrote: z.string().optional(),
   nth: z.number().int().positive().optional(),
+  place: z.number().int().min(0).optional(),
+  apart: z.string().optional(),
   open: z.boolean(),
   answers: z.array(offeredAnswerSchema),
   default: offeredDefaultSchema.nullable(),

@@ -218,7 +218,7 @@ function limitLine({ limitEndsAt, goesOn }: RunFailure, nowMs: number): string |
 }
 
 /** A message that goes back into the box of another row of its card, once that one is open. */
-let editsThere: string | null = null;
+let editsThere: { id: string; boxCounts: boolean } | null = null;
 
 export interface CardDetailProps {
   /** With a `part` it is one row of the card: the questions of one day. */
@@ -424,29 +424,29 @@ export function CardDetail({
   /** A message about a draft that something came after. It stopped, and waits for the person to say whether it still goes out. */
   const asksFirst = open ? mine.find(({ stopped, later, ask }) => stopped && later && ask === askOf(asked)) : undefined;
   const others = rows.filter((row) => rowKey(row) !== rowKey(card));
-  const edit = (id: string) => {
+  const edit = (id: string, boxCounts = false) => {
     const row = rows.find((one) => messagesOfRow(mine, one, rows).some((message) => message.id === id));
     if (row && onOpenRow && others.includes(row)) {
-      editsThere = id;
+      editsThere = { id, boxCounts };
       onOpenRow(rowKey(row));
       return;
     }
     // The box of a machine that may only be read is there once it holds words, and the caret goes into it.
-    flushSync(() => outbox.edit(id, reply));
+    flushSync(() => outbox.edit(id, reply, boxCounts));
     composerRef.current?.focus();
   };
   const editNow = useRef(edit);
   editNow.current = edit;
   useEffect(() => {
-    const id = editsThere;
-    if (id === null) return;
+    const there = editsThere;
+    if (there === null) return;
     const timer = setTimeout(() => {
       editsThere = null;
-      editNow.current(id);
+      editNow.current(there.id, there.boxCounts);
     });
     return () => clearTimeout(timer);
   }, []);
-  const { sendAtOnce, sendBox, gone, standing } = useSendAtOnce(asked, reply, decision.selections);
+  const { sendAtOnce, sendBox, gone, standing } = useSendAtOnce(asked, reply, decision.selections, (id) => edit(id, true));
 
   // ── Outbound draft: edited here, persisted across card/tab/workspace switches, never sent by the app ──
   const originalDraft = typeof card.metadata.draftBody === 'string' ? card.metadata.draftBody.trim() : '';

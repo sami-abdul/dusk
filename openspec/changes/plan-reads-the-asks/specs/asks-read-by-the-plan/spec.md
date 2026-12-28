@@ -173,7 +173,7 @@ What was read SHALL stay on the card while the message still says the words that
 ### Requirement: An Answer Names Its Reading
 An answer that was read in the message SHALL go out with the words that the server holds for it, never with words that the page sends. The server SHALL refuse it when the card has another reading by then. It SHALL refuse one that reaches a person, money or an access, that cannot be taken back, or of which the plan is not sure, until the person has confirmed it. What an answer sets off SHALL be what the plan says of it, and never less than what the rules see in the words of the ask and in all else that the agent wrote with it. Every other answer to an item that was read SHALL go out with one press, whatever another question of its card is about, unless the card is a draft. A merge SHALL count as one that goes outside when it publishes, deploys or changes something in production. The default of an item that was read SHALL go out in this way only. When the message asks for more than one thing, as the plan or the rules see it, a reply SHALL name each item by the number that the agent gave it, by the agent's own words when it gave none, and by both when two items share a number. Two questions to which the agent gave one number SHALL keep it, and a typed line with that number SHALL settle neither until a plan has read it.
 A link in the agent's words SHALL go out as its words alone, and a card SHALL show no address of which a part is hidden.
-An answer that was read, and any answer to something that only the plan found, SHALL go out only while the message in T3 still says the words that it was read from. The person's own words and "Not now" SHALL be taken also from a page that still has the item in the words of the rules, unless the card shows only a part of that question by then. An answer that takes every default at once, and names none, SHALL be refused on a card with something that was read.
+An answer that was read, and any answer to something that only the plan found, SHALL go out only while the message in T3 still says the words that it was read from. The person's own words and "Not now" SHALL be taken also from a page that has the item in other words of the same message, as the requirement "Typed Answers Outlast Another Reading" says. An answer that takes every default at once, and names none, SHALL be refused on a card with something that was read.
 
 #### Scenario: A link of which a part is hidden
 - **WHEN** the history reader keeps back a part of the address in "Shall I close [SHOP-1](...) too?", which has no number, and the person presses "Yes"
@@ -189,7 +189,7 @@ An answer that was read, and any answer to something that only the plan found, S
 
 #### Scenario: The question came apart
 - **WHEN** the person types an answer to "Pick the photo for the door sign, and tell me the opening hours for it.", and the card shows two questions in its place by then
-- **THEN** nothing goes out, the page says that the question changed, and the words stay in the box
+- **THEN** the agent gets the answer with the words of the whole question, and both parts are settled
 
 #### Scenario: A sign-in on the same card
 - **WHEN** a card asks "Accept these files?" and "Which colour?", and a line above both speaks of the staff login

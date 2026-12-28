@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { hashDecisionItem, quotedAsk } from '@dusk/shared/decisions';
+import { askTextHash, hashDecisionItem, quotedAsk } from '@dusk/shared/decisions';
 import { askAnswered, formatReplyContextSummary, namedReply, withReplyContext } from '@dusk/shared/reply-context';
 import type { AskItem } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -115,8 +115,8 @@ const ASKS = `${ABOUT}\n\nNEEDS YOU\nNeeds operator: say "go" for the checkout.\
 const HOTEL = `${ASKS}\nNeeds operator: ${OTHER}\nDefault: wait`;
 const SHORT = 'say "go" for the checkout.';
 /** The plan's own sentence for the first question of a card, as `metadata.askReading` keeps it. */
-const lay = (inbox: Inbox, card: InboxCard, ask: string, about = '') => {
-  const reading = { kind: 'ask', number: null, oneOfSeveral: false, about, quote: card.items[0].ask, open: false, answers: [], default: null, brings: [], missing: null, priority: 'normal' };
+const lay = (inbox: Inbox, card: InboxCard, ask: string, about = '', quote = card.items[0].ask) => {
+  const reading = { kind: 'ask', number: null, oneOfSeveral: false, about, quote, open: false, answers: [], default: null, brings: [], missing: null, priority: 'normal' };
   const { defaultAction, hasDefault, reversible } = card.items[0];
   inbox.store.db.prepare("UPDATE cards SET metadata_json = json_set(metadata_json, '$.askReading', json(?)) WHERE id = ?").run(JSON.stringify({
     askMessageId: card.askMessageId, id: ask, title: 'The shop', by: 'Fable', at: card.askCreatedAt, more: [],
@@ -130,7 +130,7 @@ function press(inbox: Inbox, card: InboxCard, words: string, { route = 'reply' a
   const line = withReplyContext(askAnswered(seen, route === 'decide' ? [0] : []), words, true, [], { timeZone: 'Europe/Berlin' }).split('\n')[0];
   const body = route === 'reply' ? { message: words }
     : { decisions: [{ index: 0, choice: 'override', overrideText: words, expectedAsk: seen.items[0].ask, expectedContext: seen.items[0].context ?? '' }] };
-  const what = { expectedAskMessageId: card.askMessageId, clientRequestId: randomUUID(), timeZone: 'Europe/Berlin', ...body };
+  const what = { expectedAskMessageId: card.askMessageId, expectedTextHash: askTextHash(card), clientRequestId: randomUUID(), timeZone: 'Europe/Berlin', ...body };
   return { line, send: () => inbox.post(`/api/cards/${encodeURIComponent(card.id)}/${route}`, what) };
 }
 
@@ -206,6 +206,19 @@ describe('An answer to an agent with several matters', () => {
     expect(namedReply(t3.answers()[0])).toMatchObject({ question: SHORT });
     lay(inbox, cardOf(inbox, t3), 'Should I build the own checkout?');
     expect(await press(inbox, cardOf(inbox, t3), 'blue', { route: 'decide' }).send()).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toHaveLength(1);
+  });
+
+  it('is one message when a second window still has the card from before the plan cut its question', async () => {
+    const { t3, inbox } = await askedBefore(HOTEL);
+    t3.state.works = true;
+    t3.state.next = 'answer lost';
+    const [first, second] = [0, 1].map(() => press(inbox, cardOf(inbox, t3), 'blue', { route: 'decide' }));
+    expect(await first.send()).toMatchObject({ status: 503, mayHaveArrived: true });
+    await inbox.online();
+    lay(inbox, cardOf(inbox, t3), 'Should I build the own checkout?', '', 'for the checkout');
+    expect(withReading(cardOf(inbox, t3)).items[0].reading!.quote).toBe('for the checkout');
+    expect(await second.send()).toMatchObject({ status: 200, ok: true });
     expect(t3.answers()).toHaveLength(1);
   });
 

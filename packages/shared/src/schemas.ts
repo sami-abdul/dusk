@@ -631,6 +631,8 @@ const expectedTextHash = z.string().length(64).optional();
 const waitedMs = z.number().int().min(0).optional();
 /** The questions of the row that the words were typed on, by their places on the card. The others are not what they are for. */
 const questions = z.array(z.number().int().min(0).max(63)).max(64).optional();
+/** The agent's words behind each of these questions, as the page has them. By then a plan can have read the card anew and given them other places. */
+const questionsQuoted = z.array(z.string().max(4000)).max(64).optional();
 
 /** The zone of the preview, for the time in the line above a reply. The person's own stands in for one that is not known here. */
 const timeZone = z.string().max(100).refine(isZone).optional().catch(undefined);
@@ -639,6 +641,7 @@ const timeZone = z.string().max(100).refine(isZone).optional().catch(undefined);
 export const cardReplyRequestSchema = z.object({
   message: z.string().max(REPLY_MAX_CHARS).trim().min(1),
   questions,
+  questionsQuoted,
   timeZone,
   waitedMs,
   clientRequestId: z.string().trim().min(1).max(200).optional(),
@@ -739,6 +742,10 @@ export const cardDecideRequestSchema = z.object({
         expectedDefaultAction: z.string().max(4000).optional(),
         expectedAsk: z.string().max(4000).optional(),
         expectedContext: z.string().max(4000).nullable().optional(),
+        expectedQuote: z.string().max(4000).optional(),
+        expectedPlace: z.number().int().min(0).optional(),
+        expectedApart: z.string().max(64).optional(),
+        expectedLabel: z.string().max(400).optional(),
         expectedItemHash: z.string().max(64).optional(),
         expectedPriorAnsweredAt: z.string().max(128).nullable().optional(),
       })
@@ -746,6 +753,7 @@ export const cardDecideRequestSchema = z.object({
     .max(50)
     .default([]),
   questions,
+  questionsQuoted,
   note: z.string().max(8000).optional(),
   timeZone,
   lane: z.enum(['min', 'max']).nullable().optional(),

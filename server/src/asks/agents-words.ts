@@ -73,7 +73,7 @@ export interface PlanRow {
 /** `context`: all that the agent wrote with it, for the rules. `wrote`: what of it the card shows below the words of the plan, as the agent wrote it. */
 export interface AgentsWords { context: string; wrote: string }
 
-const hasWords = (text: string) => /[\p{L}\p{N}]/u.test(text);
+export const hasWords = (text: string) => /[\p{L}\p{N}]/u.test(text);
 /** The number of a point, such as "2." or "Question 4:", is no figure of its words. The one of "29. December" is. */
 const POINT = /^[\s>*_#-]*(?:(?:question|point|item|step|frage|punkt)\s+)?\(?\d{1,2}[.):]+[*_]*(?=\s|$)(?!\s+(?:jan|feb|m[a\u00e4]r|apr|ma[iy]|ju[nl]|aug|sep|o[ck]t|nov|de[cz]))/i;
 /** A question that no yes answers, also where it says nothing of its matter: "Which one?" */

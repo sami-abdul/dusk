@@ -122,6 +122,8 @@ export interface RowModel {
   /** What the picked plan read of this item, and the name of that reading. */
   reading?: AskItem;
   readingId?: string;
+  /** With a reading: how a reply names the question, see `itemPrefix`. */
+  repliesAs?: string;
   /** An earlier message of the conversation asks for it, and the newest one does not. */
   askedBefore?: NeedsOperatorItem['askedBefore'];
   /** Hash of the raw stored item when display link cleaning changed its visible text. */
@@ -520,7 +522,7 @@ function describeItem(
     answered,
     revision,
     ...(moved && { moved }),
-    ...(reading && { reading, readingId: card.askReading?.id }),
+    ...(reading && { reading, readingId: card.askReading?.id, repliesAs: itemPrefix(item, index, card.items.length > 1) }),
     ...(item.askedBefore && { askedBefore: item.askedBefore }),
     ...(item.sourceHash && { sourceHash: item.sourceHash }),
   };
@@ -1098,14 +1100,20 @@ export function selectionFor(row: RowModel, answer: Answer, draft: DecisionDraft
   const seen = {
     expectedAsk: base?.baseAsk ?? rowAskText(row),
     expectedContext: base?.baseContext ?? rowContextText(row),
+    ...(row.reading && {
+      expectedQuote: row.reading.quote, ...(row.reading.place !== undefined && { expectedPlace: row.reading.place, reading: row.readingId }),
+      ...(row.reading.apart !== undefined && { expectedApart: row.reading.apart }),
+    }),
     ...(expectedHash && { expectedItemHash: expectedHash }),
     // What the person says here counts more than their earlier words that settled it.
     expectedPriorAnsweredAt: settledByWords(row) ? rowRevision(row)
       : entry?.baseAnsweredAt !== undefined ? entry.baseAnsweredAt
         : draft.reopened.includes(index) || holdsWork(entry) ? null : rowRevision(row),
   };
-  if (answer === 'override') return { index, choice: answer, overrideText: entry?.text.trim(), ...seen };
-  if (isNotNow(answer)) return { index, choice: 'hold', until: answer.until, ...seen };
+  // Words of one's own go out after another reading too, and then under another label.
+  const label = row.repliesAs !== undefined && { expectedLabel: row.repliesAs };
+  if (answer === 'override') return { index, choice: answer, overrideText: entry?.text.trim(), ...seen, ...label };
+  if (isNotNow(answer)) return { index, choice: 'hold', until: answer.until, ...seen, ...label };
   const { choice, offered, once, sent, says } = answer;
   // Without a reading the server knows no such answer. The word goes out as if the person had written it.
   if (choice === 'offered' && !row.reading) return { index, choice: 'override', overrideText: says, quoted: true, ...(once && { confirmed: true }), ...seen };

@@ -392,7 +392,8 @@ export function useDecisionDraft(card: CardRow | null) {
     setDraft((current) => selectSafeDefaults(among, current));
   }, [rows]);
 
-  const replaceDraft = useCallback((next: DecisionDraft) => setDraft(() => next), [setDraft]);
+  /** `to` gets what stands in the box now, which can be more than what was last drawn. */
+  const replaceDraft = useCallback((to: (current: DecisionDraft) => DecisionDraft) => setDraft(to), [setDraft]);
   /** Empties the box once a message set out. `sent` are the answers in it. */
   const clear = useCallback(
     (sent: readonly DecisionSelection[] = []) => setDraft((current) => withoutSent(current, sent, current.askMessageId)),

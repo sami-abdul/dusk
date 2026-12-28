@@ -2,23 +2,30 @@ import { createHash } from 'node:crypto';
 import { hashDecisionItem } from '@dusk/shared/decisions';
 import type { AskItem, AskRead, InboxCard, NeedsOperatorItem } from '@dusk/shared/types';
 import { withoutSecrets } from '../answers/question.js';
+import { stripMaskedMarkdownLinks } from '../collectors/t3-sign-in-links.js';
 import { extractDecisionProgress, withTheirDays } from '../services/decisions.js';
-import { agentsWords, isAllOf, type AgentsWords, type FiledAsk, type PlanRow } from './agents-words.js';
+import { agentsWords, type AgentsWords, type FiledAsk, type PlanRow } from './agents-words.js';
 import { allItems, asksOf, laidOn, PLAIN, whatSays, type FoundItem, type LaidReading, type ReadWords } from './laid.js';
+import { standingIn } from './places.js';
 import { asksForSecret, defaultOfRule, type ReadAsk } from './reading.js';
 import { loose, plainWords } from './words.js';
 
 /** For so many cards they are kept, the ones wanted last. */
 const MOST_KEPT = 300;
-const kept = new Map<string, AgentsWords[]>();
-/** The agent's words for the rows of a card. Every look at the inbox wants the same ones, and they take a millisecond a card. */
-function wordsBeside(...asked: Parameters<typeof agentsWords>): AgentsWords[] {
-  const key = JSON.stringify(asked);
-  const words = kept.get(key) ?? agentsWords(...asked);
-  kept.delete(key);
-  if (kept.set(key, words).size > MOST_KEPT) kept.delete(kept.keys().next().value!);
-  return words;
+/** Every look at the inbox wants the same of a card, and it takes a millisecond a card. */
+function remembered<Asked extends unknown[], Found>(find: (...asked: Asked) => Found): (...asked: Asked) => Found {
+  const kept = new Map<string, Found>();
+  return (...asked) => {
+    const key = JSON.stringify(asked);
+    const found = kept.get(key) ?? find(...asked);
+    kept.delete(key);
+    if (kept.set(key, found).size > MOST_KEPT) kept.delete(kept.keys().next().value!);
+    return found;
+  };
 }
+/** The agent's words for the rows of a card. */
+const wordsBeside: (...asked: Parameters<typeof agentsWords>) => AgentsWords[] = remembered(agentsWords);
+const placesIn = remembered((body: string, items: NeedsOperatorItem[]) => standingIn(body, items).map(({ place, apart }) => ({ place, apart })));
 /** The places of items, those that wait before those that have an answer. */
 const waitingFirst = (places: Iterable<number>, answered: Record<string, unknown>) =>
   [...places].sort((a, b) => Number(Boolean(answered[a])) - Number(Boolean(answered[b])));
@@ -48,6 +55,13 @@ export function withReading(card: InboxCard): InboxCard {
     const { [read[place]]: item } = items;
     items[read[place]] = { ...item, context: context || undefined, reading: { ...item.reading!, ...(wrote && { wrote }), ...privacyOf(`${item.ask} ${item.reading!.about}`) } };
   });
+  // The words of a plan can change with each reading, so the places go by those of the agent.
+  placesIn(stripMaskedMarkdownLinks(card.body), allItems(card)).forEach(({ place, apart }, index) => {
+    const { reading } = items[index];
+    // Of two that a page words the same, nobody can say which one the person saw.
+    const isAlone = reading && !items.some((other, at) => at !== index && other.reading?.quote === reading.quote && other.ask === items[index].ask && (other.context ?? '') === (items[index].context ?? ''));
+    if (reading && place !== undefined) items[index] = { ...items[index], reading: { ...reading, place, ...(isAlone && apart && { apart }) } };
+  });
   const { id, by, at } = laid;
   const title = laid.title || card.summary;
   const facts = card.metadata.askRead as AskRead | undefined;
@@ -55,12 +69,6 @@ export function withReading(card: InboxCard): InboxCard {
     ...card, items: withTheirDays({ ...card, items }),
     askReading: { id, title, ...privacyOf(title), needsYou: facts?.askMessageId === laid.askMessageId ? facts.needsYou : true, by, at },
   };
-}
-
-/** Whether a plan left the ask of an item in one piece, so that what the person typed to the words of the rules fits what the card shows now. */
-export function isInOnePiece(card: InboxCard, index: number): boolean {
-  const items = allItems(card);
-  return isAllOf(items[index].ask, items[index].reading!.quote, items.flatMap(({ after, reading }) => (after === undefined ? [] : [reading!.quote])));
 }
 
 const marksOf = (items: readonly NeedsOperatorItem[]) => items.map((item) => hashDecisionItem(item));

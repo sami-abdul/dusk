@@ -64,6 +64,8 @@ export interface Outgoing {
   reason?: string;
   /** The same words would be refused again. It goes out no more, and the person can take them back to change them. */
   needsEdit?: boolean;
+  /** What the person typed in earlier messages that this one took the place of. The notice that says "sent" offers it. */
+  replaced?: string;
   /** What came after the draft that it is about. It stopped, so the card can ask whether it still goes out. */
   later?: DraftLaterActivity;
   /** The newest one of these that the person knows of, as T3 names it. */
