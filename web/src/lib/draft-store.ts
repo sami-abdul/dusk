@@ -261,6 +261,8 @@ export interface AttachmentReminder {
 export interface StagedCardAttachments {
   /** The ask they were chosen for, as `askOf` names it. They stay when the agent asks again, and the box says so. */
   ask: string | null;
+  /** The questions of the row that they were chosen on, once that has lost one of them. The box says so until it has them all again. */
+  chosenFor?: number[];
   files: File[];
   uploads: Record<string, UploadState>;
   lane: 'min' | 'max' | null;
@@ -288,12 +290,15 @@ function stagedPlaces(cardId: string, part?: CardPart): string[] {
   return [...new Set([cardId, ...others.filter((key) => key !== cardId && cardOfPlace(key) === cardId)])];
 }
 
+const withPlaces = (places: readonly number[]) => (places.length > 0 ? { chosenFor: [...new Set(places)] } : {});
+
 /** The last answer for each box that holds what was staged for several rows, so that it is the same one while nothing changed. */
 const joined = new Map<string, { of: StagedCardAttachments[]; all: StagedCardAttachments }>();
 
 const asOne = (of: readonly StagedCardAttachments[]): StagedCardAttachments => ({
   // Files from another row are to be looked at before they go out here.
   ask: null,
+  ...withPlaces(of.flatMap(({ chosenFor }) => chosenFor ?? [])),
   files: [...new Map(of.flatMap(({ files }) => files).map((file) => [fileKey(file), file])).values()],
   uploads: Object.assign({}, ...of.map(({ uploads }) => uploads)),
   lane: of.find(({ lane }) => lane)?.lane ?? null,
@@ -326,6 +331,7 @@ function readStaged(cardId: string): StagedCardAttachments | null {
     if (!Array.isArray(saved.attachments)) return null;
     const staged: StagedCardAttachments = {
       ask: saved.ask ?? null,
+      ...withPlaces(Array.isArray(saved.chosenFor) ? saved.chosenFor.filter(Number.isInteger) : []),
       files: [],
       uploads: {},
       lane: saved.lane === 'min' || saved.lane === 'max' ? saved.lane : null,
@@ -346,16 +352,20 @@ export function setStagedCardAttachments(cardId: string, state: StagedCardAttach
   writeStaged(home, state);
 }
 
-/** What was staged on the row that a person looks at goes along when its questions become others, and stands with what the row it joins had. */
+/**
+ * What was staged on the row that a person looks at goes along when its questions become others, and stands with what the row it joins
+ * had. Files that were chosen for a question that this row does not have say so, to be looked at before they go out here.
+ */
 export function carryStaged(cardId: string, before: CardPart | undefined, now: CardPart | undefined): void {
   const home = placeKey(cardId, now?.first);
-  if (!stagedPlaces(cardId, before).some((key) => key !== home && readStaged(key))) return;
-  const staged = getStagedCardAttachments(cardId, before);
-  for (const key of stagedPlaces(cardId, before)) writeStaged(key, null);
+  const places = stagedPlaces(cardId, before).filter((key) => readStaged(key));
+  const isLost = lacksSome(before, now);
+  if (places.length === 0 || (!isLost && places.every((key) => key === home))) return;
+  const staged = getStagedCardAttachments(cardId, before)!;
+  for (const key of places) writeStaged(key, null);
   const there = getStagedCardAttachments(cardId, now);
-  // Files that were chosen for a question that this row does not have are to be looked at before they go out here.
-  const mine = staged && lacksSome(before, now) ? { ...staged, ask: null } : staged;
-  setStagedCardAttachments(cardId, mine && there ? asOne([mine, there]) : mine ?? there, now);
+  const mine = { ...staged, ...withPlaces([...staged.chosenFor ?? [], ...(isLost ? before!.shows : [])]) };
+  setStagedCardAttachments(cardId, there ? asOne([mine, there]) : mine, now);
 }
 
 function writeStaged(cardId: string, state: StagedCardAttachments | null): void {
@@ -374,7 +384,7 @@ function writeStaged(cardId: string, state: StagedCardAttachments | null): void 
     try {
       // File contents, upload paths and error details stay in memory only.
       window.sessionStorage.setItem(key, JSON.stringify({
-        ask: state.ask, lane: state.lane, attachments, ...(state.group ? { group: state.group } : {}),
+        ask: state.ask, chosenFor: state.chosenFor, lane: state.lane, attachments, ...(state.group ? { group: state.group } : {}),
       }));
     } catch {
       // The in-memory record still prevents an automatic reload.

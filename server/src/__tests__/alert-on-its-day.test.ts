@@ -324,7 +324,7 @@ describe('an ask for a later day', () => {
 
     it('alerts on the day of the part that comes first, and on that of the other one once only that is left', async () => {
       takeApart(on('2026-12-31'), on(TUESDAY));
-      expect([await look(), await look(`${TUESDAY}T09:00:00Z`)]).toEqual([[], ['Ask a: Needed today. Pick a date']]);
+      expect([await look(), await look(`${TUESDAY}T09:00:00Z`)]).toEqual([[], ['File the grant: Needed today. File the grant']]);
       const { askMessageId, metadata } = store.getCardById('a')!;
       const answered = { choice: 'override', text: 'Filed', answeredAt: `${TUESDAY}T10:00:00.000Z`, itemHash: 'grant' };
       store.updateCardMetadata('a', { ...metadata, answeredDecisions: { askMessageId, items: { 1: answered } } });
@@ -616,6 +616,19 @@ describe('an ask for a later day', () => {
       await look();
       settle(items, 0, CLOSED);
       expect([await look(`${TUESDAY}T09:00:00Z`), await look('2026-12-30T09:00:00Z')]).toEqual([[], VAN]);
+    });
+
+    it.each([0, 1, 2])('names the question of each day where they stand in another order, with the one at place %i closed', async (place) => {
+      const items = [itemOf(on('2026-12-31'), { ask: 'Pick ink' }), itemOf(on(TUESDAY), { ask: 'Pick paper' }), itemOf(on('2026-12-30'), { ask: 'Pick size' })];
+      ask('a', [], { items, threadTitle: 'Poster' });
+      expect(await look()).toEqual([]);
+      settle(items, place, CLOSED);
+      startAgain();
+      for (const at of [1, 2, 0]) {
+        const { ask: words, needed } = items[at];
+        expect(await look(`${needed!.day}T09:00:00Z`)).toEqual(at === place ? [] : [`Poster: ${words}: Needed today. ${words}`]);
+        expect(await look(`${needed!.day}T09:15:00Z`)).toEqual([]);
+      }
     });
 
     it('alerts once when a plan takes the day away and gives it back', async () => {

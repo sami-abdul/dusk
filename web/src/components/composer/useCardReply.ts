@@ -164,6 +164,7 @@ export function useCardReply({
         files: [], uploads: {}, ...kept, lane: next, group: cardGroup,
         // Files for an earlier ask are still to be looked at.
         ask: kept?.files.length ? kept.ask : ask,
+        ...(!kept?.files.length && { chosenFor: undefined }),
       });
     },
     [stage, ask, cardGroup, readStaged]
@@ -357,9 +358,10 @@ export function useCardReply({
     [messageWith, decision.selections, note, files, uploads]
   );
 
+  const isForElsewhere = staged?.ask !== ask || Boolean(part && staged?.chosenFor?.some((index) => !part.shows.includes(index)));
   /** Which line the composer shows above what needs a look before it goes out, if any. */
   const askChangedLine: AskChange | null =
-    (decision.dirty ? decision.draft.askChanged : undefined) ?? (files.length > 0 && staged?.ask !== ask ? 'files' : null);
+    (decision.dirty ? decision.draft.askChanged : undefined) ?? (files.length > 0 && isForElsewhere ? 'files' : null);
 
   /**
    * Send what the operator has prepared. With `only`, send exactly those answers (the "Approve all

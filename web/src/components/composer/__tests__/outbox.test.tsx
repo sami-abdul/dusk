@@ -851,6 +851,70 @@ describe('a row with the questions of one day', () => {
     expect(goes()).toEqual([[[1], [1], 'reply']]);
   });
 
+  describe('that loses its second question', () => {
+    const together = rows(poster([now, item('Which size?', 'Small'), late] as InboxCard['items']))[0];
+    beforeEach(() => {
+      setStagedCardAttachments('card-1', null);
+      vi.spyOn(api, 'uploadFile').mockResolvedValue({ path: '/files/a.png' } as Awaited<ReturnType<typeof api.uploadFile>>);
+    });
+    const attach = (name = 'a.png') => on(() => pane.reply.addFiles([new File(['x'], name)]));
+    const speak = () => on(() => appendVoiceTranscriptToStoredCardDraft('card-1', 'ask-1', 'Medium.', undefined, undefined, undefined, 0));
+
+    it.each<[string, () => Promise<void>, string]>([['typed', () => write('Medium.'), 'text'], ['spoken', speak, 'text'], ['attached', attach, 'files']])(
+      'says that what was %s there was for something else until it has it again', async (_how, put, mark) => {
+        await open(together);
+        await put();
+        expect(pane.reply.askChangedLine).toBeNull();
+        await open(rows()[0], false);
+        expect(pane.reply.askChangedLine).toBe(mark);
+        await press();
+        expect(outgoing()).toEqual([]);
+        // Another row in between, and back.
+        await open(rows()[1]);
+        expect([box().note, pane.reply.files.length, pane.reply.askChangedLine]).toEqual(['', 0, null]);
+        await open(rows()[0]);
+        expect(pane.reply.askChangedLine).toBe(mark);
+        await open(together, false);
+        expect(pane.reply.askChangedLine).toBeNull();
+        await press();
+        expect(goes()).toEqual([[[0, 1], [0, 1], 'reply']]);
+      }
+    );
+
+    it('takes the mark away where the question comes back on the other row', async () => {
+      await open(together);
+      await write('Medium.');
+      await attach();
+      await open(rows()[0], false);
+      await open(rows()[1]);
+      await open(together, false);
+      expect([box(), pane.reply.files.length, pane.reply.askChangedLine]).toEqual([{ note: 'Medium.', choices: [] }, 1, null]);
+    });
+
+    it('goes by what is typed and attached since', async () => {
+      await open(together);
+      await write('Medium.');
+      await attach();
+      await open(rows()[0], false);
+      await write('Red.');
+      await attach('b.png');
+      expect(pane.reply.askChangedLine).toBeNull();
+      await press();
+      expect(goes()).toEqual([[[0], [0], 'reply']]);
+    });
+
+    it('also after two rows had joined there', async () => {
+      await open(rows()[1]);
+      await write('Medium.');
+      await open(together, false);
+      await write('Medium for the size.');
+      await open(rows()[0], false);
+      expect(box()).toEqual({ note: 'Medium for the size.', choices: [], askChanged: 'text' });
+      await press();
+      expect(outgoing()).toEqual([]);
+    });
+  });
+
   it('sends a pressed word for its own question, and leaves the words and the button of the other row', async () => {
     const says = (word: string, does: string, more: object = {}) => ({ ...item(`Say "${word}" to have ${does}.`, ''), words: [{ label: word, says: word, confirm: false }], ...more });
     const two = poster([says('fix it', 'the repair built'), says('check it', 'the page tested', needed('2099-01-05'))] as InboxCard['items']);

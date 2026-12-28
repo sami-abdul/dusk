@@ -494,7 +494,10 @@ export class PushService {
         const since = Math.max(isDue ? day.alertsAt : 0, asked);
         if (days.some(isTaken) || isKnownSince(card, since)) return null;
         const due = askedForItsDay(card, nowDate.getTime());
-        return { ...(asks.some(isTaken) && remainingItemsOf(due).length > 1 ? namingDue(due, nowDate.getTime()) : due), askCreatedAt: new Date(since).toISOString(), day: day.names,
+        // The title of a card is about its first question, which can be for a later day.
+        const [first, ...others] = remainingItemsOf(due);
+        const isNamed = others.length > 0 && (asks.some(isTaken) || whenCardNeeded(due, nowDate.getTime(), personTimeZone() ?? undefined).ask !== first);
+        return { ...(isNamed ? namingDue(due, nowDate.getTime()) : due), askCreatedAt: new Date(since).toISOString(), day: day.names,
           keys: [...days, ...asks.filter((key) => !isTaken(key))] };
       }
       if (!day.isLate) return null;
