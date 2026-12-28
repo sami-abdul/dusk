@@ -115,6 +115,13 @@ describe('The command', () => {
     expect(fs.existsSync(path.join(dir, 'asked'))).toBe(false);
   });
 
+  it('says in one line that a folder cannot be made', () => {
+    put('file', '');
+    const { status, stderr } = run('exit 1', '--version', '0.1.18', '--folder', path.join(dir, 'file/made'));
+    expect(status).toBe(1);
+    expect(stderr).toMatch(/^.*file\/made cannot be made: .*\n$/);
+  });
+
   it('refuses words that are no version, before it does anything', () => {
     for (const version of ['main', '0.1', '0.1.18;ls', '../x']) {
       expect(run('exit 1', '--version', version, '--folder', path.join(dir, 'made')).stderr, version).toContain('is no version of T3 Code');

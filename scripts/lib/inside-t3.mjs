@@ -106,11 +106,13 @@ function cleanEnv(folder) {
 /** T3's source at a tag, as its maker's repository has it. Gives back the commit. */
 async function fetchSource(source, tag, env) {
   const git = (...args) => run('git', args, { cwd: source, env });
-  if (!fs.existsSync(path.join(source, '.git'))) {
+  const config = path.join(source, '.git', 'config');
+  // The remote comes last, so a run that was cut off before it begins again here.
+  if (!fs.existsSync(config) || !fs.readFileSync(config, 'utf8').includes(T3)) {
     fs.mkdirSync(source, { recursive: true });
     await git('init', '--quiet');
-    await git('remote', 'add', 'origin', T3);
     await git('config', 'core.sparseCheckout', 'true');
+    await git('remote', 'add', 'origin', T3);
   }
   fs.mkdirSync(path.join(source, '.git', 'info'), { recursive: true });
   fs.writeFileSync(path.join(source, '.git', 'info', 'sparse-checkout'), `${LEFT_OUT.join('\n')}\n`);
@@ -200,7 +202,11 @@ async function make(given) {
   say(`${app ? `${app} is` : 'This is for'} version ${version}.`);
   if (before?.version === version && before.added === added && !given.again) say(`It was built already, from commit ${before.commit}.`);
   else {
-    fs.mkdirSync(folder, { recursive: true });
+    try {
+      fs.mkdirSync(folder, { recursive: true });
+    } catch (err) {
+      throw new Stop(`${folder} cannot be made: ${err.message}. Name another folder with --folder.`);
+    }
     const problem = rightsProblem(folder) ?? roomProblem(folder, fs.existsSync(path.join(source, 'node_modules')) ? ROOM_AGAIN : ROOM) ?? foreignProblem(folder, state);
     if (problem) throw new Stop(problem);
     if (!find('git')) throw new Stop('This needs git, and there is none on this computer. Install it, then run this again.');
