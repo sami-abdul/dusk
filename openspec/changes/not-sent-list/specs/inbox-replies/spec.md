@@ -6,12 +6,17 @@
 - When what it was about is over where it came from, such as a merged pull request, a review given elsewhere, a due task that is done, a run that recovered or a card closed in Comms, it SHALL list nothing of it.
 - When it was settled in its conversation, it SHALL list the messages that the person sent and that stopped, and SHALL NOT list text or files that were never sent. A reason that the page does not know SHALL count as this one.
 - When the person or a rule put the card away, it SHALL list all of it.
+- When Dusk has the card no more, it SHALL list the messages that stopped, and SHALL NOT list text or files that were never sent.
 
 What the list leaves out SHALL stay on the closed card, which says that it was not sent and has Copy for text. It SHALL stand in the box again when the card opens again. Delete in the list SHALL take only what the list shows. What goes along to a newer ask of the thread SHALL go there as before.
 
-The draft, the files and each message SHALL keep that their card was over, so that what the list left out stays out once the page no longer has the card. What is typed, attached or sent anew SHALL begin without that, and it SHALL go when the card opens again or is put away. A window that has an older state of the card SHALL NOT change it. How a card ended SHALL be read from what the server says, also while the page keeps the card open for a person who is at it, and also for words that come to a card after it closed. When no window saw how a card ended, or the browser has no room to keep it, the list SHALL show what waits on it. Dusk SHALL NOT throw away by itself what a person typed, attached or sent.
+The page SHALL ask the server how a card ended that it does not have, once for each such card, and again after the connection was lost or other groups are hidden. The answer SHALL be kept in the memory of the page alone, and SHALL NOT count any more once the page has the card again, also when it comes only then. Until there is an answer the list SHALL leave that card out. When the server cannot say, the list SHALL show what waits on the card, unless a group is hidden. A card that was asked for SHALL come with the title and the group that it has now. Its words SHALL NOT go along to a newer ask. A card that is open and not on the page, such as on a machine that is off, SHALL be listed with all that waits on it.
 
-Files that the list leaves out SHALL NOT keep the page from loading a new version. Each window SHALL decide that by the cards that it shows, so a file on a card that is still open there keeps it back, whatever another window saw.
+The server SHALL give at most 100 cards for one question, as the page would show them. It SHALL name those that it has no more, and SHALL say nothing of a card in a hidden group. Only who may read the cards SHALL get an answer.
+
+Dusk SHALL NOT note how a card ended with what a person typed, attached or sent, and SHALL NOT throw any of that away by itself.
+
+Files that the list leaves out SHALL NOT keep the page from loading a new version. Each window SHALL decide that by the cards that it shows and those it asked for, so a file on a card that is still open there keeps it back, whatever another window saw. While nothing is known of a card, its files SHALL keep it back.
 
 #### Scenario: A review given elsewhere
 - **WHEN** a person typed words on the card of a review request, and the request is settled on GitHub
@@ -33,9 +38,17 @@ Files that the list leaves out SHALL NOT keep the page from loading a new versio
 - **WHEN** the same review is requested again and its card opens
 - **THEN** the words stand in its box
 
-#### Scenario: New words after an old end
-- **WHEN** words had left the list with their card, the card opened again in another window, and the person typed something new there and pressed Done
-- **THEN** "Not sent" lists the new words in every window, also when a window never saw the card open again
+#### Scenario: New words that another window wrote
+- **WHEN** words had left the list with their card, the card opened again, and the person typed something new in another window and pressed Done there
+- **THEN** "Not sent" lists the new words in every window, also in one that never saw the card open again
+
+#### Scenario: A message is taken back while the card closes
+- **WHEN** a person takes a message back in one window, and another window hears in that moment that the card closed
+- **THEN** the message is gone, and nothing goes out
+
+#### Scenario: The server does not answer
+- **WHEN** words were kept for a card that the page does not have, and the server cannot say how it ended
+- **THEN** "Not sent" lists the words, unless a group is hidden
 
 #### Scenario: The card closes under the person's hands
 - **WHEN** a person is typing on a card and what it is about ends elsewhere

@@ -193,8 +193,8 @@ When a card closes because the agent asked something newer in its thread, what w
 - **THEN** the list is at its top with "Not sent" in sight, and after that it stands again where the person leaves it
 
 #### Scenario: A card that Dusk no longer has
-- **WHEN** text waits on a card that the person put away, and that card is deleted because it is a month old
-- **THEN** the text stands under "Not sent" with the title that the card had
+- **WHEN** a message that stopped waits on a closed card, and that card is deleted because it is a month old
+- **THEN** the message stands under "Not sent" with the title that the card had
 
 #### Scenario: Delete by mistake
 - **WHEN** a person presses Delete under "Not sent" and then Undo

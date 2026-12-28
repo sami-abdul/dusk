@@ -37,7 +37,7 @@ import { FluidLabel } from '@/components/FluidLabel';
 import { nextAskOf } from '@/components/inbox/card-actions';
 import { InboxView } from '@/components/InboxView';
 import { recallList, rememberList } from '@/components/inbox/queue-place';
-import { useKeptEnds } from '@/components/inbox/unsent';
+import { syncUnsentGroups, useClosedCards } from '@/components/inbox/unsent';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
 import { PhoneReminder } from '@/components/onboarding/PhoneReminder';
@@ -431,6 +431,9 @@ export function App() {
     // A window that is open goes on writing where it began. Its text follows once it is closed.
     if (snapshot && !newWorkstreamOpen) followGroups(snapshot);
   }, [snapshot, newWorkstreamOpen]);
+  useLayoutEffect(() => {
+    if (snapshot) syncUnsentGroups(snapshot.cards);
+  }, [snapshot]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [inboxBusy, setInboxBusy] = useState(false);
   const [commsBusy, setCommsBusy] = useState(false);
@@ -452,7 +455,7 @@ export function App() {
   useEffect(() => (letIn ? startSaying() : undefined), [letIn]);
   // The Inbox and the panel of a workstream keep a card that the person's own words closed for as long as they are at it.
   const inboxSnapshot = useStillOpen(snapshot, setSnapshot);
-  useKeptEnds(snapshot?.cards, inboxSnapshot?.cards);
+  useClosedCards(letIn ? inboxSnapshot : null, !sseDisconnected);
   // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
   const alerts = useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.

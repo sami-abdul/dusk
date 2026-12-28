@@ -1,17 +1,17 @@
-import { useCallback, useLayoutEffect, useMemo, useReducer, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useSyncExternalStore } from 'react';
 import { groupOf } from '@dusk/shared/groups';
 import { carriedIn, groupIn, titleIn, typedIn, withNote } from '@/components/decision/logic';
 import { changeDraft, wordsAsked } from '@/components/decision/useDecisionDraft';
 import { isPutAway } from '@/lib/card-moves';
 import { cardSource } from '@/lib/card-kinds';
 import { cardToastRef } from '@/lib/cardToast';
-import { endingOf, endSeen, putAwayByPerson, type Over } from '@/lib/closed-reason';
+import { askAnew, askedCard, askForCards, endsSent, endsTyped, sayStandsHere, subscribeAskedCards, type Standing } from '@/lib/closed-cards';
+import { endingOf, putAwayByPerson } from '@/lib/closed-reason';
 import { awaitsWords, subscribeDictation } from '@/lib/dictation';
 import {
   cardsWithDrafts,
   cardsWithInput,
   draftStorageKey,
-  endIn,
   fileKey,
   getStagedCardAttachments,
   readCardDraft,
@@ -25,9 +25,7 @@ import {
 import { asOne, share } from '@/lib/every-window';
 import { isFinishedCard } from '@/lib/finished-card';
 import { groupByNow, readGroups } from '@/lib/groups';
-import {
-  change, filesOf, isHeld, noteCard, outgoing, putBack, setOverHere, subscribeOutgoing, take, underWay, type Outgoing, type OverFor,
-} from '@/lib/outgoing';
+import { change, filesOf, isHeld, outgoing, putBack, subscribeOutgoing, take, underWay, type Outgoing } from '@/lib/outgoing';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 import { nextAskOf } from './card-actions';
 
@@ -55,29 +53,25 @@ function waitingOn(cardId: string): Outgoing[] {
   return mine.filter((one) => isHeld(one, mine));
 }
 
-/** How a closed card ended, unless it was put away. Null also while its words are on their way to a newer ask. */
-function overOf(card: InboxCard, cards: readonly InboxCard[]): Over | null {
-  if (card.status === 'open' || card.status === 'snoozed' || nextAskOf(card, cards)) return null;
-  const ending = endingOf(card);
-  return ending === 'put_away' ? null : ending;
+/** How a card stands by these cards of the page, or by what the server said of one that is not among them. */
+function standing(cardId: string, cards: readonly InboxCard[]): Standing {
+  const onPage = cards.find(({ id }) => id === cardId);
+  const card = onPage ?? askedCard(cardId);
+  if (card === 'gone') return 'gone';
+  // What has a newer ask on the page is on its way there. Nothing goes there from a card that the page does not have.
+  if (!card || typeof card === 'string' || isOpenYet(card) || (onPage && nextAskOf(onPage, cards))) return 'waits';
+  return endingOf(card);
 }
-
-/** What is over by these cards. What was kept with the words counts only for a card that is not among them. */
-const overBy = (cards: readonly InboxCard[]): OverFor => (cardId, kept) => {
-  const card = cards.find(({ id }) => id === cardId);
-  return card ? overOf(card, cards) : kept?.as ?? null;
-};
+const isOpenYet = ({ status }: InboxCard): boolean => status === 'open' || status === 'snoozed';
 
 /** The parts of what nobody has got. With `cards`, those that still wait for the person: what is over took the rest along. */
 function partsOn(cardId: string, cards?: readonly InboxCard[]) {
-  const over: OverFor = cards ? overBy(cards) : () => null;
-  const draft = draftOf(cardId);
-  const staged = getStagedCardAttachments(cardId);
+  const stands = cards ? standing(cardId, cards) : 'waits';
   return {
-    draft: over(cardId, endIn(draft)) ? null : draft,
-    staged: over(cardId, staged?.end) ? null : staged,
+    draft: endsTyped(stands) ? null : draftOf(cardId),
+    staged: endsTyped(stands) ? null : getStagedCardAttachments(cardId),
     // What the person had pressed Send for still waits after its question was settled in the conversation.
-    messages: waitingOn(cardId).filter(({ end }) => over(cardId, end) !== 'at_source'),
+    messages: endsSent(stands) ? [] : waitingOn(cardId),
   };
 }
 
@@ -187,7 +181,7 @@ function takeMessages(from: string, next: InboxCard): boolean {
   // Stop trailing held messages on their own while the group moves, so another window never sees one unheld on either card.
   const held = messages.filter((one) => !one.stopped);
   for (const { id } of held) change(id, (one) => ({ ...one, stopped: true }));
-  for (const { id } of messages) change(id, (one) => ({ ...one, cardId: next.id, title, group: group ?? undefined, end: undefined }));
+  for (const { id } of messages) change(id, (one) => ({ ...one, cardId: next.id, title, group: group ?? undefined }));
   const stillHeld = (one: Outgoing) =>
     outgoing().some((other) => other.cardId === next.id && other.id !== one.id && other.stopped && other.ask === one.ask && other.at < one.at);
   for (const { id } of held) change(id, (one) => (stillHeld(one) ? { ...one, stopped: undefined } : one));
@@ -221,7 +215,7 @@ function follow(gaveWay: readonly { from: string; next: InboxCard }[]): boolean 
   }
 }
 
-const subscribeUnsent = (reader: (elsewhere?: boolean) => void): (() => void) => {
+const subscribeUnsent = (reader: () => void): (() => void) => {
   const ends = [subscribeCardDrafts, subscribeStagedCards, subscribeOutgoing, subscribeDictation].map((subscribe) => subscribe(reader));
   return () => { for (const end of ends) end(); };
 };
@@ -234,15 +228,15 @@ export const hasHiddenGroups = (scope?: GroupScope): boolean =>
   );
 
 /**
- * Keeps with what was written for a card how that card stands, for the day when `cards` no longer has it: whether it is
- * over, and its group.
- *
  * Syncs stored group metadata (`ci.draft.*`, `ci.staged.*`, `ci.message.*`) to `groupOf(card)` for every card present in
  * `cards`, so a card moved to another group (including while on Workstreams or Settings) does not carry a stale group.
  */
 export function syncUnsentGroups(cards: readonly InboxCard[]): void {
   if (cards.length === 0) return;
-  const held = new Set([...cardsWithDrafts(''), ...outgoing().map(({ cardId }) => cardId)]);
+  const held = new Set([
+    ...cardsWithDrafts(''),
+    ...outgoing().map(({ cardId }) => cardId),
+  ]);
   if (held.size === 0) return;
   const byId = new Map(cards.map((card) => [card.id, card]));
   asOne(() => {
@@ -250,30 +244,41 @@ export function syncUnsentGroups(cards: readonly InboxCard[]): void {
       if (isFinishedCard(id)) continue;
       const card = byId.get(id);
       if (!card) continue;
-      const over = overOf(card, cards);
-      syncCardGroupMetadata(id, groupOf(card), (kept) => endSeen(kept, over, card));
+      syncCardGroupMetadata(id, groupOf(card));
     }
     for (const message of outgoing()) {
       if (isFinishedCard(message.cardId)) continue;
       const card = byId.get(message.cardId);
       if (!card) continue;
-      noteCard(message, groupOf(card) ?? undefined, endSeen(message.end, overOf(card, cards), card));
+      const group = groupOf(card);
+      if ((message.group ?? null) !== (group ?? null)) {
+        change(message.id, (one) => ({ ...one, group: group ?? undefined }));
+      }
     }
   });
 }
 
+/** The groups that are hidden now, as one text. */
+const hiddenIn = ({ contextVisibility: seen }: GroupScope): string => JSON.stringify([seen?.hiddenContextIds, seen?.hiddenWorkspaceIds]);
+
 /**
- * Keeps that in step on every page. `cards` are the server's, also while this page still shows one of them open because the
- * person is at it. By `shown`, the cards as the page shows them, files hold a new version of the page back.
+ * Asks the server how the cards ended that something was written for and that are not on the page any more, and says of
+ * each card whether files for it hold a new version of the page back. `snapshot` is as the page shows it.
  */
-export function useKeptEnds(cards?: readonly InboxCard[], shown?: readonly InboxCard[]): void {
-  useLayoutEffect(() => (shown ? setOverHere(overBy(shown)) : undefined), [shown]);
-  useLayoutEffect(() => {
+export function useClosedCards(snapshot: Pick<DashboardSnapshot, 'cards'> & GroupScope | null, isConnected: boolean): void {
+  const cards = snapshot?.cards;
+  const hidden = snapshot && hiddenIn(snapshot);
+  useLayoutEffect(() => (cards ? sayStandsHere((id) => standing(id, cards)) : undefined), [cards]);
+  // Without a connection the page missed what happened since, and the server answers by the groups that are hidden now.
+  useEffect(() => { if (isConnected) askAnew(); }, [isConnected, hidden]);
+  useEffect(() => {
     if (!cards) return;
-    syncUnsentGroups(cards);
-    // Words can still come to a card that is closed. Another window looks after its own, and two that changed one text at once would lose a letter.
-    return subscribeUnsent((elsewhere) => { if (!elsewhere) syncUnsentGroups(cards); });
-  }, [cards]);
+    const onPage = new Set(cards.map(({ id }) => id));
+    // Files that a reload lost count too. They hold a new version back, and only their names are left.
+    const look = () => askForCards(new Set([...holding(), ...cardsWithDrafts('').filter((id) => !isFinishedCard(id))]), onPage);
+    look();
+    return subscribeUnsent(look);
+  }, [cards, isConnected, hidden]);
 }
 
 /**
@@ -333,6 +338,7 @@ export function useFollowAsks(cards: readonly InboxCard[], nowMs = Date.now(), s
     return subscribeUnsent(look);
   }, [cards]);
   useLayoutEffect(() => {
+    syncUnsentGroups(cards);
     // What nobody wrote or attached has no use on a closed card. A lane and the names of lost files would hold back a
     // new version of the page, and the browser would keep a choice for good.
     const known = new Map(cards.map((card) => [card.id, card]));
@@ -366,32 +372,45 @@ export interface NotSentCard extends Unsent {
   group: string | null;
 }
 
+/** The closed card that an entry of the list is about, from the page or from what the server said. */
+export function cardOf(id: string, cards: readonly InboxCard[]): InboxCard | undefined {
+  const card = cards.find((one) => one.id === id) ?? askedCard(id);
+  return typeof card === 'string' ? undefined : card;
+}
+
 /**
  * What still waits for the person on cards that are closed, or that Dusk no longer has. Nothing does once a card is over
  * where it came from. The card that closed last comes first.
  */
 export function notSentOn(cards: readonly InboxCard[], scope?: GroupScope): NotSentCard[] {
   const known = new Map(cards.map((card) => [card.id, card]));
-  const closedAt = ({ id }: NotSentCard) => known.get(id)?.resolvedAt ?? '';
   const someHidden = hasHiddenGroups(scope);
   return [...holding()].flatMap((id) => {
-    const card = known.get(id);
+    const onPage = known.get(id);
     // An open card shows it in its box, and a snoozed one will. What has a newer ask goes there right now.
-    if (card && (card.status === 'open' || card.status === 'snoozed' || nextAskOf(card, cards))) return [];
-    // While any group is hidden, a card absent from snapshot.cards is unverified (it may belong to, or have moved into,
-    // a hidden group), so never display missing-from-snapshot entries under "Not sent".
-    if (!card && someHidden) return [];
-    const state = card ? { group: groupOf(card), hidden: false } : storedGroupState(id, scope);
+    if (onPage && (isOpenYet(onPage) || nextAskOf(onPage, cards))) return [];
+    const found = onPage ?? askedCard(id);
+    // Nothing shows until the server has said what became of the card. When it could not say, the card may stand in a
+    // hidden group.
+    if (!found || found === 'hidden' || (found === 'failed' && someHidden)) return [];
+    const card = typeof found === 'string' ? undefined : found;
+    const its = card && groupOf(card);
+    const state = onPage || its === null ? { group: its ?? null, hidden: false } : card ? resolveUnsentGroup(its!, scope) : storedGroupState(id, scope);
     if (state.hidden) return [];
     const unsent = unsentOn(id, cards);
     const title = card ? cardSource(card) : titleIn(draftOf(id)) || waitingOn(id)[0]?.title;
-    return unsent ? [{ ...unsent, id, group: state.group, title: title || 'A card that is no longer here' }] : [];
-  }).sort((a, b) => closedAt(b).localeCompare(closedAt(a)));
+    return unsent ? [{ at: card?.resolvedAt ?? '', entry: { ...unsent, id, group: state.group, title: title || 'A card that is no longer here' } }] : [];
+  }).sort((a, b) => b.at.localeCompare(a.at)).map(({ entry }) => entry);
 }
+
+const subscribeNotSent = (reader: () => void): (() => void) => {
+  const ends = [subscribeUnsent(reader), subscribeAskedCards(reader)];
+  return () => { for (const end of ends) end(); };
+};
 
 /** The same, as long as none of it changes. What is typed on an open card draws nothing anew. */
 export function useNotSent(cards: readonly InboxCard[], scope?: GroupScope): NotSentCard[] {
   const read = useCallback(() => JSON.stringify(notSentOn(cards, scope)), [cards, scope]);
-  const found = useSyncExternalStore(subscribeUnsent, read, read);
+  const found = useSyncExternalStore(subscribeNotSent, read, read);
   return useMemo(() => JSON.parse(found) as NotSentCard[], [found]);
 }

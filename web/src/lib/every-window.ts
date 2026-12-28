@@ -6,21 +6,19 @@
  */
 
 const unstored = new Map<string, string>();
-/** What reads it. It hears whether the change came from another window. */
-type Reader = (elsewhere?: boolean) => void;
-const readers = new Set<{ prefix: string; reader: Reader }>();
+const readers = new Set<{ prefix: string; reader: () => void }>();
 
 /** What changed so far of several changes that count as one. */
 let together: Set<string | null> | null = null;
 
-const tell = (keys: ReadonlySet<string | null>, elsewhere = false): void => {
-  for (const { prefix, reader } of [...readers]) if ([...keys].some((key) => key === null || key.startsWith(prefix))) reader(elsewhere);
+const tell = (keys: ReadonlySet<string | null>): void => {
+  for (const { prefix, reader } of [...readers]) if ([...keys].some((key) => key === null || key.startsWith(prefix))) reader();
 };
 
 /** Calls whoever reads this key, or everybody. */
-export function tellReaders(key: string | null, elsewhere = false): void {
+export function tellReaders(key: string | null): void {
   if (together) together.add(key);
-  else tell(new Set([key]), elsewhere);
+  else tell(new Set([key]));
 }
 
 /** Makes several changes as one. Whoever reads them hears of it once all are made, and acts on none of the states between. */
@@ -39,15 +37,15 @@ export function asOne<T>(change: () => T): T {
 export const holdsUnstored = (): boolean => unstored.size > 0;
 export const isUnstored = (key: string): boolean => unstored.has(key);
 
-const onStorage = ({ key }: StorageEvent) => tellReaders(key, true);
+const onStorage = ({ key }: StorageEvent) => tellReaders(key);
 /** Closing the page would lose what is only in it, so the browser asks first. */
 const onLeave = (event: BeforeUnloadEvent) => { if (holdsUnstored()) event.preventDefault(); };
 /** A window that was put aside hears of nothing until it is back. */
-const onBack = () => tellReaders(null, true);
+const onBack = () => tellReaders(null);
 const HEARS = ['pageshow', 'visibilitychange'] as const;
 
 /** Calls `reader` when something changes, in whichever window, whose key begins with `prefix`. */
-export function subscribeShared(prefix: string, reader: Reader): () => void {
+export function subscribeShared(prefix: string, reader: () => void): () => void {
   if (readers.size === 0) {
     window.addEventListener('storage', onStorage);
     window.addEventListener('beforeunload', onLeave);
@@ -98,19 +96,6 @@ export function share(key: string, text: string | null): void {
     else window.localStorage.setItem(key, text);
   } catch {
     if (text !== null) unstored.set(key, text);
-  }
-  tellReaders(key);
-}
-
-/** Changes a note within a text that is kept already. Where the browser has no room for it, the text stays as it was. */
-export function amend(key: string, text: string): void {
-  if (unstored.has(key)) unstored.set(key, text);
-  else {
-    try {
-      window.localStorage.setItem(key, text);
-    } catch {
-      return;
-    }
   }
   tellReaders(key);
 }

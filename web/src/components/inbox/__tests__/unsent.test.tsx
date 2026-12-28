@@ -1,20 +1,22 @@
-import { act } from 'react';
+import { act, useMemo } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { groupOf } from '@dusk/shared/groups';
 import { card, installSessionStorage } from '@/components/composer/__tests__/card-harness';
 import { emptyDraft, groupIn, type DecisionDraft } from '@/components/decision/logic';
 import { changeDraft } from '@/components/decision/useDecisionDraft';
+import { api } from '@/lib/api';
 import { askedOn } from '@/lib/card-request';
+import { askForCards } from '@/lib/closed-cards';
 import { noteSpeaking } from '@/lib/dictation';
 import {
   appendVoiceTranscriptToStoredCardDraft, clearAllScopedDrafts, draftStorageKey, fileKey, getStagedCardAttachments, hasUnsentComposerInput, readCardDraft,
   setStagedCardAttachments, updateStagedUpload,
 } from '@/lib/draft-store';
-import { askOf, change, nextOf, outgoing, send, sendAgain, subscribeOutgoing, take, type Outgoing } from '@/lib/outgoing';
+import { askOf, change, nextOf, outgoing, send, subscribeOutgoing, take, type Outgoing } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
 import { nextAskOf } from '../card-actions';
-import { deleteUnsent, leftBehind, syncUnsentGroups, unsentOn, useFollowAsks, useKeptEnds, useNotSent, type GroupScope, type NotSentCard } from '../unsent';
+import { deleteUnsent, leftBehind, syncUnsentGroups, unsentOn, useClosedCards, useFollowAsks, useNotSent, type GroupScope, type NotSentCard } from '../unsent';
 
 const at = (minute: number) => `2026-12-20T02:${String(minute).padStart(2, '0')}:00.000Z`;
 const item = (ask: string) => ({ ask, defaultAction: 'Blue', hasDefault: true, reversible: true, deadlinePkt: null });
@@ -28,9 +30,17 @@ const second = asks('second', 4);
 
 let root: Root;
 let notSent: NotSentCard[];
-/** The part of the Inbox that looks after what was written. `served` are the server's cards, where the page still shows other ones. */
-function Inbox({ cards, served = cards, nowMs = Date.parse(at(10)), scope }: { cards: InboxCard[]; served?: InboxCard[]; nowMs?: number; scope?: GroupScope }) {
-  useKeptEnds(served, cards);
+/** What the server answers about cards that the page does not have. At first it does not answer. */
+let server: (ids: readonly string[]) => ReturnType<typeof api.closedCards>;
+const questions: (readonly string[])[] = [];
+const noAnswer = () => Promise.reject(new Error('HTTP 500'));
+const has = (...cards: InboxCard[]) => (ids: readonly string[]) =>
+  Promise.resolve({ cards: cards.filter(({ id }) => ids.includes(id)), gone: ids.filter((id) => !cards.some((one) => one.id === id)) });
+/** The page forgets what it asked, as a reload does. */
+const forgetAnswers = () => askForCards([], new Set(questions.splice(0).flat()));
+/** The part of the Inbox that looks after what was written. */
+function Inbox({ cards, nowMs = Date.parse(at(10)), scope, connected = true }: { cards: InboxCard[]; nowMs?: number; scope?: GroupScope; connected?: boolean }) {
+  useClosedCards(useMemo(() => ({ ...scope, cards }) as Parameters<typeof useClosedCards>[0], [cards, scope]), connected);
   useFollowAsks(cards, nowMs, scope);
   notSent = useNotSent(cards, scope);
   return null;
@@ -54,12 +64,16 @@ const words = (id: string) => outgoing().filter(({ cardId }) => cardId === id).m
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   installSessionStorage();
+  server = noAnswer;
+  vi.spyOn(api, 'closedCards').mockImplementation((ids) => { questions.push(ids); return server(ids); });
   root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
 });
 afterEach(async () => {
   await on(() => root.unmount());
   for (const { id } of outgoing()) take(id);
   clearAllScopedDrafts();
+  forgetAnswers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -513,6 +527,15 @@ describe('what "Not sent" lists of a closed card', () => {
   }
   const end = (note: string | null, status: 'done' | 'hidden' = 'done') =>
     [typed, sent].map((one) => ({ ...one, status, resolutionNote: note, resolvedAt: at(5) }) as InboxCard);
+  const reload = async () => { await on(() => root.render(null)); forgetAnswers(); };
+  const attach = (id: string) => on(() => setStagedCardAttachments(id, { ask: null, files: [new File([''], 'plan.pdf')], uploads: {}, lane: null }));
+  /** An answer that comes when it is told to. */
+  function slow() {
+    const waiting: (() => void)[] = [];
+    let says: typeof server = noAnswer;
+    server = (ids) => new Promise((resolve) => { waiting.push(() => resolve(says(ids))); });
+    return (cards: InboxCard[]) => on(() => { says = has(...cards); for (const go of waiting.splice(0)) go(); });
+  }
   const TYPED = ['typed', 'Defer this'];
   const SENT = ['sent', 'Take blue'];
 
@@ -531,204 +554,225 @@ describe('what "Not sent" lists of a closed card', () => {
     expect(listed()).toEqual(left);
     // The closed cards have all of it, whatever the list says.
     expect([unsentOn('typed')?.text, unsentOn('sent')?.text]).toEqual(['Defer this', 'Take blue']);
-    // Nor does any of it come back once newer closed cards took their place, also after a reload.
+    // The same holds once newer closed cards took their place, also after a reload.
+    server = has(...end(note, status));
     await show(open);
     expect(listed()).toEqual(left);
-    await on(() => root.render(null));
+    await reload();
     await show(open);
     expect(listed()).toEqual(left);
   });
 
-  it('is all of it when this browser never saw how the card ended', async () => {
+  it('is what was sent when Dusk has the card no more', async () => {
     await fill();
+    server = has();
     await show(open);
+    expect([listed(), notSent[0].title]).toEqual([[SENT], 'About sent']);
+    // The words are still in the browser.
+    expect(box('typed')).toEqual(['Defer this', undefined]);
+  });
+
+  it('is all of it when the server cannot say, and nothing while a group is hidden, because the card may stand there', async () => {
+    const scope = (...hidden: string[]) => ({ workspaces: [], contextVisibility: { contexts: [], hiddenContextIds: hidden, hiddenWorkspaceIds: [] } }) as unknown as GroupScope;
+    await fill();
+    await showScoped(scope(), open);
     expect(listed()).toEqual([SENT, TYPED]);
+    await showScoped(scope('another'), open);
+    expect(listed()).toEqual([]);
   });
 
-  it('leaves the words in the box of a card that opens again, and lists them when the person then puts it away', async () => {
+  it('is nothing until the server has said how the card ended', async () => {
     await fill();
-    await show(...end('cleared_at_source'), open);
+    const answer = slow();
+    await show(open);
+    expect([listed(), hasUnsentComposerInput()]).toEqual([[], false]);
+    await attach('typed');
+    // A file is safe meanwhile.
+    expect(hasUnsentComposerInput()).toBe(true);
+    await answer(end('marked_done_in_inbox'));
+    expect(listed()).toEqual([SENT, TYPED]);
+    expect(questions).toHaveLength(1);
+  });
+
+  it('is not what the server said before the card opened again', async () => {
+    await fill();
+    const answer = slow();
     await show(open);
     await show(typed, sent, open);
-    expect([listed(), box('typed'), words('sent')]).toEqual([[], ['Defer this', undefined], ['Take blue']]);
-    await show(...end('marked_done_in_inbox'), open);
+    await answer(end('cleared_at_source'));
+    server = has(...end('marked_done_in_inbox'));
     await show(open);
     expect(listed()).toEqual([SENT, TYPED]);
+    await show(typed, sent, open);
+    expect([listed(), box('typed'), words('sent')]).toEqual([[], ['Defer this', undefined], ['Take blue']]);
+    server = has(...end('cleared_at_source'));
+    await show(open);
+    expect(listed()).toEqual([]);
+  });
+
+  it('is asked for once, and again after the connection was lost', async () => {
+    const page = (connected: boolean) => on(() => root.render(<Inbox cards={[open]} connected={connected} />));
+    await fill();
+    server = has(...end('marked_done_in_inbox'));
+    await page(true);
+    await show(open);
+    await write(typed, 'Defer this too');
+    expect([questions, listed()]).toEqual([[['typed', 'sent']], [SENT, ['typed', 'Defer this too']]]);
+    await page(false);
+    expect(questions).toHaveLength(1);
+    // Until the new answer is there the old one counts, also when there is none.
+    server = noAnswer;
+    await page(true);
+    expect([questions.length, listed().length]).toEqual([2, 2]);
+    await page(false);
+    server = has(...end('cleared_at_source'));
+    await page(true);
+    expect([questions.length, listed()]).toEqual([3, []]);
+  });
+
+  it('has the title and the group that the card has now, and shows nothing of a hidden group', async () => {
+    const scope = (...hidden: string[]) => ({
+      workspaces: [], contextVisibility: { hiddenContextIds: hidden, hiddenWorkspaceIds: [], contexts: ['cedar', 'maple'].map((contextId) => ({ contextId, label: contextId, workspaceIds: [], hidden: hidden.includes(contextId) })) },
+    }) as unknown as GroupScope;
+    await fill();
+    const moved = end('marked_done_in_inbox').map((one) => ({ ...one, groupId: 'cedar', sender: `Now ${one.id}` }));
+    server = has(...moved);
+    await showScoped(scope(), open);
+    expect(notSent.map(({ title, group }) => [title, group]).sort()).toEqual([['Now sent', 'cedar'], ['Now typed', 'cedar']]);
+    // The page knows at once, and the server names neither.
+    server = () => Promise.resolve({ cards: [], gone: [] });
+    await showScoped(scope('cedar'), open);
+    expect([listed(), questions.length, hasUnsentComposerInput()]).toEqual([[], 2, false]);
+    server = has(...moved);
+    await showScoped(scope(), open);
+    expect([listed(), questions.length]).toEqual([[SENT, TYPED], 3]);
+  });
+
+  it('asks about more than a hundred cards in several questions', async () => {
+    for (let one = 0; one < 101; one += 1) await write(asks(`card-${one}`, 1), 'Blue');
+    server = has();
+    await show(open);
+    expect(questions.map(({ length }) => length)).toEqual([100, 1]);
+    expect(listed()).toEqual([]);
   });
 
   it('is of one card just what was sent, and Delete takes nothing else', async () => {
+    const gone = closed(typed, 'answered_in_t3');
+    server = has(gone);
     await show(typed, open);
     await stop(mail(typed, 'Take blue'));
     await write(typed, 'And bold');
-    await on(() => setStagedCardAttachments('typed', { ask: null, files: [new File([''], 'plan.pdf')], uploads: {}, lane: null }));
-    await show(closed(typed, 'answered_in_t3'), open);
-    expect(notSent).toEqual([{ id: 'typed', group: 'ws-alpha', title: 'Alpha', text: 'Take blue', files: [], mayHaveArrived: false }]);
-    let undo!: () => void;
-    await on(() => { undo = deleteUnsent('typed', [closed(typed, 'answered_in_t3'), open]); });
-    expect([notSent, box('typed'), getStagedCardAttachments('typed')?.files.length, words('typed')]).toEqual([[], ['And bold', undefined], 1, []]);
-    await on(() => undo());
-    expect([listed(), box('typed')]).toEqual([[['typed', 'Take blue']], ['And bold', undefined]]);
-  });
-
-  it('is noted as over while another view is open, and not while the words wait to go to a newer ask', async () => {
-    await write(first, 'Blue');
-    await on(() => syncUnsentGroups([closed(first, 'cleared_at_source')]));
-    await show(open);
-    expect(notSent).toEqual([]);
-    await on(() => syncUnsentGroups([closed(first), second]));
-    await show(open);
-    expect(listed()).toEqual([['first', 'Blue']]);
+    await attach('typed');
+    for (const cards of [[gone, open], [open]]) {
+      await show(...cards);
+      expect(notSent).toEqual([{ id: 'typed', group: 'ws-alpha', title: 'Alpha', text: 'Take blue', files: [], mayHaveArrived: false }]);
+      let undo!: () => void;
+      await on(() => { undo = deleteUnsent('typed', cards); });
+      expect([notSent, box('typed'), getStagedCardAttachments('typed')?.files.length, words('typed')]).toEqual([[], ['And bold', undefined], 1, []]);
+      await on(() => undo());
+      expect([listed(), box('typed')]).toEqual([[['typed', 'Take blue']], ['And bold', undefined]]);
+    }
   });
 
   it('stays in the browser for good, and stands in the box when the card opens again', async () => {
     await fill();
     await write(sent, 'And bold');
-    await on(() => setStagedCardAttachments('typed', { ask: null, files: [new File([''], 'plan.pdf')], uploads: {}, lane: null }));
+    await attach('typed');
+    server = has(...end('cleared_at_source'));
     await show(...end('cleared_at_source'), open);
     for (const days of [1, 31, 400]) await showAt(Date.parse(at(5)) + days * 86_400_000, open);
-    expect([listed(), box('typed'), box('sent'), words('sent')]).toEqual([[], ['Defer this', undefined], ['And bold', undefined], ['Take blue']]);
+    server = has();
+    await reload();
+    await show(open);
+    expect([listed(), box('typed'), box('sent'), words('sent')]).toEqual([[SENT], ['Defer this', undefined], ['And bold', undefined], ['Take blue']]);
     await show(typed, sent, open);
     expect([box('typed'), getStagedCardAttachments('typed')?.files.length, hasUnsentComposerInput()]).toEqual([['Defer this', undefined], 1, true]);
-    await show(open);
-    expect(listed()).toEqual([['sent', 'And bold\n\nTake blue'], TYPED]);
   });
 
-  it('is what came after an end, whichever window wrote it, and not what was there before', async () => {
+  it('writes nothing into the words when a card closes, so another window loses nothing', async () => {
     await fill();
+    const wrote = vi.spyOn(window.localStorage, 'setItem');
+    server = has(...end('cleared_at_source'));
     await show(...end('cleared_at_source'), open);
     await show(open);
-    expect(listed()).toEqual([]);
-    // Another window had the card open again, with new words. This one never saw that.
-    await on(() => window.localStorage.setItem(draftStorageKey('typed'), JSON.stringify({ note: 'Newer', rows: {}, askMessageId: null })));
-    let green!: string;
-    await on(() => { green = mail(sent, 'Take green'); });
-    await stop(green);
-    expect(listed()).toEqual([['sent', 'Take green'], ['typed', 'Newer']]);
-    // Delete takes what the list shows.
-    await on(() => deleteUnsent('sent', [open]));
-    expect([listed(), words('sent')]).toEqual([[['typed', 'Newer']], ['Take blue']]);
-    // The older one waits as well once the person sends it again.
-    await on(() => sendAgain(outgoing()[0].id));
-    await stop(outgoing()[0].id);
-    expect(listed()).toEqual([['sent', 'Take blue'], ['typed', 'Newer']]);
+    await on(() => syncUnsentGroups(end('cleared_at_source')));
+    expect(wrote).not.toHaveBeenCalled();
   });
 
-  it('is not changed by a window that has an older state of the card', async () => {
-    const seen = (cards: InboxCard[], minute: number) => cards.map((one) => ({ ...one, updatedAt: at(minute) }));
+  it('is right in a window that is behind, once that has heard of the card', async () => {
     await fill();
-    await show(...seen([typed, sent], 3), open);
-    await show(...seen(end('cleared_at_source'), 5), open);
-    // It still has the cards open.
-    await on(() => syncUnsentGroups(seen([typed, sent], 3)));
-    await show(open);
+    await show(...end('cleared_at_source'), open);
     expect(listed()).toEqual([]);
-    await show(...seen([typed, sent], 7), open);
-    await write(typed, 'Newer');
-    let green!: string;
-    await on(() => { green = mail(sent, 'Take green'); });
-    await stop(green);
-    await show(...seen(end('marked_done_in_inbox'), 8), open);
-    // It still has them closed as before.
-    await on(() => syncUnsentGroups(seen(end('cleared_at_source'), 5)));
+    // Another window had the card open again, with new words, and the person pressed Done there.
+    await on(() => window.localStorage.setItem(draftStorageKey('typed'), JSON.stringify({ note: 'Newer', rows: {}, askMessageId: null })));
+    await stop(mail(sent, 'Take green'));
+    server = has(...end('marked_done_in_inbox'));
     await show(open);
     expect(listed()).toEqual([['sent', 'Take blue\n\nTake green'], ['typed', 'Newer']]);
-  });
-
-  it('follows what another window saw of a card that this one does not have', async () => {
-    await fill();
-    await show(open);
-    expect(listed()).toEqual([SENT, TYPED]);
-    await on(() => syncUnsentGroups(end('answered_in_t3')));
-    expect(listed()).toEqual([SENT]);
   });
 
   it('leaves out words that come to a card after it closed', async () => {
     await show(typed, open);
     const finish = noteSpeaking('typed');
-    await show(closed(typed, 'cleared_at_source'), open);
+    const gone = closed(typed, 'cleared_at_source');
+    server = has(gone);
+    await show(gone, open);
     await on(() => { appendVoiceTranscriptToStoredCardDraft('typed', null, 'Use blue', null, 'Alpha', 'ws-alpha'); finish(); });
     await show(open);
     expect([listed(), box('typed')]).toEqual([[], ['Use blue', undefined]]);
   });
 
-  it('knows the end of a card that the page keeps open for the person', async () => {
-    const page = (cards: InboxCard[], served: InboxCard[]) => on(() => root.render(<Inbox cards={cards} served={served} />));
-    await show(typed, open);
-    await write(typed, 'Defer');
-    const gone = closed(typed, 'answered_in_t3');
-    await page([typed, open], [gone, open]);
-    await write(typed, 'Defer this');
-    await on(() => setStagedCardAttachments('typed', { ask: null, files: [new File([''], 'plan.pdf')], uploads: {}, lane: null }));
-    // Its file is in use here, also when another window has long let go of the card.
-    expect([listed(), hasUnsentComposerInput()]).toEqual([[], true]);
-    await on(() => syncUnsentGroups([gone, open]));
-    expect(hasUnsentComposerInput()).toBe(true);
-    // Newer closed cards push it out of the server's list, and then the person is done with it.
-    await page([typed, open], [open]);
-    expect([listed(), hasUnsentComposerInput()]).toEqual([[], true]);
-    await show(open);
-    expect([listed(), hasUnsentComposerInput(), box('typed')]).toEqual([[], false, ['Defer this', undefined]]);
+  it('goes to no newer ask from a card that the page does not have', async () => {
+    await write(first, 'Blue');
+    await stop(mail(first, 'Take blue'));
+    server = has(closed(first));
+    await show(second);
+    expect([listed(), box('first'), box('second')]).toEqual([[['first', 'Take blue']], ['Blue', undefined], null]);
   });
 
-  it('holds no new version back with the name of a file that a reload lost, unless its card is open', async () => {
-    await show(typed, open);
-    const end = { as: 'at_source', at: at(5) };
-    // The page after a reload has read nothing of it yet.
-    window.sessionStorage.setItem('ci.staged.typed', JSON.stringify({ ask: null, lane: null, attachments: [{ name: 'plan.pdf', status: 'ready' }], end }));
-    expect(hasUnsentComposerInput()).toBe(true);
+  it('is all of it on a card that is open and not on the page, such as on a machine that is off', async () => {
+    await fill();
+    server = has(typed, sent);
     await show(open);
-    expect(hasUnsentComposerInput()).toBe(false);
-    window.sessionStorage.setItem('ci.staged.typed', JSON.stringify({ ask: null, lane: null, attachments: [], end: { as: 'yesterday', at: 1 } }));
-    expect(hasUnsentComposerInput()).toBe(true);
+    expect(listed()).toEqual([SENT, TYPED]);
   });
 
-  it('holds no new version of the page back with files that left it', async () => {
-    const attach = (id: string) => on(() => setStagedCardAttachments(id, { ask: null, files: [new File([''], 'plan.pdf')], uploads: {}, lane: null }));
+  it('holds a new version of the page back with a file, unless it is over with its card', async () => {
     await show(typed, sent, open);
     await attach('typed');
+    const holds = async (...cards: InboxCard[]) => { await show(...cards); return hasUnsentComposerInput(); };
     expect(hasUnsentComposerInput()).toBe(true);
-    await show(...end('cleared_at_source'), open);
-    expect(hasUnsentComposerInput()).toBe(false);
-    await show(open);
-    expect(hasUnsentComposerInput()).toBe(false);
-    // Another card still does, and so does this one once it is open again.
+    for (const [note, isHeld] of [['cleared_at_source', false], ['answered_in_t3', false], ['marked_done_in_inbox', true]] as const) {
+      server = has(...end(note));
+      expect([await holds(...end(note), open), await holds(open), await holds(typed, sent, open)]).toEqual([isHeld, isHeld, true]);
+    }
+    server = has();
+    expect(await holds(open)).toBe(false);
+    // Another card still does.
     await attach('open');
     expect(hasUnsentComposerInput()).toBe(true);
     await on(() => setStagedCardAttachments('open', null));
-    await show(typed, sent, open);
-    expect(hasUnsentComposerInput()).toBe(true);
-    await show(...end('marked_done_in_inbox'), open);
-    expect(hasUnsentComposerInput()).toBe(true);
+    await reload();
+    server = noAnswer;
+    expect(await holds(open)).toBe(true);
   });
 
-  it('holds it back with a file on a card that opened again after what it held was gone', async () => {
-    await show(typed, open);
-    await write(typed, 'Defer this');
-    await show(closed(typed, 'cleared_at_source'), open);
-    await on(() => deleteUnsent('typed'));
-    await show(typed, open);
-    // No newer list of cards comes between this and the look.
-    await on(() => setStagedCardAttachments('typed', { ask: null, files: [new File([''], 'plan.pdf')], uploads: {}, lane: null }));
+  it('holds it back with the name of a file that a reload lost, until the server has said that its card is over', async () => {
+    window.sessionStorage.setItem('ci.staged.typed', JSON.stringify({ ask: null, lane: null, attachments: [{ name: 'plan.pdf', status: 'ready' }] }));
+    const answer = slow();
+    await show(open);
     expect(hasUnsentComposerInput()).toBe(true);
-  });
-
-  it('is not held back by the note of an end that the browser has no room for', async () => {
-    await show(typed, open);
-    await write(typed, 'Defer this');
-    const set = window.localStorage.setItem.bind(window.localStorage);
-    const full = vi.spyOn(window.localStorage, 'setItem').mockImplementation((key, value) => {
-      if (value.includes('at_source')) throw new Error('full');
-      set(key, value);
-    });
-    await show(closed(typed, 'cleared_at_source'), open);
-    full.mockRestore();
-    expect([hasUnsentComposerInput(), listed()]).toEqual([false, []]);
+    await answer(end('cleared_at_source'));
+    expect(hasUnsentComposerInput()).toBe(false);
   });
 
   it('holds it back with the files of a message as long as the list has that message', async () => {
     await show(sent, open);
     await stop(mail(sent, 'See the file', {}, [new File([''], 'plan.pdf')]));
     await show(...end('answered_in_t3').slice(1), open);
+    expect([listed().length, hasUnsentComposerInput()]).toEqual([1, true]);
+    server = has();
+    await show(open);
     expect([listed().length, hasUnsentComposerInput()]).toEqual([1, true]);
     await show(...end('cleared_at_source').slice(1), open);
     expect([listed().length, hasUnsentComposerInput()]).toEqual([0, false]);

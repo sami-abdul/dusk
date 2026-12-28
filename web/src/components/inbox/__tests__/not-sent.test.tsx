@@ -1,3 +1,4 @@
+import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { card, installSessionStorage } from '@/components/composer/__tests__/card-harness';
 import { changeDraft } from '@/components/decision/useDecisionDraft';
@@ -5,6 +6,8 @@ import { byAttr, call, click, findAll, mount, unmountAll } from '@/components/on
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { CopyAction } from '@/components/rich/CopyAction';
 import { Button } from '@/components/ui/button';
+import { api } from '@/lib/api';
+import { askAnew, askForCards } from '@/lib/closed-cards';
 import { clearAllScopedDrafts, draftStorageKey, setStagedCardAttachments } from '@/lib/draft-store';
 import type { InboxCard } from '@/lib/types';
 import { NotSent } from '../NotSent';
@@ -37,6 +40,7 @@ beforeEach(() => {
 afterEach(async () => {
   await unmountAll();
   clearAllScopedDrafts();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -71,8 +75,17 @@ describe('Not sent', () => {
 
   it('gives the text of a card that is gone for copying', async () => {
     write(banner, 'Blue, please');
+    const answer = vi.spyOn(api, 'closedCards').mockRejectedValue(new Error('HTTP 500'));
+    askForCards(['banner'], new Set());
+    await Promise.resolve();
     const page = await open({ cards: [] });
     expect([read(page), opens(page, 'banner')]).toEqual([['Not sent', '1', 'Banner colour', 'Blue, please', 'Copy', 'Delete'], []]);
+    // One that closed long ago comes with its title and how it ended, and the page has nothing to open.
+    answer.mockResolvedValue({ cards: [{ ...banner, sender: 'Banner, by now' }], gone: [] });
+    askAnew();
+    await act(async () => askForCards(['banner'], new Set()));
+    expect([read(page), opens(page, 'banner')]).toEqual([['Not sent', '1', 'Banner, by now', 'Blue, please', 'Done', 'Copy', 'Delete'], []]);
+    askForCards([], new Set(['banner']));
     const [copy] = findAll(page.view(), (el) => el.type === CopyAction);
     expect((copy.props.getText as () => string)()).toBe('Blue, please');
   });
