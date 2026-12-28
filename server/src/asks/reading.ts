@@ -15,7 +15,7 @@ import { FIGURE, figureNames, sharesWord } from './agents-words.js';
 import { passage, theirParts, wordToHear } from './cited.js';
 import { deadlineOf, firstMoment, neededBy, type GivenNeed } from './needed.js';
 import type { AskQuestion, PlanAnswer, Sentence, SentMessage } from './question.js';
-import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, plainWords, short, touches, type Span } from './words.js';
+import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, plainWords, sentencesOf, short, touches, type Span } from './words.js';
 
 /**
  * Turns what a plan pointed at into the items of a card. Every word that a button says or sends is cut out of the thread
@@ -123,12 +123,20 @@ class Reader {
   }
 
   read({ guesses, items, title, finished, next }: PlanAnswer): ReadAsk {
-    const pointed = items.flatMap(({ kind, ...item }): Read[] => {
+    const candidates = items.flatMap(({ kind, ...item }): Read[] => {
       const place = kind !== 'aside' && this.asking(item);
       return place ? [{ item: { ...item, kind }, place }] : [];
     });
-    this.divide(pointed);
-    const holders = this.rules.map((rule, index) => pointed.filter((one) => this.holds(one.place, rule) || (one.item.guesses.includes(index + 1) && this.means(one, rule))));
+    const holders = this.rules.map((): Read[] => []);
+    const pointed = candidates.filter((one) => {
+      const split = candidates.some((other) => one !== other && one.place.message === other.place.message && touches(one.place, other.place));
+      const matches = this.partsOfAsk(one, split);
+      // A later message can ask again. The answer to this one is final, even if the plan calls it open.
+      if (!matches.length && one.item.guesses.length && this.rules.some((rule) => rule.reading && this.holds(one.place, rule))) return false;
+      if (one.place.message === this.asked && matches.some((index) => this.question.answered.has(index))) return false;
+      for (const index of matches) holders[index].push(one);
+      return true;
+    });
     const gone = this.rules.flatMap((_, index) => {
       const said = holders[index].length ? undefined : guesses.find(({ guess }) => guess === index + 1);
       return said ? this.gone(index, said) : [];
@@ -206,13 +214,17 @@ class Reader {
     // The agent's own words stand in for a sentence of the plan that does not hold.
     const ask = this.said(item.ask, MOST.ask) || short(place.words, MOST.ask);
     const about = this.said(item.about, MOST.about);
-    const found = item.brings.slice(0, MOST.brings).map((one) => ({ one, brought: this.brought(one, item.kind === 'do', place) }));
+    const found = item.brings.slice(0, MOST.brings).map((given) => {
+      const outbound = item.kind === 'do' && (given.what === 'question' || given.what === 'text') && this.name(given.to);
+      const one = outbound ? { ...given, what: 'message' as const } : given;
+      return { one, brought: this.brought(one, item.kind === 'do', place) };
+    });
     const brings = found.flatMap(({ brought }) => (brought === 'hidden' ? [] : brought ?? []));
     // Texts for two people are no message that went out with one press.
     if (brings.filter(({ what }) => what === 'message').length > 1) {
       for (const one of brings) if (one.what === 'message') one.what = 'text';
     }
-    const lost = found.find(({ one: { what }, brought }) => !brought && !brings.some((other) => BROUGHT_NAMES[other.what] === BROUGHT_NAMES[what]) &&
+    const lost = found.find(({ one: { what }, brought }) => !brought && !brings.some((other) => what === 'message' ? other.what === 'message' : BROUGHT_NAMES[other.what] === BROUGHT_NAMES[what]) &&
       !(what === 'file' && NAMES_A_FILE.test(loose(place.message.text).text)))?.one;
     const missing = lost ? { what: lost.what, to: this.name(lost.to), says: '' } : null;
     if (missing) missing.says = askFor(missing);
@@ -270,19 +282,31 @@ class Reader {
     return says && says.length <= LONGEST_ANSWER && !isMasked(says) ? says : null;
   }
 
-  /** Of a sentence that holds two items each has only its own part, where the plan names it. */
-  private divide(pointed: Read[]) {
-    const whole = pointed.map(({ place }) => place);
-    pointed.forEach((one, index) => {
-      const { message, start, end } = one.place;
-      if (!one.item.part.trim() || !whole.some((other, at) => at !== index && other.message === message && touches(other, one.place))) return;
-      const part = message.sent.find(one.item.part).find((span) => span.start >= start && span.end <= end && isWhole(message.text, span));
-      const words = part ? plainWords(message.text.slice(part.start, part.end)) : '';
-      if (words) one.place = { ...one.place, ...part, words };
+  /** A line may hold several guesses. A named guess wins over the other words on that line.
+   * Even the last part left has a quote of its own, from this reading or the previous one. */
+  private partsOfAsk(one: Read, split: boolean): number[] {
+    const { message, start, end } = one.place;
+    const partOf = (text: string) => message.sent.find(text).find((span) => span.start >= start && span.end <= end && isWhole(message.text, span));
+    const part = (split || this.rules.some((rule) => rule.reading)) && one.item.part.trim() && partOf(one.item.part);
+    const use = (span: Span) => {
+      const words = plainWords(message.text.slice(span.start, span.end));
+      if (words) one.place = { ...one.place, ...span, words };
+    };
+    if (part) use(part);
+    const matches = this.rules.flatMap((rule, index) => {
+      if (part && !this.holds(one.place, rule)) return [];
+      const named = one.item.guesses.includes(index + 1);
+      return (named ? this.means(one, rule) : !one.item.guesses.length && this.holds(one.place, rule)) ? [index] : [];
     });
+    if (!part && message === this.asked && matches.length === 1) {
+      const quote = this.rules[matches[0]].reading?.quote;
+      const span = quote && partOf(quote);
+      if (span) use(span);
+    }
+    return matches;
   }
 
-  /** Where an item asks. A plan often names the sentences around it too, such as the default or one that explains it. */
+  /** The question can share its lines with a default or an explanation. */
   private asking({ lines, default: [without] }: Pick<PlanAnswer['items'][number], 'lines' | 'default'>): Place | undefined {
     const ask = lines.filter((line) => !without?.lines.includes(line));
     const places = this.own(ask.length ? ask : lines, true);
@@ -623,7 +647,7 @@ const NOBODY = /^(?:(?:the|your|an?|ai)\s+)*(?:agent|assistant|person|user|opera
 
 /** A key, a token or a code, as far as an ask is about giving one. "5,000 tokens" and "design tokens" are none. */
 const SECRETS = [
-  '(?:api|access|secret|private|public|ssh|licen[cs]e|signing|encryption|recovery|deploy|account)[\\s-]*keys?', 'keys? (?:for|to|of)', '(?<![\\d.,]\\s?k?\\s|design\\s)tokens?',
+  '(?:api|access|secret|private|public|ssh|licen[cs]e|signing|encryption|recovery|deploy|account)[\\s-]*keys?', 'keys? (?:for|to|of)', '(?<![\\d.,]\\s?k?\\s|design\\s)tokens?(?!\\s+colou?rs?\\b)',
   '(?<=(?:paste|send|give|enter|type|share)\\b[^.?!\\n]{0,40})keys?(?=\\s*(?:$|[^\\p{L}\\s]|(?:here|in|into|below|to|for|from|of|again|now|please|once)\\b))', 'secrets?', 'codes?(?=[^.?!\\n]{0,40}\\b(?:text message|sms|your phone|from (?:the|your) (?:\\p{L}+ )?app|sent to you)\\b)',
   '(?<=\\b(?:text message|sms|your phone)\\b[^.?!\\n]{0,40})codes?', 'credentials?', '(?:one[\\s-]?time|verification|security|access|auth(?:entication|orization)?|login|sign-in|sms|2fa|pairing|six[\\s-]digit|6[\\s-]digit)[\\s-]*codes?',
   '2fa|mfa|otp|pin', 'zugangsdaten|anmeldedaten|schlüssel',
@@ -639,10 +663,50 @@ const ACCESS = oneOf([...SECRETS, ...SIGN_INS]);
 const TO_GET_IT = /\b(?:i|we) (?:\w+ )?(?:have|get|see|know)\b/i;
 /** Whether an ask wants a password, a key or a code from the person. */
 export const asksForSecret = (ask: string): boolean => asksForPassword([{ ask }]) || (SECRET.test(ask) && (!ASKS_LEAVE.test(ask) || TO_GET_IT.test(ask)));
-/**
- * What the agent does without an answer, what has a time, what goes outside, and what gives an access: a plan's word alone takes
- * none of it off a card.
- */
+
+// Naming a secret in a report and asking for one in the next sentence are different things.
+const GIVE = /(?:^|[:,;(]\s*|\b(?:please|then|and|or|just|now|you|bitte)\s+)(?:send|give|share|paste|enter|type|provide|tell|text|hand|gib|sende|schick|nenn|reply with|respond with|answer with)\b/i;
+const NEED = /^(?:needs operator|needs you|waiting on you|from you)\s*[:,-]|\b(?:i|we)(?:['’]ll)? (?:still |also |just |now |will |would )?(?:need|require|lack|(?:am|are) (?:missing|waiting for))\b/i;
+const QUESTION = /\b(?:what(?:['’]s)?|which|wie (?:lautet|sind)|was ist|(?:can|could|may) (?:i|we) (?:have|get|see|know)|do you (?:have|know|remember))\b/i;
+const ABOUT = /\b(?:not|never|without|don['’]t|no longer|rotate|revoke|reset|delete|change|replace|renew|count|store|remove|rename|expire)\b|\b(?:design|usage|input|output|context|cached|[\d.,]+[km]?) tokens?\b|\btokens? (?:limit|use|budget|cost)s?\b/i;
+const DIRECT = /\b(?:key|code)(?=$|[!?.,:]| (?:from|that|which|did|was|opens|unlocks|here|now|please|to|for|of|in|on|do you see)\b)/i;
+
+function requestsAccess(sentence: string): boolean {
+  if (ABOUT.test(sentence)) return false;
+  const request = GIVE.exec(sentence) ?? NEED.exec(sentence);
+  const question = sentence.includes('?') && QUESTION.exec(sentence);
+  if (!request && !question) return false;
+  const subject = request ? sentence.slice(request.index + request[0].length).trim() : sentence;
+  if (request && /^(?:the |a |an )?(?:report|update|message|reply|email|note)\b/i.test(subject)) return false;
+  return asksForPassword([{ ask: subject }]) || SECRET.test(subject) || DIRECT.test(subject) ||
+    /\b(?:passkey|recovery phrase|last (?:four|4) digits|login)\b/i.test(subject);
+}
+
+/** Only words of the agent in the same sentence or list item count. */
+export function asksForAccess(text: string): boolean {
+  const cited = new Set(citedParts(text).map(({ start }) => start));
+  let at = 0;
+  for (const line of text.split('\n')) {
+    const skip = cited.has(at) || line.includes('|');
+    at += line.length + 1;
+    if (skip) continue;
+    const own = line.replace(/`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|(?:^|\s)'[^'\n]+'/g, ' ')
+      .replace(/[*_]/g, '').replace(/^\s*(?:[-+•]|\d+[.)])?\s*/, '').replace(/\s+/g, ' ');
+    for (const { start, end } of sentencesOf(own)) {
+      if (own.slice(start, end).split(';').some((part) => requestsAccess(part.trim()))) return true;
+    }
+  }
+  return false;
+}
+
+export const asksForAccessBefore = (messages: readonly string[]): boolean => messages.some(asksForAccess);
+
+// A card can name what to supply without a request verb. Do not apply this to general conversation.
+const NAMED_SECRET = /^(?:(?:the|a|an|your|my|our|its)\s+(?:[\p{L}\d-]+\s+){0,5}|(?:door|shop|till|entry|unlock|bank|office|device)\s+)?(?:codes?|pins?|passcodes?|passwords?|keys?|tokens?|credentials?)(?:\s+(?:for|to|of|from|on|in)\s+[^?!.\n]+)?[.:]?$/iu;
+export const asksForSecretItem = ({ ask }: { ask: string }): boolean =>
+  asksForAccess(ask) || asksForSecret(ask.replace(/^pin\s+(?=(?:the|this|that|a)\s+[^.?!\n]{1,50}\s+to\b)/i, '')) ||
+  NAMED_SECRET.test(ask.trim());
+
 const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault || rule.deadlineAt) || isDecisionItemSensitive(rule) ||
   asksForPassword([rule]) || ACCESS.test(rule.ask);
 const askFor = ({ what, to }: { what: keyof typeof BROUGHT_NAMES; to: string | null }): string => {

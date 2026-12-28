@@ -921,3 +921,14 @@ it('keeps an ask put off when no plan can tell what was moved, or to which day, 
   answers.look(card, [wrote('Move it all to Tuesday next week.', { after: failed })]);
   expect(answers.isPutOff(card)).toBe(true);
 });
+
+it('keeps the colour and the new day from a reply that also gives access', async () => {
+  const { answers, asked, file, folded, now, says } = reader();
+  const card = file('mixed', { items: [item('Which colour?'), item('What is the password?'), item('When can we print?')] });
+  const move = 'Move the print to Tuesday';
+  answers.look(card, [wrote('Green, and the password is cedar-blue. ' + move + '.')]);
+  expect(asked[0].question.words).not.toContain('cedar');
+  says({ 1: 'Green' }, { moved: { 3: { words: move, day: TUESDAY } } });
+  await soon(() => expect(folded(card)).toEqual(['Green']));
+  expect(now(card).items[2].needed?.day).toBe(TUESDAY);
+});

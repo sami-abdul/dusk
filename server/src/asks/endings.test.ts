@@ -137,10 +137,11 @@ it('forgets both results when the person withdraws consent', async () => {
 });
 
 it('protects a bare reply even when tools pushed its request out of a short read', () => {
-  const messages = conversation(['person', 'lemons'], 'Checking.', ['person', 'ready'], quote);
+  const messages = conversation(['person', 'lemons'], ['person', 'It is a yellow fruit.'], 'Checking.', ['person', 'ready'], quote);
   const q = endingQuestion(messages, messages.at(-1)!.id)!;
   expect(q.prompt).toContain(quote);
   expect(q.prompt).not.toContain('lemons');
+  expect(q.prompt).not.toContain('yellow fruit');
   expect(q.prompt).not.toContain('"ready"');
 });
 

@@ -19,9 +19,14 @@ const FILLER = new Set(('shall should would could will must might does have been
 /** The longer words and the figures of a text that say what it is about. */
 const matterOf = (text: string) => new Set(loose(text).text.match(/[\p{L}\p{N}]{4,}|\d+/gu)?.filter((word) => !FILLER.has(word)));
 /** Whether two texts share one of these, so that they can be about the same. */
-export function sharesWord(one: string, other: string): boolean {
+export function sharesWord(one: string, other: string, least = 1): boolean {
   const others = matterOf(other);
-  return [...matterOf(one)].some((word) => others.has(word));
+  const shared = [...matterOf(one)].filter((word) => others.has(word)).length;
+  if (shared >= least) return true;
+  // Short names, such as Lee, can tie one shared subject to a person.
+  if (!shared || least !== 2) return false;
+  const names = new Set(other.match(/\b\p{Lu}\p{Ll}{1,2}\b/gu));
+  return (one.match(/\b\p{Lu}\p{Ll}{1,2}\b/gu) ?? []).some((name) => names.has(name) && !/^(?:The|An|It|We|You|Is|Are|To|Do|Did|Has|Was|Can|For|And|On|At|By|In|Pay|Top|Up)$/.test(name));
 }
 const hasAll = (all: ReadonlySet<string>, some: ReadonlySet<string>) => [...some].every((one) => all.has(one));
 

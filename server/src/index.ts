@@ -18,6 +18,7 @@ import { allItems, laidOn, whatSays } from './asks/laid.js';
 import { isInOnePiece, withReading } from './asks/on-card.js';
 import { ANSWER_SCHEMA, answerValidator as askValidator, asWritten, type ThreadMessage } from './asks/question.js';
 import { endingSchema, endingValidator, type ReadEnding } from './asks/endings.js';
+import { asksForAccessBefore } from './asks/reading.js';
 import { AskReader, type ReadAskWithPlan } from './asks/reader.js';
 import { PlanAtOnce, type NotAsked } from './services/ask-at-once.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
@@ -96,7 +97,7 @@ import {
   getT3DbChangeSignature,
   getThreadSingleMessage,
   getThreadTimelineMessages,
-  getThreadTimelineMessagesWithMeta,
+  getThreadTimelineMessagesWithMeta, messagesForReading,
   hashReplyText,
   isAuthFollowUp,
   isExplicitAuthCompletion,
@@ -5014,19 +5015,35 @@ export async function createApp(opts?: {
   /** The newest messages of a thread with the one that asks, for the plan that reads it. What waits in T3's queue has not reached the agent. */
   const conversationToRead = async (threadId: string, askMessageId: string) => {
     const receipts = store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
-    const read = () => getThreadTimelineMessagesWithMeta(config, threadId, MOST_TO_READ);
+    const read = () => messagesForReading(config, threadId, askMessageId, MOST_TO_READ, receipts);
     const local = await fromHistory(threadId, () => ifAllowed(threadId, read));
     const linked = local ? null : environments.conversation(threadId);
-    const linkedPage = linked ? await linked.forReading(MOST_TO_READ) : null;
+    const linkedPage = linked ? await linked.forReading(MOST_TO_READ, askMessageId) : null;
     const page = local ?? linkedPage!;
     const unknownWritten = linkedPage?.unknownWritten;
     const receiptAtById = new Map(
       receipts.filter((r) => r.messageId).map((r) => [r.messageId!, new Date(r.createdAtMs).toISOString()])
     );
-    const named = local ? await attributeTimelinePage(config, threadId, page.messages, MOST_TO_READ, receipts, () => {})
+    const named = local ? local.messages
       : markOperatorMessages(page.messages, receipts.filter((receipt) => receipt.messageId));
     const asked = named.some(({ id }) => id === askMessageId) ? null
-      : linked ? await linked.message(askMessageId) : await getThreadSingleMessage(config, threadId, askMessageId);
+      : linked ? null : await getThreadSingleMessage(config, threadId, askMessageId);
+    const unknownPrevious = new Set<string>(local?.unknownPrevious);
+    if (linked) {
+      const seen = new Set(named.map(({ id }) => id));
+      const replies = answers.readFor(threadId, askMessageId).filter(({ messageId }) => !seen.has(messageId));
+      const missing = [...(seen.has(askMessageId) ? [] : [askMessageId]), ...replies.map(({ messageId }) => messageId)];
+      if (missing.length) {
+        const { texts } = await linked.messagesByIds(missing, 700, true);
+        const known = new Map(replies.map(({ messageId, writtenAt }) => [messageId, writtenAt]));
+        for (const [id, { role, text }] of texts) {
+          const at = known.get(id) ?? store.getCardByAsk(threadId, id)?.askCreatedAt;
+          if (!at || (id === askMessageId ? role !== 'assistant' : role !== 'user')) continue;
+          named.push({ id, role, text, createdAt: at, createdBy: role === 'user' ? 'user' : 'agent' });
+          unknownPrevious.add(id);
+        }
+      }
+    }
     const raw = [...(asked ? [asked] : []), ...named].filter(({ role, text, deliveryState }) => role !== 'system' && text.trim() && deliveryState !== 'queued');
     const messages = [...raw].sort((a, b) =>
       inOrder({ createdAt: a.writtenAt ?? a.createdAt, id: a.id }, { createdAt: b.writtenAt ?? b.createdAt, id: b.id })
@@ -5036,9 +5053,16 @@ export async function createApp(opts?: {
     // The agent may still be writing its newest one, and a message that was read is not read again.
     const isCut = isRunning && newest?.role === 'assistant' && newest.id !== askMessageId;
     if (isCut) messages.pop();
+    const written = asWritten(messages, askMessageId);
+    if (page.messages.length >= MOST_TO_READ || linkedPage?.more) {
+      for (const message of written) {
+        if (message.role === 'assistant' && !unknownPrevious.has(message.id) && message !== asked) break;
+        unknownPrevious.add(message.id);
+      }
+    }
     return {
-      messages: asWritten(messages, askMessageId).map(({ id, role, createdBy, byProgram, sentByOperator, text, createdAt, writtenAt }): ThreadMessage => ({
-        id,
+      messages: written.map(({ id, runId, role, createdBy, byProgram, sentByOperator, text, createdAt, writtenAt }): ThreadMessage => ({
+        id, runId, unknownPrevious: unknownPrevious.has(id), askedForSecret: asksForAccessBefore(local?.earlier.get(id) ?? []),
         by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other',
         text,
         at: role === 'user' && unknownWritten?.has(id) ? (receiptAtById.get(id) ?? null) : (writtenAt ?? createdAt),

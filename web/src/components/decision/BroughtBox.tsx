@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode } from 'react';
 import { AlertCircle, Check, Copy, ExternalLink, MessageCircle } from 'lucide-react';
-import { BROUGHT_NAMES, type Brought, type MissingThing } from '@dusk/shared';
+import { BRAND, BROUGHT_NAMES, type Brought, type MissingThing } from '@dusk/shared';
 import { localClock } from '@/components/chat/grouping';
 import { useCopied } from '@/components/rich/CopyAction';
 import { formatLocalTime, safeHttpUrl } from '@/lib/api';
@@ -94,12 +94,12 @@ export function BroughtBox({ thing, roomy, onOpenComms }: { thing: Brought; room
   );
 }
 
-/** What a question points at and the agent did not give, with the button that asks for it. */
-export function MissingBox({ missing: { what, says }, roomy, children }: { missing: MissingThing; roomy: boolean; children: ReactNode }) {
+/** What the reader could not find, with the button that asks for it. */
+export function MissingBox({ missing: { what, says, to }, roomy, children }: { missing: MissingThing; roomy: boolean; children: ReactNode }) {
   return (
     <div data-missing={what} className={cn(BOX, 'flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5 py-2.5', roomy && '[&>button]:w-full')}>
       <p className={cn('min-w-0 flex-[1_1_14rem] [overflow-wrap:anywhere]', roomy ? 'text-[14px] leading-[20px]' : 'text-[12.5px] leading-[19px]')}>
-        The agent did not give the {BROUGHT_NAMES[what]}.
+        {BRAND.name} found no {BROUGHT_NAMES[what]}{to ? ` for ${to}` : ''} in the messages it read.
         <span className={cn('block text-[var(--ink-tertiary)]', roomy ? 'text-[13px]' : 'text-[12px]')}>Ask with “{says}”</span>
       </p>
       {children}

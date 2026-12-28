@@ -500,7 +500,7 @@ describe('what a question brings', () => {
   it('says what the agent did not give, and asks for it', async () => {
     const { row, press, sent } = await questions(asked([read('Send Nora the update', { kind: 'do', answers: [{ ...SENT, says: 'I sent it.' }], missing: { what: 'message', to: 'Nora', says: 'Give me the exact text for Nora, ready to copy.' } })]));
     const words = (await row(0)).markup();
-    expect(words).toContain('The agent did not give the text.');
+    expect(words).toContain('Dusk found no text for Nora in the messages it read.');
     expect(words).toContain('Ask with “Give me the exact text for Nora, ready to copy.”');
     expect(words).not.toContain('Change the text');
     await press(0, 'offered:missing');
