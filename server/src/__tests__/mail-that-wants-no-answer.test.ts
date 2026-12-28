@@ -335,12 +335,17 @@ describe('A person who waits', () => {
     bench.store.db.prepare("UPDATE comms_turns SET state = 'of the version before'").run();
     good.says = () => 'no';
     await bench.restart();
-    await look(DAY);
-    await settle();
+    // A new mail makes the plan read what waits.
+    const readsAgain = async (subject: string) => {
+      seller({ subject, text: 'We have an offer for you.', at: Date.now() + MINUTE });
+      await look();
+      await settle();
+      expect(good.asked.at(-1)!.map((chat) => chat.subject)).toEqual([subject]);
+    };
+    await readsAgain('One');
     expect([inComms(mail), card().status]).toEqual(['needs_reply', 'snoozed']);
-    await look(DAY);
-    await look();
-    await settle();
+    await look(2 * DAY);
+    await readsAgain('Two');
     expect([inComms(mail), cards()]).toEqual(['needs_reply', ['Reply: Order agent']]);
     // Until they write again.
     wait(1_000);
