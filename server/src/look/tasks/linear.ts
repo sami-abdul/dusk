@@ -72,7 +72,11 @@ export function linear({ credential: c, get, tool, allows }: Reader): Source {
     }
   }
   return {
-    named: tickets,
+    named(words) {
+      const named = new Set(tickets(words));
+      for (const [, key] of words.matchAll(/https:\/\/linear\.app\/[\w-]+\/issue\/([\w]+-\d+)\b/gi)) named.add(key.toUpperCase());
+      return [...named];
+    },
     async *search(words) {
       if (tool) {
         for await (const row of listed(words)) yield entry(row, c.account);

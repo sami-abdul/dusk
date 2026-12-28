@@ -73,6 +73,8 @@ export function taskPlaces(deps: Deps): PlacesFor {
     return credentials.list(service).find((c) => c.connectorId === service);
   }
   const places: PlacesFor = (card) => ids.flatMap((service) => {
+    const mayRead = () => allowed(deps, service, card, { key: '', messages: [] });
+    if (!mayRead()) return [];
     const c = credential(service);
     if (!c) return [];
     const name = services[service];
@@ -83,6 +85,15 @@ export function taskPlaces(deps: Deps): PlacesFor {
     };
     const allows = (entry: Entry) => allowed(deps, service, card, entry);
     const fail = (ms?: number) => new PlaceUnread(name + ' could not be read.', ms);
+    const note = (error: unknown) => {
+      if (!(error instanceof ReadStopped || error instanceof ServiceError)) return;
+      if (error.waitMs) next.set(service, now() + error.waitMs);
+      const rejected = error instanceof ReadStopped ? error.kind === 'refused' : ['signed_out', 'refused'].includes(error.problem);
+      if (rejected && current() && refused.get(service) !== account) {
+        refused.set(service, account);
+        deps.refused(service, c.generation);
+      }
+    };
     const session = c.via === 'sign_in' && isSignInServiceId(service) ? deps.runtime.signIn.sessions.account(service) : null;
     const tool = session && deps.runtime.signIn.sessions.reader(session.service, session.generation);
 
@@ -91,7 +102,7 @@ export function taskPlaces(deps: Deps): PlacesFor {
         const pending = (queue.get(service) ?? Promise.resolve()).then(async () => {
           for (;;) {
             signal.throwIfAborted();
-            if (!current() || refused.get(service) === account) throw fail();
+            if (!mayRead() || !current() || refused.get(service) === account) throw fail();
             const wait = Math.max((next.get(service) ?? 0) - now(), deps.busy(service) ? 250 : 0);
             if (wait > 10_000) throw fail(wait);
             if (wait <= 0) break;
@@ -101,20 +112,11 @@ export function taskPlaces(deps: Deps): PlacesFor {
           try {
             const result = await read();
             signal.throwIfAborted();
-            if (!current()) throw fail();
+            if (!mayRead() || !current()) throw fail();
             return result;
           } catch (error) {
             signal.throwIfAborted();
-            if (error instanceof ReadStopped || error instanceof ServiceError) {
-              if (error.waitMs) {
-                next.set(service, now() + error.waitMs);
-                throw fail(error.waitMs);
-              }
-              if ((error instanceof ReadStopped ? error.kind === 'refused' : ['signed_out', 'refused'].includes(error.problem)) && current()) {
-                refused.set(service, account);
-                deps.refused(service, c.generation);
-              }
-            }
+            note(error);
             throw error;
           }
         });
@@ -134,7 +136,7 @@ export function taskPlaces(deps: Deps): PlacesFor {
           if (cli && (!url.startsWith(github) || body)) throw fail();
           const response = cli ? await (deps.ghApi ?? runGhApi)(url.slice(github.length), signal)
             : await (deps.http ?? fetchLinkedHttp)({ url, headers, method: body ? 'POST' : 'GET', body, signal });
-          if (response?.status === 404) throw new Missing();
+          if (response?.status === 404 && /\/(?:issues|merge_requests)\/\d+$|\/work-items\/[\w-]+\/\?expand=project$/.test(url)) throw new Missing();
           return (await ask(async () => response)).body;
         }, url.includes('/search/issues?') ? 2200 : pace[service]),
       };
@@ -142,12 +144,16 @@ export function taskPlaces(deps: Deps): PlacesFor {
     const source = (signal: AbortSignal) => sources[service](reader(signal));
     const problem = (error: unknown): never => {
       if (error instanceof PlaceUnread) throw error;
-      throw fail(error instanceof ServiceError ? error.waitMs : undefined);
+      // Linear can also report a limit in a successful GraphQL response.
+      note(error);
+      throw fail(error instanceof ServiceError || error instanceof ReadStopped ? error.waitMs : undefined);
     };
     return [{
       id: service, name, holds: service === 'github' || service === 'gitlab' ? 'issues and pull requests with comments and reviews' : 'tasks with their text and comments',
       named(words: string) {
-        try { return source(new AbortController().signal).named(words, deps.repository(card)); } catch { return []; }
+        const fromCard = /^linked:github:([\w.-]+\/[\w.-]+)\//.exec(card.sourceRef ?? '')?.[1];
+        const repo = deps.repository(card) || (fromCard ? 'github.com/' + fromCard : null);
+        try { return source(new AbortController().signal).named(words, repo); } catch { return []; }
       },
       async search(words: string, signal: AbortSignal): Promise<LookHits> {
         const hits: LookHits['hits'] = [];
@@ -168,14 +174,15 @@ export function taskPlaces(deps: Deps): PlacesFor {
       },
       async open(key: string, signal: AbortSignal) {
         signal.throwIfAborted();
-        if (!current()) throw fail();
+        if (!current() || refused.get(service) === account) throw fail();
         const ref = account + ':' + key;
         for (const [id, row] of saved) if (row.until <= now()) saved.delete(id);
         try {
           let entry = saved.get(ref)?.entry;
           if (!entry) {
             const raw = await source(signal).open(key);
-            if (!raw || !allows(raw)) return [];
+            signal.throwIfAborted();
+            if (!raw || !current() || !allows(raw)) return [];
             entry = clean(raw);
             if (saved.size >= 100) saved.delete(saved.keys().next().value!);
             saved.set(ref, { entry, until: now() + 600_000 });

@@ -159,7 +159,7 @@ export class AccountReads {
   private readonly visits = new Map<string, Visit>();
 
   busy(id: string): boolean {
-    return this.visits.has(id);
+    return this.visits.has(id) || this.isPaced(id) || Boolean(this.pauseOf(id));
   }
   /** What each tracker's stored items are worth: read just now, kept because its last read failed, or being read again. */
   private readonly trackerItems = new Map<Tracker, 'read' | 'kept' | 'reading'>();

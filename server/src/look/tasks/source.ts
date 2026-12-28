@@ -1,11 +1,11 @@
 import { withoutSecrets } from '../../answers/question.js';
-import { cleanOf } from '../words.js';
 import { asksForAccess } from '../../asks/reading.js';
 import { withoutLinksAndKeys } from '../../services/automation-llm.js';
 import { rec, str } from '../../linked-accounts/ask.js';
 import type { LinkedCredential } from '../../linked-accounts/types.js';
 import type { AskTool } from '../../connectors/sign-in/reading.js';
 import type { LookMessage } from '../places.js';
+import { cleanOf } from '../words.js';
 
 export type Row = Record<string, unknown>;
 export type Service = 'github' | 'gitlab' | 'jira' | 'linear' | 'plane';
@@ -34,6 +34,7 @@ export interface Reader {
 export const id = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : str(value);
 export const ticket = /^[a-z][a-z0-9_]{0,60}-[1-9]\d{0,12}$/i;
 export function tickets(words: string) {
+  words = words.replace(/https?:\/\/[^\s<>"]+/gi, ' ');
   return [...new Set([...words.matchAll(/\b[A-Z][A-Z0-9_]{0,60}-[1-9]\d{0,12}\b/g)].map(([key]) => key))];
 }
 
@@ -56,8 +57,7 @@ export function link(value: unknown, host: string): string | null {
   } catch { return null; }
 }
 
-export const safe = (text: string) => withoutLinksAndKeys(withoutSecrets(text, false))
-  .replace(/\b\d{4,8}\b/g, '[redacted]');
+const safe = (text: string) => withoutLinksAndKeys(withoutSecrets(text, false));
 
 export function message(key: string, title: string, url: string | null, me: string | null, author: unknown,
   text: string, at: unknown, program = false): LookMessage {
@@ -81,7 +81,7 @@ export function clean(entry: Entry): Entry {
     }
     if (row.by !== 'person' && access === 'replied') access = undefined;
     if (asksForAccess(row.text) || /\bwhich (?:code did you get|key opens)\b/i.test(row.text)) access = 'waiting';
-    const text = cleanOf(safe(row.text), row.by);
+    const text = safe(cleanOf(row.text, 'other'));
     if (text.trim()) messages.push({ ...row, text });
   }
   return { ...entry, messages };
@@ -102,7 +102,7 @@ export async function* pages(load: (cursor: string | null) => Promise<{ rows: Ro
 
 export function connection(value: unknown) {
   const page = rec(value);
-  const info = rec(page.pageInfo ?? page.page_info ?? page);
+  const info = rec(page.pageInfo ?? page.page_info ?? page.metadata ?? page);
   const more = info.hasNextPage ?? info.has_next_page ?? info.next_page_results;
   const next = str(info.endCursor ?? info.end_cursor ?? info.next_cursor ?? info.cursor);
   if (more && !next) throw new Error('Missing cursor');
