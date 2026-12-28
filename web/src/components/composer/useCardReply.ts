@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { askAnswered, lineAbove, quotedAsk, REPLY_MAX_CHARS, withReplyContext } from '@dusk/shared';
+import { askAnswered, quotedAsk, REPLY_MAX_CHARS, withReplyContext } from '@dusk/shared';
 import { groupOf } from '@dusk/shared/groups';
 import {
   hasMultipleDecisionAsksInPlay,
@@ -304,17 +304,16 @@ export function useCardReply({
     onScreen.current = { cardId: card.id, asks, since: before.cardId === card.id ? performance.now() : -Infinity, isOther: false };
   }, [open, card.id, asks]);
 
-  /** The message as the agent gets it, and the line above it that says what it is for, when it has one. */
+  /** The message as the agent gets it. */
   const messageWith = useCallback(
     (selections: DecisionSelection[], note: string, attachments: string[]) => {
       const places = selections.map(({ index }) => index);
       const first = places.length > 0 ? Math.min(...places) : -1;
       const words = previewReply(decision.rows, selections, { note, lane, attachments });
       const needed = includeAskContext || (Boolean(card.threadId) && hasMultipleDecisionAsksInPlay(decision.rows, selections));
-      const outgoingText = needed ? withReplyContext(
+      return needed ? withReplyContext(
         askAnswered(shown, places), words, true, [...siblingAskSummaries, ...(shown.items ?? []).filter((_, index) => index !== first).map(quotedAsk)]
       ) : words;
-      return { outgoingText, line: lineAbove(outgoingText, words) };
     },
     [shown, card.threadId, decision.rows, lane, includeAskContext, siblingAskSummaries]
   );
@@ -329,7 +328,7 @@ export function useCardReply({
           const state = uploads[fileKey(file)];
           return state?.status === 'ready' ? state.path : file.name;
         })
-      ).outgoingText,
+      ),
     [messageWith, decision.selections, note, files, uploads]
   );
 
@@ -427,7 +426,7 @@ export function useCardReply({
     pressed.current = true;
     send({
       text,
-      ...messageWith(selections, text || (selections.length === 0 ? FILES_ONLY_MESSAGE : ''), readyPaths),
+      outgoingText: messageWith(selections, text || (selections.length === 0 ? FILES_ONLY_MESSAGE : ''), readyPaths),
       decisions: selections,
       lane,
       attachments: readyPaths.map((path) => ({ path })),

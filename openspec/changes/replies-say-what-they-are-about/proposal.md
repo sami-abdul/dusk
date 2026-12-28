@@ -3,8 +3,8 @@ An agent can have ten matters open. An answer reached it as `[Re: say "go" and I
 
 ## What Changes
 - The line above a reply quotes the question whole up to 300 letters, says what it is about, and names the day and time of the message that asked.
-- What it is about comes from what the person had in front of them: the sentence on the card, or the agent's own paragraph above its closing lines when the question alone says too little.
-- The reply goes out with the very line that the page showed, also over a link and when a plan reads the card again meanwhile.
+- What it is about comes from the plan that read the card: its sentence and its explanation, or the title for several questions. Without a reading the line has the question and the time.
+- The server writes the line, and the preview shows the same one. No part of it comes from the page but the time zone.
 - Only the question and the person's words count when Dusk looks for an answer or an earlier try. What the line says beside the question never does.
 
 ## Capabilities

@@ -57,15 +57,6 @@ export function withoutReplyContext(message: string): string {
 const lineOf = ({ question, about, from }: Omit<NamedReply, 'words'>): string =>
   `[Re: ${[question, from && about && `About: ${about}`, from && `From your message of ${from}.`].filter(Boolean).join(' | ')}]`;
 
-/** Such as "28 December, 15:37 PKT", and nothing else. */
-const MOMENT = /^\d{1,2} (?:January|February|March|April|May|June|July|August|September|October|November|December), \d\d:\d\d(?: [A-Z]{2,5}(?:[+-]\d{1,2}(?::\d\d)?)?)?$/;
-/** What the line of a page says, when it is one as this module writes it. Null for anything else, also with a line break of any kind in it. */
-function readLine(line: string): Omit<NamedReply, 'words'> | null {
-  const named = line.length <= MAX_REPLY_LINE_CHARS && !/[\p{Cc}\u2028\u2029]/u.test(line) ? namedReply(`${line}\n`) : null;
-  const isOne = named?.words === '' && named.question !== '' && !named.question.includes('|') && MOMENT.test(named.from ?? '') && lineOf(named) === line;
-  return isOne ? named : null;
-}
-
 const zones = new Map<string, Intl.DateTimeFormat>();
 /** What people call a zone. Without a name of its own it is told by its distance from Greenwich. */
 function zoneName(ms: number, timeZone = ''): string {
@@ -92,7 +83,7 @@ const SAY_NOTHING = new Set((
   'continue proceed need needs want let know give get take make send ready next first agent operator default question before after once again also still only ' +
   'der die das den dem ein eine einen und oder ich du sie wir ihr es ist sind war soll sollen kann darf bitte ja nein nicht mit ohne von zu zum zur im am auf für sag sage los jetzt'
 ).split(' '));
-export const tellingWords = (text: string): string[] =>
+const tellingWords = (text: string): string[] =>
   (text.toLowerCase().replace(/[\u2019']s\b/g, '').match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => (word.length > 1 || /\p{N}/u.test(word)) && !SAY_NOTHING.has(word));
 /** "parcel" and "parcels" are one word, "port" and "portfolio" are two. */
 const ENDING = /^(?:e?s|e?d|ings?|e?rs?|e?n|ly|ations?)$/;
@@ -100,31 +91,21 @@ const isSameWord = (a: string, b: string) => {
   const [short, long] = a.length < b.length ? [a, b] : [b, a];
   return long === short || (short.length >= 4 && long.startsWith(short) && ENDING.test(long.slice(short.length)));
 };
-/** How many telling words a text has that the question does not. */
-export const newWords = (question: string, text: string): number => {
-  const said = tellingWords(question);
-  return new Set(tellingWords(text).filter((word) => !said.some((other) => isSameWord(word, other)))).size;
-};
 /** Whether a text says something that the question does not. */
-const addsTo = (question: string, text: string): boolean => newWords(question, text) > 0;
-/** Whether a text speaks of all that the question names. */
-export const holdsAllOf = (question: string, text: string): boolean => {
-  const words = tellingWords(text);
-  return tellingWords(question).every((one) => words.some((word) => isSameWord(one, word)));
+const addsTo = (question: string, text: string): boolean => {
+  const said = tellingWords(question);
+  return tellingWords(text).some((word) => !said.some((other) => isSameWord(word, other)));
 };
-/** Such as "Say go and I start on it", which can be about anything. */
-export const saysLittle = (question: string): boolean => new Set(tellingWords(question)).size <= 2;
 
 /** An address in a text, without the punctuation of the sentence around it. */
 const ADDRESS = /\bhttps?:\/\/[^\s)]*[^\s).,;:!?'">]/g;
 /** An address that has no path is told by its host, and never by a name or a password before that. */
 const hostOf = (url: string): string => url.replace(/^https?:\/\/(?:[^/?#]*@)?([^/?#]*).*$/, '$1');
-/** Words of a message as the line has them. */
-export const inLine = (text: string): string =>
+const inLine = (text: string): string =>
   unbarred(expandReplyContextLinks(text.replace(/\[masked:[a-z-]+\]/g, '\u2026').replace(/\*\*|`/g, ''))).replace(ADDRESS, (url) => extractSafeUrlRef(url) || hostOf(url));
 
 /** So much of a text as the line has room for, to the end of a sentence, or of a word where that would leave too little. */
-export function beginningOf(text: string, most = MAX_ABOUT_CHARS): string {
+function beginningOf(text: string, most: number): string {
   const chars = Array.from(text);
   if (chars.length <= most) return text;
   const start = chars.slice(0, most).join('');
@@ -132,7 +113,7 @@ export function beginningOf(text: string, most = MAX_ABOUT_CHARS): string {
   return sentence.length >= most / 3 ? sentence : `${chars.slice(0, most - 3).join('').replace(/\s+\S*$/, '').replace(/[\s,;:]+$/, '')}...`;
 }
 
-type AnsweredCard = Omit<ReplyAsk, 'about' | 'askedAt' | 'known'> & { paragraph?: string; items: NeedsOperatorItem[]; askReading?: AskReading };
+type AnsweredCard = Omit<ReplyAsk, 'about' | 'askedAt' | 'known'> & { items: NeedsOperatorItem[]; askReading?: AskReading };
 
 /**
  * What an answer to these questions of a card quotes, as the person has the card in front of them: the ask, or the first of the
@@ -145,15 +126,14 @@ export function askAnswered<Card extends AnsweredCard>(card: Card, indices: read
   const only = places.length === 1 ? first : !first && items.length === 1 ? items[0] : undefined;
   const summary = first ? quotedAsk(first) : card.summary;
   const question = inLine(summary.trim() || card.title);
-  const read = only ? (only.reading ? [only.ask, only.reading.about] : []) : [items.length ? card.askReading?.title ?? '' : ''];
-  const seen = read.map((text) => inLine(text)).filter((text) => addsTo(question, text)).join(' ');
-  const isRead = Boolean(card.askReading || (only ?? first)?.reading);
-  const about = seen || (isRead ? null : (first ?? card).paragraph);
+  const reading = only ? only.reading : card.askReading;
+  const read = !reading || reading.isPrivate ? [] : only ? [only.ask, only.reading!.about] : [items.length ? card.askReading!.title : ''];
+  const about = read.map(inLine).filter((text) => addsTo(question, text)).join(' ');
   const before = (only ?? first)?.askedBefore;
   // One card stands for all reports of an agent, and shows the newest.
   const reportedAt = card.metadata?.reportedAt;
   return {
-    ...card, summary, known: first && askedWords(first), about: about && beginningOf(about),
+    ...card, summary, known: first && askedWords(first), about: about ? beginningOf(about, MAX_ABOUT_CHARS) : null,
     askedAt: before ? before.at : typeof reportedAt === 'string' ? reportedAt : card.askCreatedAt,
   };
 }
@@ -385,16 +365,15 @@ export function namesItsAsk(card: ReplyAsk, message: string, siblingSummaries?: 
 const NAMES_ITSELF = /^(?:(?:min|max) lane\s+)?(?:Confirmed sent\.|(?:\[Re: [^\n]+\]))(?:\s|$)/i;
 
 /**
- * A reply with the line above it that says which question it answers, when it needs one. `card` comes from `askAnswered`. `shown` is the
- * line that the page had above these words when the person sent them. It goes out as it is when it quotes this question, as it is asked
- * now or as `before` has it, and says nothing about it that neither of them does. Without one the times are in `timeZone`.
+ * A reply with the line above it that says which question it answers, when it needs one. `card` comes from `askAnswered`. The preview
+ * and the message are both made here, with the times in the same `timeZone`.
  */
 export function withReplyContext(
   card: ReplyAsk,
   message: string,
   needed: boolean,
   siblingSummaries?: readonly string[],
-  { shown, before = [], timeZone }: { shown?: string | null; before?: readonly ReplyAsk[]; timeZone?: string | null } = {}
+  { timeZone }: { timeZone?: string | null } = {}
 ): string {
   if (!message.trim() || NAMES_ITSELF.test(message)) return message;
   const above = (...lines: string[]) => {
@@ -402,19 +381,10 @@ export function withReplyContext(
     return line === undefined ? message : `${line}\n\n${message}`;
   };
   const alone = (question: string) => lineOf({ question, about: null, from: null });
-  const line = shown ? readLine(shown) : null;
-  if (line && [card, ...before].some((one) => isQuoteOf(line.question, askedIn(one)))) {
-    const isKnown = line.about === null || [card, ...before].some((one) => one.about === line.about);
-    return above(lineOf(isKnown ? line : { ...line, about: card.about ?? null }), alone(line.question));
-  }
   const question = askSummary(card, siblingSummaries);
   if (!needed || !question || namesItsAsk(card, message, siblingSummaries)) return message;
   return above(lineOf({ question, about: card.about ?? null, from: momentAsked(card.askedAt, timeZone ?? undefined) }), alone(question));
 }
-
-/** The line that `withReplyContext` put above these words. A line that the person typed is a part of the words. */
-export const lineAbove = (reply: string, words: string): string | undefined =>
-  (reply !== words && reply.endsWith(`\n\n${words}`) ? reply.slice(0, -words.length - 2) : undefined);
 
 /**
  * What T3 gets when the operator confirms a draft or asks for a change. It quotes the draft, so an

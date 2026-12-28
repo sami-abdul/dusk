@@ -119,6 +119,8 @@ export type AskItemKind = (typeof ASK_ITEM_KINDS)[number];
  */
 export interface AskItem {
   kind: AskItemKind;
+  /** It holds a password or a code, so the line above a reply says nothing of it beside the agent's own question. */
+  isPrivate?: true;
   /** The number the message gives it. Null when it gives none: the agent knows no other, so the card shows none. */
   number: number | null;
   /** Another item has the same number, so an answer names this one by its words too. */
@@ -153,6 +155,8 @@ export interface AskReading {
   id: string;
   /** What it is about, in one plain line that stands alone. */
   title: string;
+  /** The title holds a password or a code, see `AskItem`. */
+  isPrivate?: true;
   /** False for a report, in which nothing waits for the person. */
   needsYou: boolean;
   /** The plan that read it, as the person knows it from T3. */

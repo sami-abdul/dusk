@@ -16,7 +16,7 @@ const SAID_BY_OTHERS = new RegExp(
 );
 
 /** Whether the last sentence of these words, which lead up to others, says that somebody else wrote those. */
-export function isReported(leadsUp: string): boolean {
+function isReported(leadsUp: string): boolean {
   // Nothing longer can match below.
   const last = plainWords(leadsUp.slice(-300)).split(/(?<=[.!?])\s+/).at(-1)!.toLowerCase().replace(/[:,]?$/, ': ');
   return REPORTED.test(last) || SAID_BY_OTHERS.test(last);

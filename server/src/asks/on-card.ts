@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { hashDecisionItem } from '@dusk/shared/decisions';
 import type { AskItem, AskRead, InboxCard, NeedsOperatorItem } from '@dusk/shared/types';
+import { withoutSecrets } from '../answers/question.js';
 import { extractDecisionProgress, withTheirDays } from '../services/decisions.js';
-import { withParagraphs } from './about.js';
 import { agentsWords, isAllOf, type AgentsWords, type FiledAsk, type PlanRow } from './agents-words.js';
 import { allItems, asksOf, laidOn, PLAIN, whatSays, type FoundItem, type LaidReading, type ReadWords } from './laid.js';
 import { asksForSecret, defaultOfRule, type ReadAsk } from './reading.js';
@@ -22,18 +22,18 @@ function wordsBeside(...asked: Parameters<typeof agentsWords>): AgentsWords[] {
 /** The places of items, those that wait before those that have an answer. */
 const waitingFirst = (places: Iterable<number>, answered: Record<string, unknown>) =>
   [...places].sort((a, b) => Number(Boolean(answered[a])) - Number(Boolean(answered[b])));
+/** For the line above a reply. A plan reads the message without its passwords and codes, and could still name one. */
+const privacyOf = (words: string) => withoutSecrets(words, false) !== words && { isPrivate: true as const };
 /** The words of the message that a button both shows and sends. */
 const buttonsOf = ({ answers }: AskItem) => answers.flatMap(({ label, says }) => (!PLAIN.has(says) && loose(says).text === loose(label).text ? [label] : []));
 
 /**
  * A card as a page shows it: in the words of the plan that read it, with those of the agent that these leave out, and with what only the
- * plan found. Its answers stay kept by the places of `allItems`, which are the same. One that no plan has read gets what the agent wrote
- * about a short question.
+ * plan found. Its answers stay kept by the places of `allItems`, which are the same.
  */
 export function withReading(card: InboxCard): InboxCard {
   const laid = laidOn(card);
-  if (card.askReading) return card;
-  if (!laid) return withParagraphs(card);
+  if (!laid || card.askReading) return card;
   const own = card.items.length;
   const words = [...card.items.map((_, index) => laid.items[index]?.words), ...laid.more.map((one) => one.words)];
   const items = allItems(card).map((item, index) => (item.reading ? { ...item, mark: item.mark ?? laid.items[index].itemHash, ...words[index] } : item));
@@ -46,13 +46,14 @@ export function withReading(card: InboxCard): InboxCard {
   });
   wordsBeside(filed, rows, own > 0).forEach(({ context, wrote }, place) => {
     const { [read[place]]: item } = items;
-    items[read[place]] = { ...item, context: context || undefined, reading: { ...item.reading!, ...(wrote && { wrote }) } };
+    items[read[place]] = { ...item, context: context || undefined, reading: { ...item.reading!, ...(wrote && { wrote }), ...privacyOf(`${item.ask} ${item.reading!.about}`) } };
   });
-  const { id, title, by, at } = laid;
+  const { id, by, at } = laid;
+  const title = laid.title || card.summary;
   const facts = card.metadata.askRead as AskRead | undefined;
   return {
     ...card, items: withTheirDays({ ...card, items }),
-    askReading: { id, title: title || card.summary, needsYou: facts?.askMessageId === laid.askMessageId ? facts.needsYou : true, by, at },
+    askReading: { id, title, ...privacyOf(title), needsYou: facts?.askMessageId === laid.askMessageId ? facts.needsYou : true, by, at },
   };
 }
 

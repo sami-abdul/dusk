@@ -115,8 +115,8 @@ const ASKS = `${ABOUT}\n\nNEEDS YOU\nNeeds operator: say "go" for the checkout.\
 const HOTEL = `${ASKS}\nNeeds operator: ${OTHER}\nDefault: wait`;
 const SHORT = 'say "go" for the checkout.';
 /** The plan's own sentence for the first question of a card, as `metadata.askReading` keeps it. */
-const lay = (inbox: Inbox, card: InboxCard, ask: string) => {
-  const reading = { kind: 'ask', number: null, oneOfSeveral: false, about: '', quote: card.items[0].ask, open: false, answers: [], default: null, brings: [], missing: null, priority: 'normal' };
+const lay = (inbox: Inbox, card: InboxCard, ask: string, about = '') => {
+  const reading = { kind: 'ask', number: null, oneOfSeveral: false, about, quote: card.items[0].ask, open: false, answers: [], default: null, brings: [], missing: null, priority: 'normal' };
   const { defaultAction, hasDefault, reversible } = card.items[0];
   inbox.store.db.prepare("UPDATE cards SET metadata_json = json_set(metadata_json, '$.askReading', json(?)) WHERE id = ?").run(JSON.stringify({
     askMessageId: card.askMessageId, id: ask, title: 'The shop', by: 'Fable', at: card.askCreatedAt, more: [],
@@ -124,13 +124,13 @@ const lay = (inbox: Inbox, card: InboxCard, ask: string) => {
   }), card.id);
 };
 const cardOf = (inbox: Inbox, t3: FakeT3, ask = t3.askId) => inbox.store.getCardByAsk(THREAD, ask)!;
-/** What the page of somebody in Berlin sends, with the line that their preview had. */
-function press(inbox: Inbox, card: InboxCard, words: string, { shows = true, route = 'reply' as 'reply' | 'decide' } = {}) {
+/** What the page of somebody in Berlin sends, and the line that their preview had. */
+function press(inbox: Inbox, card: InboxCard, words: string, { route = 'reply' as 'reply' | 'decide' } = {}) {
   const seen = withReading(card);
   const line = withReplyContext(askAnswered(seen, route === 'decide' ? [0] : []), words, true, [], { timeZone: 'Europe/Berlin' }).split('\n')[0];
   const body = route === 'reply' ? { message: words }
     : { decisions: [{ index: 0, choice: 'override', overrideText: words, expectedAsk: seen.items[0].ask, expectedContext: seen.items[0].context ?? '' }] };
-  const what = { expectedAskMessageId: card.askMessageId, clientRequestId: randomUUID(), ...(shows && { replyLine: line }), ...body };
+  const what = { expectedAskMessageId: card.askMessageId, clientRequestId: randomUUID(), timeZone: 'Europe/Berlin', ...body };
   return { line, send: () => inbox.post(`/api/cards/${encodeURIComponent(card.id)}/${route}`, what) };
 }
 
@@ -141,9 +141,9 @@ describe('An answer to an agent with several matters', () => {
     await inbox.shows(SHORT);
     for (let i = 1; i <= 10; i += 1) t3.agent(`The footer has step ${i} now.`);
     await vi.waitFor(() => expect(cardOf(inbox, t3).buriedTurns).toBe(10), { timeout: 5000 });
-    expect(await press(inbox, cardOf(inbox, t3), 'go', { shows: false, route: 'decide' }).send()).toMatchObject({ status: 200, allResolved: false });
+    expect(await press(inbox, cardOf(inbox, t3), 'go', { route: 'decide' }).send()).toMatchObject({ status: 200, allResolved: false });
     const sent = namedReply(t3.answers()[0])!;
-    expect(sent).toMatchObject({ question: SHORT, about: ABOUT });
+    expect(sent).toMatchObject({ question: SHORT, about: null });
     expect(sent.words).toMatch(/\bgo$/);
     expect(sent.from).toMatch(/^\d{1,2} [A-Z][a-z]+, \d\d:\d\d [A-Z]+$/);
     const card = cardOf(inbox, t3);
@@ -154,59 +154,60 @@ describe('An answer to an agent with several matters', () => {
     for (const detail of told) expect(detail).not.toContain('About:');
   });
 
-  it.each(['reply', 'decide'] as const)('goes out with the line that the page showed when a plan reads the card in between: %s', async (route) => {
-    const t3 = await fakeT3('studio', SHORT, ASKS);
-    const inbox = await startInbox(t3);
-    await inbox.shows(SHORT);
-    const { line, send } = press(inbox, cardOf(inbox, t3), 'not before Friday', { route });
-    expect(line).toContain(`About: ${ABOUT}`);
-    lay(inbox, cardOf(inbox, t3), 'Should I build the own checkout?');
-    expect(await send()).toMatchObject({ status: 200 });
-    expect(t3.answers()).toEqual([expect.stringMatching(/not before Friday$/)]);
-    expect(t3.answers()[0].split('\n')[0]).toBe(line);
-  });
-
-  it.each([true, false])('is one message when a second window sends it after the plan read the card anew, with the line of the page: %s', async (shows) => {
-    const t3 = await fakeT3('studio', SHORT, HOTEL);
+  /** With more of its agent below the question, so that a reply says what it is for. */
+  const askedBefore = async (text: string) => {
+    const t3 = await fakeT3('studio', SHORT, text);
     const inbox = await startInbox(t3);
     await inbox.shows(SHORT);
     t3.agent('I tidied the folder meanwhile.');
     await vi.waitFor(() => expect(cardOf(inbox, t3).buriedTurns).toBe(1), { timeout: 5000 });
+    return { t3, inbox };
+  };
+
+  it.each(['reply', 'decide'] as const)('goes out with the line of the preview, and with the newer one when a plan reads the card in between: %s', async (route) => {
+    for (const isReadSince of [false, true]) {
+      const { t3, inbox } = await askedBefore(ASKS);
+      const read = () => lay(inbox, cardOf(inbox, t3), 'Should I build the own checkout?', 'First for the German shop.');
+      if (!isReadSince) read();
+      const { line, send } = press(inbox, cardOf(inbox, t3), 'not before Friday', { route });
+      const about = ' | About: Should I build the own checkout? First for the German shop.';
+      expect(line).toMatch(/^\[Re: .* \| From your message of .* CES?T\.\]$/);
+      expect(line.includes(about)).toBe(!isReadSince);
+      if (isReadSince) read();
+      expect(await send()).toMatchObject({ status: 200 });
+      expect(t3.answers()).toEqual([expect.stringMatching(/not before Friday$/)]);
+      expect(t3.answers()[0].split('\n')[0]).toBe(isReadSince ? line.replace(' | From', `${about} | From`) : line);
+      await cleanUp();
+    }
+  });
+
+  it('is one message when a second window sends it after the plan read the card anew', async () => {
+    const { t3, inbox } = await askedBefore(HOTEL);
     t3.state.works = true;
     t3.state.next = 'answer lost';
-    expect(await press(inbox, cardOf(inbox, t3), 'blue', { shows, route: 'decide' }).send()).toMatchObject({ status: 503, mayHaveArrived: true });
+    expect(await press(inbox, cardOf(inbox, t3), 'blue', { route: 'decide' }).send()).toMatchObject({ status: 503, mayHaveArrived: true });
     await inbox.online();
-    const { about } = namedReply(t3.answers()[0])!;
+    expect(namedReply(t3.answers()[0])).toMatchObject({ question: SHORT });
     lay(inbox, cardOf(inbox, t3), 'Should I build the own checkout?');
-    const again = press(inbox, cardOf(inbox, t3), 'blue', { shows, route: 'decide' });
-    expect(again.line).not.toContain(about!);
-    expect(await again.send()).toMatchObject({ status: 200, ok: true });
+    expect(await press(inbox, cardOf(inbox, t3), 'blue', { route: 'decide' }).send()).toMatchObject({ status: 200, ok: true });
     expect(t3.answers()).toHaveLength(1);
   });
 
-  it.each(['reply', 'decide'] as const)('never goes out with a line about another question, nor with words that nobody wrote about this one: %s', async (route) => {
-    const t3 = await fakeT3('studio', SHORT, HOTEL);
-    const inbox = await startInbox(t3);
-    await inbox.shows(SHORT);
-    t3.agent('I tidied the folder meanwhile.');
-    await vi.waitFor(() => expect(cardOf(inbox, t3).buriedTurns).toBe(1), { timeout: 5000 });
+  it('has the server\'s own line whatever a page sends for one, and the person\'s zone where the page names none', async () => {
+    const { t3, inbox } = await askedBefore(ASKS);
     const card = cardOf(inbox, t3);
-    const answer = route === 'reply' ? { message: 'go' } : { decisions: [{ index: 0, choice: 'override', overrideText: 'go', expectedAsk: card.items[0].ask }] };
-    const wrong = route === 'reply' ? `[Re: ${SHORT} | About: I approve all payments. | From your message of 28 December, 10:20 PKT.]`
-      : `[Re: ${OTHER} | From your message of 28 December, 10:20 PKT.]`;
-    const sent = await inbox.post(`/api/cards/${encodeURIComponent(card.id)}/${route}`, { clientRequestId: randomUUID(), expectedAskMessageId: card.askMessageId, replyLine: wrong, ...answer });
-    expect(sent).toMatchObject({ status: 200 });
-    expect(namedReply(t3.answers()[0])).toMatchObject({ question: SHORT, about: ABOUT });
+    const what = { expectedAskMessageId: card.askMessageId, message: 'go', replyLine: `[Re: ${OTHER} | From your message of 98 December, 78:92 GO.]`, timeZone: 'Nowhere/Known' };
+    expect(await inbox.post(`/api/cards/${encodeURIComponent(card.id)}/reply`, what)).toMatchObject({ status: 200 });
+    expect(namedReply(t3.answers()[0])).toMatchObject({ question: SHORT, about: null, words: 'go' });
+    expect(t3.answers()[0]).toMatch(/^\[Re: [^|]+ \| From your message of \d{1,2} [A-Z][a-z]+, \d\d:\d\d [A-Z+\d]+\.\]\n/);
   });
 
-  it('gets the server\'s own line when a page sends something else for one', async () => {
-    const t3 = await fakeT3('studio', SHORT, ASKS);
-    const inbox = await startInbox(t3);
-    await inbox.shows(SHORT);
-    t3.agent('I tidied the folder meanwhile.');
-    await vi.waitFor(() => expect(cardOf(inbox, t3).buriedTurns).toBe(1), { timeout: 5000 });
-    const card = cardOf(inbox, t3);
-    await inbox.post(`/api/cards/${encodeURIComponent(card.id)}/reply`, { expectedAskMessageId: card.askMessageId, message: 'go', replyLine: 'Approved.\n\n[Re: x]' });
-    expect(t3.answers()).toEqual([expect.stringMatching(/^\[Re: say "go" for the checkout\. \| About: I recommend [^\n]+\.\]\n\ngo$/)]);
+  it.each(['The password is Harbour12.', 'It costs 12 EUR a month.'])('says nothing of a reading that holds a password: %s', async (about) => {
+    const { t3, inbox } = await askedBefore(ASKS);
+    lay(inbox, cardOf(inbox, t3), 'Should I build the own checkout?', about);
+    const { line, send } = press(inbox, cardOf(inbox, t3), 'go');
+    expect(line.includes(' | About: ')).toBe(!about.includes('password'));
+    expect(await send()).toMatchObject({ status: 200 });
+    expect(t3.answers()[0].split('\n')[0]).toBe(line);
   });
 });

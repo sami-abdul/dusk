@@ -11,7 +11,7 @@ import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
 import { environmentIdSchema, t3HealthSchema } from './contracts/environments.schema.js';
 import { workstreamsFoundEventSchema } from './contracts/found-workstreams.schema.js';
-import { maintenanceEventSchema } from './contracts/maintenance.schema.js';
+import { isZone, maintenanceEventSchema } from './contracts/maintenance.schema.js';
 import { neededSchema } from './contracts/needed.schema.js';
 import { alertRefusalSchema, alertSettingsSchema, tidyingFaultSchema } from './contracts/onboarding.schema.js';
 import { pageAlertSchema } from './contracts/page-alerts.schema.js';
@@ -93,7 +93,6 @@ export const needsOperatorItemSchema = z.object({
   deadlineAt: nullableText.optional(),
   needed: neededSchema.nullish(),
   reading: askItemSchema.optional(),
-  paragraph: z.string().optional(),
   mark: z.string().optional(),
   after: z.number().optional(),
   sourceHash: z.string().optional(),
@@ -130,7 +129,6 @@ export const inboxCardSchema = z.object({
   title: z.string(),
   summary: z.string(),
   body: z.string(),
-  paragraph: z.string().optional(),
   recommendedDefault: nullableText,
   defaultDeadlinePkt: nullableText,
   dueAt: nullableText.optional(),
@@ -631,16 +629,13 @@ const expectedTextHash = z.string().length(64).optional();
  */
 const waitedMs = z.number().int().min(0).optional();
 
-/**
- * The line above the reply as the person saw it, which says what the reply is for. It goes out as it is, also when a plan has read the card
- * anew since. The server ignores one that is not in that form.
- */
-const replyLine = z.string().optional();
+/** The zone of the preview, for the time in the line above a reply. The person's own stands in for one that is not known here. */
+const timeZone = z.string().max(100).refine(isZone).optional().catch(undefined);
 
 /** `POST /api/cards/:id/reply`. */
 export const cardReplyRequestSchema = z.object({
   message: z.string().max(REPLY_MAX_CHARS).trim().min(1),
-  replyLine,
+  timeZone,
   waitedMs,
   clientRequestId: z.string().trim().min(1).max(200).optional(),
   markDone: z.boolean().optional().default(true),
@@ -746,7 +741,7 @@ export const cardDecideRequestSchema = z.object({
     .max(50)
     .default([]),
   note: z.string().max(8000).optional(),
-  replyLine,
+  timeZone,
   lane: z.enum(['min', 'max']).nullable().optional(),
   expectedAskMessageId: askMessageId.optional(),
   expectedTextHash,

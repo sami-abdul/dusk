@@ -97,8 +97,6 @@ export interface NeedsOperatorItem {
   needed?: Needed | null;
   /** What the picked plan read of this item. Only on a card with `askReading`. */
   reading?: AskItem;
-  /** What the agent itself wrote about it, where the ask alone says little and no plan has read the card. For the line above a reply. */
-  paragraph?: string;
   /** What its answer is kept by, on an item that shows the words of a plan. It stays the same when another reading words it anew. */
   mark?: string;
   /**
@@ -133,8 +131,6 @@ export interface InboxCard {
   title: string;
   summary: string;
   body: string;
-  /** The same as `paragraph` of an item, for `summary`. */
-  paragraph?: string;
   recommendedDefault: string | null;
   defaultDeadlinePkt: string | null;
   dueAt?: string | null;

@@ -111,26 +111,16 @@ describe('Send', () => {
   it.each([
     ['an answer', 'decide', '[Re: Say "red" or "blue". | About: The banner of the summer sale. | From'],
     ['words', 'reply', '[Re: Pick red or blue for the synthetic banner. | From'],
-  ])('sends %s with the line that stood above it, whatever the card says since', async (_what, to, start) => {
+  ])('shows above %s which question it is for, and what the plan says of it', async (_what, to, start) => {
     const reading = { ...READ, number: 1, quote: 'Say "red" or "blue".', about: 'The banner of the summer sale.' };
-    const says = (about: string) => linked({ items: [{ ...items[0], reading: { ...reading, about } }, items[1]] });
-    await show(says(reading.about), undefined, undefined, undefined, true);
+    await show(linked({ items: [{ ...items[0], reading }, items[1]] }), undefined, undefined, undefined, true);
     await (to === 'reply' ? write('Red') : on(() => { pane.decision.setChoice(0, 'override'); pane.decision.setText(0, 'Red'); }));
     const seen = pane.reply.previewText;
-    const [replyLine] = seen.split('\n');
-    expect(replyLine).toContain(start);
+    expect(seen).toContain(start);
     await press();
-    await show(says('Something else.'), undefined, undefined, undefined, true);
-    expect(outgoing()).toMatchObject([{ text: seen, request: { to, options: { replyLine } } }]);
-  });
-
-  it('shows what the server found that a short question is about, for that question alone', async () => {
-    const [first, ...others] = items;
-    await show(linked({ items: [{ ...first, paragraph: 'The banner of the summer sale.' }, ...others] }), undefined, undefined, undefined, true);
-    await on(() => { pane.decision.setChoice(0, 'override'); pane.decision.setText(0, 'Red'); });
-    expect(pane.reply.previewText).toContain('[Re: Red or blue? | About: The banner of the summer sale. | From');
-    await on(() => { pane.decision.setChoice(0, null); pane.decision.setChoice(1, 'override'); pane.decision.setText(1, 'Friday'); });
-    expect(pane.reply.previewText).toContain('[Re: Which day? | From');
+    expect(outgoing()).toMatchObject([{ text: seen, request: { to } }]);
+    // The server writes the line itself.
+    expect(JSON.stringify(outgoing()[0].request)).not.toContain('[Re: ');
   });
 
   it('names each question that it showed in the words of a plan by its mark, and leaves out those that only the plan found', () => {
