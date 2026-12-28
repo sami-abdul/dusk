@@ -1,8 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { askedWords, REPLY_MAX_CHARS, withReplyContext } from '@dusk/shared';
+import { askAnswered, quotedAsk, REPLY_MAX_CHARS, withReplyContext } from '@dusk/shared';
 import { groupOf } from '@dusk/shared/groups';
 import {
-  decisionContextCard,
   hasMultipleDecisionAsksInPlay,
   previewReply,
   rowDraftStaleReason,
@@ -329,19 +328,19 @@ export function useCardReply({
 
   /** The message as the agent gets it. */
   const messageWith = useCallback(
-    (selections: DecisionSelection[], words: string, attachments: string[]) => {
+    (selections: DecisionSelection[], note: string, attachments: string[]) => {
       // Words on one row of several are about its questions, and the server names the first of them.
       const about = selections.length > 0 || decision.rows.length === decision.all.length ? selections
         : (decision.pending.length > 0 ? decision.pending : decision.rows);
-      const first = about.length > 0 ? Math.min(...about.map(({ index }) => index)) : -1;
-      return withReplyContext(
-        about.length > 0 ? decisionContextCard(card, decision.all, about) : card,
-        previewReply(decision.all, selections, { note: words, lane, attachments }),
-        includeAskContext || (Boolean(card.threadId) && hasMultipleDecisionAsksInPlay(decision.all, selections)),
-        [...siblingAskSummaries, ...(card.items ?? []).filter((_, index) => index !== first).map(askedWords)]
-      );
+      const places = about.map(({ index }) => index);
+      const first = places.length > 0 ? Math.min(...places) : -1;
+      const words = previewReply(decision.all, selections, { note, lane, attachments });
+      const needed = includeAskContext || (Boolean(card.threadId) && hasMultipleDecisionAsksInPlay(decision.all, selections));
+      return needed ? withReplyContext(
+        askAnswered(shown, places), words, true, [...siblingAskSummaries, ...(shown.items ?? []).filter((_, index) => index !== first).map(quotedAsk)]
+      ) : words;
     },
-    [card, decision.all, decision.rows, decision.pending, lane, includeAskContext, siblingAskSummaries]
+    [shown, card.threadId, decision.all, decision.rows, decision.pending, lane, includeAskContext, siblingAskSummaries]
   );
 
   /** What goes out if the person sends now, for the live preview. */

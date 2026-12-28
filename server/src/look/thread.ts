@@ -1,4 +1,5 @@
 import { isCut } from '@dusk/shared/long-text';
+import { namedReply, withoutReplyContext } from '@dusk/shared/reply-context';
 import { asksForAccess, asksForSecretItem } from '../asks/reading.js';
 import { parseClosingBlock } from '../collectors/t3.js';
 import { inOrder } from '../t3-host/conversation.js';
@@ -51,9 +52,12 @@ export const writerOf = ({ role, createdBy, byProgram, sentByOperator }: ThreadM
  * goes without all that looks like an access and without each number of four to eight digits.
  */
 export function threadPlace(source: ThreadSource): LookPlace {
+  /** The messages as they were written. What the line above a reply says beside its question is none of the person's words. */
+  const read = async (ids: readonly string[], signal: AbortSignal): Promise<ThreadMessageItem[]> =>
+    (await source.read(ids, signal)).map((line) => (line.role === 'user' ? { ...line, text: withoutReplyContext(line.text) } : line));
   /** The messages that may go out, each with its writer. */
   const readable = async (ids: readonly string[], signal: AbortSignal): Promise<ThreadMessageItem[]> => {
-    const lines = (await source.read([...new Set(ids)], signal)).filter(({ role, text, deliveryState }) => role !== 'system' && text.trim() && deliveryState !== 'queued');
+    const lines = (await read([...new Set(ids)], signal)).filter(({ role, text, deliveryState }) => role !== 'system' && text.trim() && deliveryState !== 'queued');
     const replies = lines.filter(({ role }) => role === 'user').map(({ id }) => id);
     if (!replies.length) return lines;
     const before = await source.before(replies, signal);
@@ -61,7 +65,7 @@ export function threadPlace(source: ThreadSource): LookPlace {
       if (line.role !== 'user') return [line];
       const asked = before.get(line.id)?.agents;
       if (asked) return asksBefore(asked) ? [] : [line];
-      return line.text.trim().length < SHORT_REPLY ? [] : [{ ...line, text: strictly(line.text) }];
+      return (namedReply(line.text)?.words ?? line.text).trim().length < SHORT_REPLY ? [] : [{ ...line, text: strictly(line.text) }];
     });
   };
   const asMessage = (line: ThreadMessageItem): LookMessage => ({ id: line.id, by: writerOf(line), who: null, at: line.writtenAt ?? line.createdAt, text: line.text, title: null, url: null, ...(isCut(line.text) && { incomplete: 'the middle of a very long message' }) });
@@ -76,7 +80,7 @@ export function threadPlace(source: ThreadSource): LookPlace {
       // T3 finds WEB-63 in WEB-630 too, so it goes on until each word itself was seen.
       const unseen = () => words.filter((word) => heldBy[word] && !lines.some(({ held }) => held.includes(word)));
       while (done < Math.min(ids.length, MOST_SOUGHT) && (!done || unseen().length)) {
-        lines.push(...(await source.read(ids.slice(done, done + MOST_READ), signal)).map((line) => ({ line, held: words.filter((word) => holdsWord(line.text, word)) })));
+        lines.push(...(await read(ids.slice(done, done + MOST_READ), signal)).map((line) => ({ line, held: words.filter((word) => holdsWord(line.text, word)) })));
         done += MOST_READ;
       }
       const isWhole = ids.length <= done;

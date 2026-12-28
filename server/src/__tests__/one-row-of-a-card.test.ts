@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
+import { askAnswered, namedReply } from '@dusk/shared/reply-context';
 import { openPlacesOf, rowsOfCard } from '@dusk/shared/when-needed';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { askQuestion } from '../asks/question.js';
@@ -279,5 +280,33 @@ describe('a press on a word that the agent asks for', () => {
     // Both that are left are for today, with the numbers that they had.
     await sends('reply', { message: '3. Red' });
     await soon(() => expect([answered(), now().status]).toEqual([[1, 2], 'open']));
+  });
+});
+
+describe('the line above words from one row', () => {
+  const lineOf = (message: string) => namedReply(message)!;
+
+  it('names a question of that row with when it was asked, and neither the card nor another row', async () => {
+    const { t3, inbox, id, now, sends } = await poster();
+    const { askMessageId, metadata } = now();
+    // A plan has read the card and called it by something else.
+    inbox.store.updateCardMetadata(id, { ...metadata, askReading: { id: 'one', askMessageId, at: at(2), by: 'Plan', title: 'Everything for the fair', items: {}, more: [] } });
+    for (const [questions, asked] of [[[2], PRINT], [[3], POST], [[0, 1], COLOUR]] as const) {
+      expect(await sends('reply', { message: 'Ask Dana first', questions, timeZone: 'Asia/Karachi' })).toMatchObject({ status: 200 });
+      const line = lineOf(t3.answers().at(-1)!);
+      expect([line.question, line.words]).toEqual([asked, 'Ask Dana first']);
+      expect(line.from).toMatch(/^\d+ \w+, \d\d:\d\d PKT$/);
+      if (questions.length === 1) expect(line.about).toBeNull();
+      // The page writes the same from the row that it shows.
+      const row = rowsOfCard(inbox.store.getCardById(id)!, Date.now(), 'Asia/Karachi').find(({ part }) => part!.shows.includes(questions[0]))!;
+      expect(askAnswered(row, questions).summary).toBe(line.question);
+    }
+  });
+
+  it('names the open question of a row whose first one is answered', async () => {
+    const { t3, sends } = await poster();
+    await sends('decide', { decisions: [yes(0, COLOUR)], questions: [0, 1], waitedMs: 0 });
+    await sends('reply', { message: 'Ask Dana first', questions: [0, 1] });
+    expect(lineOf(t3.answers().at(-1)!).question).toBe(SIZE);
   });
 });

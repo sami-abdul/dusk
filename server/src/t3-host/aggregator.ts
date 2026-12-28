@@ -23,6 +23,7 @@ import type { T3HostAdapter } from './adapter.js';
 import { howApprovalEnded, isClaudeDriver, matchesSibling, resolvedApprovalKind } from './approvals.js';
 import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
+import { withoutReplyContext } from '@dusk/shared/reply-context';
 import { planMachine } from '@dusk/shared/sorting';
 import { approvalLine, combineApprovalVersion, isT3ApprovalKind } from '@dusk/shared/t3-approvals';
 import { questionsText } from '@dusk/shared/t3-asks';
@@ -2366,7 +2367,8 @@ export class EnvironmentAggregator {
             checked = end;
             return messages.filter((m) => m.role !== 'system').slice(-MOST.messages).map((m) => ({
               id: m.id, by: m.role === 'assistant' ? 'agent' : m.createdBy === 'user' && !m.scheduledTaskId ? 'person' : 'other',
-              text: readableText(m.text), at: m.createdAt ?? m.updatedAt,
+              // What a reply is about is none of the person's words.
+              text: readableText(m.role === 'user' ? withoutReplyContext(m.text) : m.text), at: m.createdAt ?? m.updatedAt,
             }));
           },
           found: () => {

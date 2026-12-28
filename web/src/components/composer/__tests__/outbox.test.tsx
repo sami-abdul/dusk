@@ -1,6 +1,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { namedReply } from '@dusk/shared';
 import { selectionFor } from '@/components/decision/logic';
 import { changeDraft, useDecisionDraft, type DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import type { CameAs } from '@/components/inbox/card-actions';
@@ -27,6 +28,9 @@ vi.mock('@/lib/cardToast', async (load) => ({
 
 const item = (ask: string, defaultAction = 'Blue') => ({ ask, defaultAction, hasDefault: Boolean(defaultAction), reversible: true, deadlinePkt: null });
 const items = [item('Red or blue?'), item('Which day?', 'Monday'), item('Who tells the client?', '')];
+const READ = {
+  kind: 'ask', number: null, oneOfSeveral: false, about: '', quote: '', open: true, answers: [], default: null, brings: [], missing: null, priority: 'normal',
+} satisfies NonNullable<InboxCard['items'][number]['reading']>;
 /** A card of the machine "Studio". */
 const linked = (more: Partial<InboxCard> = {}): InboxCard => ({
   ...card('card-1', 'ask-1', items), body: 'Red or blue? Which day? Who?', ...more,
@@ -41,17 +45,17 @@ let root: Root;
 /** The pane of a card, with everything it does with an answer. */
 let pane: { decision: DecisionDraftState; reply: CardReplyState; edit: (id: string) => void } & ReturnType<typeof useSendAtOnce>;
 
-function Pane({ shown: card, on, questions, came }: { shown: InboxCard; on?: OnCard; questions?: InboxCard; came?: CameAs }) {
+function Pane({ shown: card, on, questions, came, quotes }: { shown: InboxCard; on?: OnCard; questions?: InboxCard; came?: CameAs; quotes?: boolean }) {
   const shown = askedOn(card);
   const decision = useDecisionDraft(useAnswersOnTheirWay(questions ?? shown));
   const { send, edit } = useOutbox(shown, decision, on);
-  const reply = useCardReply({ card: shown, shown: questions, decision, send, lanes: true, came, problem: on && null });
+  const reply = useCardReply({ card: shown, shown: questions, decision, send, lanes: true, came, problem: on && null, includeAskContext: quotes });
   pane = { decision, reply, edit: (id) => edit(id, reply), ...useSendAtOnce(shown, reply, decision.selections) };
   return null;
 }
-/** `questions`: the card as its questions still show it. */
-const show = (shown: InboxCard, on?: OnCard, questions?: InboxCard, came?: CameAs) =>
-  act(async () => root.render(<Pane key={shown.id} shown={shown} on={on} questions={questions} came={came} />));
+/** `questions`: the card as its questions still show it. `quotes`: the agent is told which question an answer is for. */
+const show = (shown: InboxCard, on?: OnCard, questions?: InboxCard, came?: CameAs, quotes?: boolean) =>
+  act(async () => root.render(<Pane key={shown.id} shown={shown} on={on} questions={questions} came={came} quotes={quotes} />));
 const on = <Result,>(what: () => Result) => act(async () => what());
 const write = (note: string) => on(() => pane.reply.setNote(note));
 const press = () => on(() => pane.reply.submit());
@@ -106,6 +110,21 @@ describe('Send', () => {
     await write('And in capitals.');
     await press();
     expect(outgoing().map(({ text }) => text)).toEqual(['Red, and bold.', 'And in capitals.']);
+  });
+
+  it.each([
+    ['an answer', 'decide', '[Re: Say "red" or "blue". | About: The banner of the summer sale. | From'],
+    ['words', 'reply', '[Re: Pick red or blue for the synthetic banner. | From'],
+  ])('shows above %s which question it is for, and what the plan says of it', async (_what, to, start) => {
+    const reading = { ...READ, number: 1, quote: 'Say "red" or "blue".', about: 'The banner of the summer sale.' };
+    await show(linked({ items: [{ ...items[0], reading }, items[1]] }), undefined, undefined, undefined, true);
+    await (to === 'reply' ? write('Red') : on(() => { pane.decision.setChoice(0, 'override'); pane.decision.setText(0, 'Red'); }));
+    const seen = pane.reply.previewText;
+    expect(seen).toContain(start);
+    await press();
+    expect(outgoing()).toMatchObject([{ text: seen, request: { to } }]);
+    // The server writes the line itself.
+    expect(JSON.stringify(outgoing()[0].request)).not.toContain('[Re: ');
   });
 
   it('names each question that it showed in the words of a plan by its mark, and leaves out those that only the plan found', () => {
@@ -765,6 +784,7 @@ describe('A card in the list', () => {
 describe('a row with the questions of one day', () => {
   const needed = (day: string) => ({ needed: { day, at: null, is: 'by', quote: day, messageId: 'm', saidBy: 'agent' } }) as object;
   const [now, soon, late] = [item('Red or blue?'), { ...item('Which size?', 'Small'), ...needed('2099-01-05') }, { ...item('Print it?', 'Yes'), ...needed('2099-02-05') }];
+  const size = item('Which size?', 'Small');
   const poster = (items: InboxCard['items'] = [now, soon, late] as InboxCard['items'], more: Partial<InboxCard> = {}) => linked({ items, body: 'Three things', ...more });
   /** Its rows, from the first to the last. */
   const rows = (card = poster()) => rowsOfCard(card) as CardRow[];
@@ -849,6 +869,19 @@ describe('a row with the questions of one day', () => {
     vi.spyOn(performance, 'now').mockReturnValue(later);
     await press();
     expect(goes()).toEqual([[[1], [1], 'reply']]);
+  });
+
+  it('shows and sends the line above its words with its own question, and never with the title of the card', async () => {
+    const summary = 'Three things for the poster';
+    for (const [row, question] of [[rows(poster(undefined, { title: summary, summary }))[1], 'Which size?'], [rows(poster([now, size, late] as InboxCard['items'], { title: summary, summary }))[0], 'Red or blue?']] as const) {
+      await open(row);
+      await write('Ask Dana first.');
+      const { previewText } = pane.reply;
+      expect(namedReply(previewText)).toMatchObject({ question, about: null, words: 'Ask Dana first.' });
+      expect(previewText).not.toMatch(/Three things|Print it/);
+      await press();
+      expect(outgoing().at(-1)!.text).toBe(previewText);
+    }
   });
 
   describe('that loses its second question', () => {
