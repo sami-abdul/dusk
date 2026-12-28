@@ -46,18 +46,20 @@ export async function run({ report, rig, scene, out }) {
       await rig.message(machine, id, 'Thanks, go on.', { steps: [{ say: `All is ready.\n\n${closing('NEEDS YOU', ask, 'it waits')}` }] });
       const from = Date.now();
       await scene.shows(name, 'card');
+      let card;
       let reading;
       while (!reading?.brings?.length && seconds(from) < 90) {
         await sleep(300);
-        reading = (await scene.cardOf(name)).items?.[0]?.reading;
+        card = await scene.cardOf(name);
+        reading = card.items[0]?.reading;
       }
       const took = seconds(from);
       const brought = reading?.brings?.[0];
-      check(brought, `After 90 s the card brings nothing. Its reading: ${JSON.stringify(reading)}`);
+      check(brought, `After 90 s the card brings nothing. It is ${JSON.stringify(card).slice(0, 3_000)}`);
       check(brought.text === order && brought.isNotes && brought.to === who, `The card brings ${JSON.stringify(brought)}`);
       const page = await Page.open(rig.duskUrl, out);
       try {
-        await page.card((await scene.cardOf(name)).id);
+        await page.card(card.id);
         await page.picture(`looks-${machine}`);
       } finally {
         await page.close();

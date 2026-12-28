@@ -17,7 +17,11 @@ When a request needs something that the reading of its card did not find, Dusk S
 - **THEN** the look stops
 
 ### Requirement: Dusk Checks What The Plan Says
-"Not there" SHALL count only after two different searches and an opened entry, or when nothing holds any of the words. Lines of the request itself SHALL be no answer. A text that goes out in the person's name SHALL come from the person or their agent. What somebody else wrote SHALL show only as their words, with their name and without Copy. When Dusk refuses an answer, the next step SHALL say why. Two steps in a row that bring nothing new SHALL end the look.
+"Not there" SHALL count only after two different searches and an opened entry, or when nothing holds any of the words. Lines of the request itself SHALL be no answer. A text that goes out in the person's name SHALL come from the person or their agent. What somebody else wrote SHALL show only as their words, with their name and without Copy. When Dusk refuses an answer, the next step SHALL say why. Two steps in a row that bring nothing new SHALL end the look. Before Dusk takes a text, it SHALL show the plan what was written later with most of the same words.
+
+#### Scenario: An older draft
+- **WHEN** the plan names the first draft for Kim and has not seen the second one
+- **THEN** Dusk opens the second one and asks again
 
 #### Scenario: A plan that gives up at once
 - **WHEN** the plan says "not there" before it has opened anything, and entries hold the words
@@ -42,11 +46,15 @@ The result of a look SHALL stay with the item. Dusk SHALL look again only when a
 - **THEN** no second look begins, and the card still shows what the first one found
 
 ### Requirement: Passwords Stay Out Of A Look
-A reply of the person to a message in which the agent asks for a password, a key, a code or a sign-in SHALL go to no plan, at any age. Where Dusk cannot read what stood before a reply, that reply SHALL stay out. One-time codes SHALL stay out wherever they stand. A thread that the person excluded SHALL never be searched.
+A reply of the person to a message in which the agent asks for a password, a key, a code or a sign-in SHALL go to no plan, at any age. Dusk SHALL go by all that the agent wrote since the person's message before that reply. Where it cannot read that, all that looks like a password, a key or a code in the reply SHALL stay out. One-time codes SHALL stay out wherever they stand. A thread that the person excluded SHALL never be searched.
 
 #### Scenario: An old password
 - **WHEN** a search finds the reply "It is harbour-7-lamp." below the question for a password
 - **THEN** no question to the plan holds these words
+
+#### Scenario: A check that ran by itself in between
+- **WHEN** twenty scheduled checks stand between the question for the password and the reply
+- **THEN** no question to the plan holds that reply
 
 ### Requirement: The Person Agrees To It
 The words beside the plan picker SHALL say that the plan can read back in a thread to its first message. Connected tools SHALL be searched only after an agreement of their own, and Dusk SHALL ask for it only where a connected tool can be searched. Without it a look SHALL stay in the thread.

@@ -89,6 +89,14 @@ describe('a look', () => {
     expect(await link.run()).toMatchObject({ is: 'found', pieces: [{ what: 'link', text: 'https://preview.northwind.example/garden' }] });
   });
 
+  it('opens an entry whose number the plan took for one of a line', async () => {
+    const { run, prompts } = lookOf([placeOf(THREAD, 'This conversation', [says('order', 'person', ORDER)])], (sent, step) =>
+      (step === 1 ? { ...NOTHING, found: [{ first: sent.n('ask Kim what'), last: sent.n('ask Kim what') }], finished: false, state: 'found' } : holds('ask Kim what runs', false)(sent, step)));
+    expect(await run()).toMatchObject({ is: 'found', pieces: [{ messageId: 'order' }] });
+    expect(read(prompts[1]).note).toContain('the number of an entry');
+    expect(prompts).toHaveLength(2);
+  });
+
   it('brings a later version that the plan has not seen before it takes an older one', async () => {
     const thread = placeOf(THREAD, 'This conversation', [
       says('old', 'agent', 'Here is the note for Kim:\n\n> Hi Kim, the price list goes live on Friday. Is that fine with you?'),

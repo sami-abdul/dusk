@@ -47,6 +47,8 @@ const MOST = {
   /** So often a place other than the thread is tried again before the card says that it could not be read. */
   tries: 3,
 };
+/** Entries are counted from here on, so that a plan that takes the number of an entry for one of a line names no line by it. */
+const FIRST_ENTRY = 5_001;
 /** How long one read of a place may take. */
 const PLACE_MS = 30_000;
 /** A pause between two tries of a place that said nothing about when to come back. */
@@ -146,7 +148,7 @@ export class Look {
         return null;
       }
     }
-    let isNew = false;
+    let isNew = await this.openNamed(found, sentences.length, notes, signal);
     for (const step of steps) isNew = await this.follow(step, notes, signal) || isNew;
     if (!steps.length) {
       const isDone = this.mayBeAbsent();
@@ -162,6 +164,14 @@ export class Look {
     this.note = notes.join(' ') || null;
     this.dry = isNew ? 0 : this.dry + 1;
     return this.dry >= MOST.dry && (this.mayBeAbsent() || !(await this.goOn(signal))) ? this.absent() : null;
+  }
+
+  /** Opens entries whose own numbers the plan gave in place of the numbers of their lines. */
+  private async openNamed(found: StepAnswer['found'], lines: number, notes: string[], signal: AbortSignal): Promise<boolean> {
+    const named = [...this.entries.values()].filter(({ n }) => n > lines && found.some(({ first, last }) => first === n || last === n)).slice(0, MOST.open);
+    if (!named.length) return false;
+    notes.splice(0, notes.length, `${named.map(({ n }) => n).join(', ')} is the number of an entry and not of a line. It is opened. Name its lines by the numbers before "| ".`);
+    return this.open(named, signal);
   }
 
   /** A plan that found a text does not always look for a later one. Opens what came after it with most of its words, once for each text. */
@@ -251,7 +261,7 @@ export class Look {
 
   private entry(place: LookPlace, key: string): Entry {
     const name = `${place.id}\n${key}`;
-    const known = this.entries.get(name) ?? { n: this.entries.size + 1, place, key };
+    const known = this.entries.get(name) ?? { n: FIRST_ENTRY + this.entries.size, place, key };
     this.entries.set(name, known);
     return known;
   }
