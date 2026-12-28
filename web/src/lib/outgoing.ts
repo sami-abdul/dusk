@@ -3,8 +3,8 @@ import { askTextHash, type DraftLaterActivity } from '@dusk/shared';
 import { newTryId } from './access-api';
 import type { api } from './api';
 import { asksNothing } from './card-request';
-import { asOne, isUnstored as isUnstoredKey, share, sharedUnder, subscribeShared, tellReaders } from './every-window';
-import { overAs } from './over-cards';
+import type { End, Over } from './closed-reason';
+import { amend, asOne, isUnstored as isUnstoredKey, share, sharedUnder, subscribeShared, tellReaders } from './every-window';
 import type { InboxCard } from './types';
 
 /**
@@ -28,6 +28,8 @@ export interface Outgoing {
   title: string;
   /** The group the card stood in when the message was sent. */
   group?: string | null;
+  /** How that card stood when a window last saw it closed. */
+  end?: End;
   /** The name of the machine that has the thread, or null for this computer. */
   machine: string | null;
   /** The ask it answers, as `askOf` names it. Messages for one ask go out in their order. */
@@ -76,7 +78,7 @@ export const askOf = (card: InboxCard): string =>
   asksNothing(card) ? NO_ASK : `${card.askMessageId ?? ''}/${askTextHash(card)}`;
 
 const PREFIX = 'ci.message.';
-export const subscribeOutgoing = (reader: () => void): (() => void) => subscribeShared(PREFIX, reader);
+export const subscribeOutgoing = (reader: (elsewhere?: boolean) => void): (() => void) => subscribeShared(PREFIX, reader);
 /** The files of messages, for Edit. The browser keeps the messages, and its page keeps the files. */
 const files = new Map<string, File[]>();
 
@@ -110,8 +112,20 @@ const drop = (id: string): void => share(PREFIX + id, null);
 export const isUnstored = (id: string): boolean => isUnstoredKey(PREFIX + id);
 
 export const filesOf = (id: string): File[] => files.get(id) ?? [];
+
+/** How a card is over for what is kept with it, which says how the card stood when it was last seen. */
+export type OverFor = (cardId: string, kept: End | undefined) => Over | null;
+const asKept: OverFor = (_, kept) => kept?.as ?? null;
+let here = asKept;
+/** What this window says of the cards that it shows, where another one can show the same card as closed already. Returns how to end it. */
+export function setOverHere(says: OverFor): () => void {
+  here = says;
+  return () => { here = asKept; };
+}
+export const overHere: OverFor = (cardId, kept) => here(cardId, kept);
+
 /** Whether Edit of a message brings its files back, which a reload of the page would lose. Nobody edits one for what is over at its source. */
-export const holdsFiles = (): boolean => outgoing().some(({ id, cardId }) => files.has(id) && overAs(cardId) !== 'at_source');
+export const holdsFiles = (): boolean => outgoing().some(({ id, cardId, end }) => files.has(id) && overHere(cardId, end) !== 'at_source');
 
 const find = (id: string) => outgoing().find((message) => message.id === id) ?? null;
 
@@ -122,6 +136,12 @@ export function change(id: string, to: (message: Outgoing) => Outgoing): Outgoin
   const next = to(message);
   if (next !== message) keep(next);
   return next;
+}
+
+/** Keeps with a message the group that its card stands in, and how that card stands. */
+export function noteCard(message: Outgoing, group: string | undefined, end: End | undefined): void {
+  if ((message.group ?? undefined) === group && message.end === end) return;
+  amend(PREFIX + message.id, JSON.stringify({ ...message, group, end }));
 }
 
 /** What the person sends. From here on it goes out by itself. Returns its ID. */
@@ -144,7 +164,7 @@ export const sendAgain = (id: string) =>
   change(id, (message) => (message.stopped
     ? {
         ...message, stopped: false, reason: undefined, tries: 0, nextAt: 0, mayHaveArrived: false, sentAnyway: message.mayHaveArrived,
-        againAt: Date.now(), later: undefined, knows: message.later?.messageId ?? message.knows,
+        againAt: Date.now(), end: undefined, later: undefined, knows: message.later?.messageId ?? message.knows,
       }
     : message));
 

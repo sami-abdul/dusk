@@ -45,8 +45,8 @@ export function NotSent({ cards, scope, openCardId, shows, covered, onOpen }: {
   }, [ids, covered]);
   if (found.length === 0) return null;
 
-  const remove = ({ id, title, onlySent }: NotSentCard) => {
-    const undo = deleteUnsent(id, onlySent);
+  const remove = ({ id, title }: NotSentCard) => {
+    const undo = deleteUnsent(id, cards);
     toast('Deleted', { description: `“${title}”`, action: { label: 'Undo', onAction: undo } });
   };
 

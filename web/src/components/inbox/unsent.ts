@@ -5,12 +5,13 @@ import { changeDraft, wordsAsked } from '@/components/decision/useDecisionDraft'
 import { isPutAway } from '@/lib/card-moves';
 import { cardSource } from '@/lib/card-kinds';
 import { cardToastRef } from '@/lib/cardToast';
-import { endingOf, putAwayByPerson } from '@/lib/closed-reason';
+import { endingOf, endSeen, putAwayByPerson, type Over } from '@/lib/closed-reason';
 import { awaitsWords, subscribeDictation } from '@/lib/dictation';
 import {
   cardsWithDrafts,
   cardsWithInput,
   draftStorageKey,
+  endIn,
   fileKey,
   getStagedCardAttachments,
   readCardDraft,
@@ -24,8 +25,9 @@ import {
 import { asOne, share } from '@/lib/every-window';
 import { isFinishedCard } from '@/lib/finished-card';
 import { groupByNow, readGroups } from '@/lib/groups';
-import { change, filesOf, isHeld, outgoing, putBack, subscribeOutgoing, take, underWay, type Outgoing } from '@/lib/outgoing';
-import { longOver, notedOver, noteOver, overAs, type Over } from '@/lib/over-cards';
+import {
+  change, filesOf, isHeld, noteCard, outgoing, putBack, setOverHere, subscribeOutgoing, take, underWay, type Outgoing, type OverFor,
+} from '@/lib/outgoing';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 import { nextAskOf } from './card-actions';
 
@@ -53,12 +55,38 @@ function waitingOn(cardId: string): Outgoing[] {
   return mine.filter((one) => isHeld(one, mine));
 }
 
-/** What a person wrote or attached for a card, open or not, that nobody has got. With `onlySent`, just what they had pressed Send for. */
-export function unsentOn(cardId: string, onlySent = false): Unsent | null {
-  const { note, askChanged } = typedIn(onlySent ? null : draftOf(cardId));
-  const messages = waitingOn(cardId);
+/** How a closed card ended, unless it was put away. Null also while its words are on their way to a newer ask. */
+function overOf(card: InboxCard, cards: readonly InboxCard[]): Over | null {
+  if (card.status === 'open' || card.status === 'snoozed' || nextAskOf(card, cards)) return null;
+  const ending = endingOf(card);
+  return ending === 'put_away' ? null : ending;
+}
+
+/** What is over by these cards. What was kept with the words counts only for a card that is not among them. */
+const overBy = (cards: readonly InboxCard[]): OverFor => (cardId, kept) => {
+  const card = cards.find(({ id }) => id === cardId);
+  return card ? overOf(card, cards) : kept?.as ?? null;
+};
+
+/** The parts of what nobody has got. With `cards`, those that still wait for the person: what is over took the rest along. */
+function partsOn(cardId: string, cards?: readonly InboxCard[]) {
+  const over: OverFor = cards ? overBy(cards) : () => null;
+  const draft = draftOf(cardId);
+  const staged = getStagedCardAttachments(cardId);
+  return {
+    draft: over(cardId, endIn(draft)) ? null : draft,
+    staged: over(cardId, staged?.end) ? null : staged,
+    // What the person had pressed Send for still waits after its question was settled in the conversation.
+    messages: waitingOn(cardId).filter(({ end }) => over(cardId, end) !== 'at_source'),
+  };
+}
+
+/** What a person wrote or attached for a card, open or not, that nobody has got. With `cards`, just what still waits for them. */
+export function unsentOn(cardId: string, cards?: readonly InboxCard[]): Unsent | null {
+  const { draft, staged, messages } = partsOn(cardId, cards);
+  const { note, askChanged } = typedIn(draft);
   const texts = [note, ...messages.map((one) => typedIn(one.draft).note || one.text)].filter((text) => text.trim());
-  const files = [...((!onlySent && getStagedCardAttachments(cardId)?.files) || []), ...messages.flatMap(({ id }) => filesOf(id))];
+  const files = [...(staged?.files ?? []), ...messages.flatMap(({ id }) => filesOf(id))];
   if (texts.length === 0 && files.length === 0) return null;
   return {
     text: texts.join('\n\n'),
@@ -74,21 +102,14 @@ export function leftBehind(cards: readonly InboxCard[]): string | undefined {
   return `What you ${left.some(({ text }) => text) ? 'wrote' : 'attached'} is kept under “Not sent”.`;
 }
 
-/** Empties the reply box of a card. */
-function clearBox(cardId: string): void {
-  writeCardDraft(draftStorageKey(cardId), null);
-  setStagedCardAttachments(cardId, null);
-}
-
 /** Throws that away. The function it returns brings it back. */
-export function deleteUnsent(cardId: string, onlySent = false): () => void {
+export function deleteUnsent(cardId: string, cards?: readonly InboxCard[]): () => void {
   const key = draftStorageKey(cardId);
-  const draft = onlySent ? null : draftOf(cardId);
-  const staged = onlySent ? null : getStagedCardAttachments(cardId);
+  const { draft, staged, messages: waiting } = partsOn(cardId, cards);
   // As one, and newest first, so neither this window nor another sees a held message without the stopped one before it.
   const messages = asOne(() => {
-    if (!onlySent) clearBox(cardId);
-    const waiting = waitingOn(cardId);
+    if (draft !== null) writeCardDraft(key, null);
+    if (staged) setStagedCardAttachments(cardId, null);
     const takeable = waiting.filter((one) => !waiting.some((other) => other.ask === one.ask && underWay(other)));
     return takeable.reverse().flatMap(({ id }) => take(id)).reverse();
   });
@@ -166,7 +187,7 @@ function takeMessages(from: string, next: InboxCard): boolean {
   // Stop trailing held messages on their own while the group moves, so another window never sees one unheld on either card.
   const held = messages.filter((one) => !one.stopped);
   for (const { id } of held) change(id, (one) => ({ ...one, stopped: true }));
-  for (const { id } of messages) change(id, (one) => ({ ...one, cardId: next.id, title, group: group ?? undefined }));
+  for (const { id } of messages) change(id, (one) => ({ ...one, cardId: next.id, title, group: group ?? undefined, end: undefined }));
   const stillHeld = (one: Outgoing) =>
     outgoing().some((other) => other.cardId === next.id && other.id !== one.id && other.stopped && other.ask === one.ask && other.at < one.at);
   for (const { id } of held) change(id, (one) => (stillHeld(one) ? { ...one, stopped: undefined } : one));
@@ -200,7 +221,7 @@ function follow(gaveWay: readonly { from: string; next: InboxCard }[]): boolean 
   }
 }
 
-const subscribeUnsent = (reader: () => void): (() => void) => {
+const subscribeUnsent = (reader: (elsewhere?: boolean) => void): (() => void) => {
   const ends = [subscribeCardDrafts, subscribeStagedCards, subscribeOutgoing, subscribeDictation].map((subscribe) => subscribe(reader));
   return () => { for (const end of ends) end(); };
 };
@@ -212,13 +233,6 @@ export const hasHiddenGroups = (scope?: GroupScope): boolean =>
       (scope.contextVisibility.hiddenContextIds.length > 0 || scope.contextVisibility.contexts.some(({ hidden }) => hidden))
   );
 
-/** How a closed card ended, unless it was put away. Null also while its words are on their way to a newer ask. */
-function overOf(card: InboxCard, cards: readonly InboxCard[]): Over | null {
-  if (card.status === 'open' || card.status === 'snoozed' || nextAskOf(card, cards)) return null;
-  const ending = endingOf(card);
-  return ending === 'put_away' ? null : ending;
-}
-
 /**
  * Keeps with what was written for a card how that card stands, for the day when `cards` no longer has it: whether it is
  * over, and its group.
@@ -228,12 +242,7 @@ function overOf(card: InboxCard, cards: readonly InboxCard[]): Over | null {
  */
 export function syncUnsentGroups(cards: readonly InboxCard[]): void {
   if (cards.length === 0) return;
-  const held = new Set([
-    ...cardsWithDrafts(''),
-    ...outgoing().map(({ cardId }) => cardId),
-    // A card that holds nothing can open again too, and a file attached there then has to hold a new version of the page back.
-    ...notedOver(),
-  ]);
+  const held = new Set([...cardsWithDrafts(''), ...outgoing().map(({ cardId }) => cardId)]);
   if (held.size === 0) return;
   const byId = new Map(cards.map((card) => [card.id, card]));
   asOne(() => {
@@ -241,19 +250,30 @@ export function syncUnsentGroups(cards: readonly InboxCard[]): void {
       if (isFinishedCard(id)) continue;
       const card = byId.get(id);
       if (!card) continue;
-      noteOver(id, overOf(card, cards), Date.parse(card.resolvedAt ?? '') || undefined);
-      syncCardGroupMetadata(id, groupOf(card));
+      const over = overOf(card, cards);
+      syncCardGroupMetadata(id, groupOf(card), (kept) => endSeen(kept, over, card));
     }
     for (const message of outgoing()) {
       if (isFinishedCard(message.cardId)) continue;
       const card = byId.get(message.cardId);
       if (!card) continue;
-      const group = groupOf(card);
-      if ((message.group ?? null) !== (group ?? null)) {
-        change(message.id, (one) => ({ ...one, group: group ?? undefined }));
-      }
+      noteCard(message, groupOf(card) ?? undefined, endSeen(message.end, overOf(card, cards), card));
     }
   });
+}
+
+/**
+ * Keeps that in step on every page. `cards` are the server's, also while this page still shows one of them open because the
+ * person is at it. By `shown`, the cards as the page shows them, files hold a new version of the page back.
+ */
+export function useKeptEnds(cards?: readonly InboxCard[], shown?: readonly InboxCard[]): void {
+  useLayoutEffect(() => (shown ? setOverHere(overBy(shown)) : undefined), [shown]);
+  useLayoutEffect(() => {
+    if (!cards) return;
+    syncUnsentGroups(cards);
+    // Words can still come to a card that is closed. Another window looks after its own, and two that changed one text at once would lose a letter.
+    return subscribeUnsent((elsewhere) => { if (!elsewhere) syncUnsentGroups(cards); });
+  }, [cards]);
 }
 
 /**
@@ -313,7 +333,6 @@ export function useFollowAsks(cards: readonly InboxCard[], nowMs = Date.now(), s
     return subscribeUnsent(look);
   }, [cards]);
   useLayoutEffect(() => {
-    syncUnsentGroups(cards);
     // What nobody wrote or attached has no use on a closed card. A lane and the names of lost files would hold back a
     // new version of the page, and the browser would keep a choice for good.
     const known = new Map(cards.map((card) => [card.id, card]));
@@ -336,15 +355,6 @@ export function useFollowAsks(cards: readonly InboxCard[], nowMs = Date.now(), s
       const draft = draftOf(id);
       if (draft !== null && !typedIn(draft).note.trim()) writeCardDraft(draftStorageKey(id), null);
     }
-    // Nor would anybody find again what was typed for a card that ended so long ago.
-    // The names of files that a reload lost count too. Without the note they would hold back a new version of the page.
-    const holds = new Set([...holding(), ...cardsWithDrafts('')]);
-    for (const { id, over } of longOver(nowMs)) {
-      if (known.has(id) || awaitsWords(id)) continue;
-      if (!holds.has(id)) noteOver(id, null);
-      else if (over === 'at_source') deleteUnsent(id);
-      else if (draftOf(id) !== null || getStagedCardAttachments(id)) clearBox(id);
-    }
   }, [cards, nowMs, scope]);
   return times;
 }
@@ -354,8 +364,6 @@ export interface NotSentCard extends Unsent {
   title: string;
   /** The resolved group this card stands in, or null when none is known. */
   group: string | null;
-  /** Its question was settled in the conversation, so this is just what the person had pressed Send for. */
-  onlySent?: true;
 }
 
 /**
@@ -375,12 +383,9 @@ export function notSentOn(cards: readonly InboxCard[], scope?: GroupScope): NotS
     if (!card && someHidden) return [];
     const state = card ? { group: groupOf(card), hidden: false } : storedGroupState(id, scope);
     if (state.hidden) return [];
-    const over = card ? overOf(card, cards) : overAs(id);
-    if (over === 'at_source') return [];
-    const onlySent = over === 'in_conversation';
-    const unsent = unsentOn(id, onlySent);
+    const unsent = unsentOn(id, cards);
     const title = card ? cardSource(card) : titleIn(draftOf(id)) || waitingOn(id)[0]?.title;
-    return unsent ? [{ ...unsent, id, group: state.group, title: title || 'A card that is no longer here', ...(onlySent && { onlySent }) }] : [];
+    return unsent ? [{ ...unsent, id, group: state.group, title: title || 'A card that is no longer here' }] : [];
   }).sort((a, b) => closedAt(b).localeCompare(closedAt(a)));
 }
 

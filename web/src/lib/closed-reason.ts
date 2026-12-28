@@ -70,10 +70,21 @@ export const putAwayByPerson = ({ resolutionNote }: Pick<InboxCard, 'resolutionN
 /** Ends at the place that a card was about. Nobody can do anything any more with words for it. */
 const AT_SOURCE = [
   'cleared_at_source', 'pr_merged', 'pr_closed', 'all_due_items_cleared', 'run_recovered', 'recovered_automatically', 'machine_connected',
-  'no_longer_linked', 'machine_removed', 'no_operator_action_needed', 'comms_closed', 'confirmed_sent_in_comms', 'draft_archived_in_comms',
+  'no_longer_linked', 'machine_removed', 'comms_closed', 'confirmed_sent_in_comms', 'draft_archived_in_comms',
 ];
 /** How a closed card ended: over where it came from, settled in its conversation, or put away by the person or a rule. */
 export type Ending = 'at_source' | 'in_conversation' | 'put_away';
+/** The ends after which what was only typed for a card is over. */
+export type Over = Exclude<Ending, 'put_away'>;
+/** How a card stood, as it is kept with what was written for it: over, or not any more, and the time of the card that said so. */
+export interface End { as: Over | null; at: string }
+
+/** What is kept once a card is seen again. A window that still has an older state of the card changes nothing. */
+export function endSeen(kept: End | undefined, over: Over | null, { status, updatedAt: at = '' }: Pick<InboxCard, 'status' | 'updatedAt'>): End | undefined {
+  if (kept && kept.at > at) return kept;
+  if (status !== 'done' && status !== 'hidden') return kept?.as ? { as: null, at } : kept;
+  return kept?.as === over && kept.at === at ? kept : { as: over, at };
+}
 /** A reason that nobody knows here counts as settled in the conversation, so a message that stopped is not lost with it. */
 export function endingOf({ status, resolutionNote: note }: Pick<InboxCard, 'status' | 'resolutionNote'>): Ending {
   // A page from an earlier version pressed Done without a note.
