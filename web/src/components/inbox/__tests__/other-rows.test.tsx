@@ -30,4 +30,9 @@ describe('the line to the rest of a card', () => {
   it('is on rows that are called by their question, or by the card when they have several', () => {
     expect(rowsOfCard(card(one, two, print), NOW).map((row) => cardHeadline(row))).toEqual(['Four things about the poster', 'Print it?']);
   });
+
+  it('never calls a row by a question of another one, which many cards have for a title', () => {
+    const rows = rowsOfCard({ ...card(one, two, booked, item('Pack it?', '2026-12-25')), summary: one.ask }, NOW);
+    expect(rows.map((row) => cardHeadline(row))).toEqual(['Which colour?', 'Book it?']);
+  });
 });

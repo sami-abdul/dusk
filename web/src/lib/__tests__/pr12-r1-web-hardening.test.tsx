@@ -755,7 +755,7 @@ describe('PR #12 Round 1 — Fix 5: Synchronize list focus and nearest scroll on
         focus: vi.fn(() => {
           activeEl = row;
         }),
-        getAttribute: (name: string) => (name === 'data-card-id' ? id : null),
+        getAttribute: (name: string) => (name === 'data-row-key' ? id : null),
         closest: (selector: string) => {
           if (selector.includes('[data-queue-row]')) return row;
           if (selector.includes('[data-inbox-queue]')) return queueAside;

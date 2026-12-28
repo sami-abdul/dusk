@@ -71,6 +71,10 @@ export function cardHeadline(
     if (remaining.length > 0 && remaining.length < total && (!card.part || remaining.length === 1)) {
       return remaining[0].ask;
     }
+    // Without a title of its own a card is known by one of its questions, and that one can stand in another row.
+    if (card.part && !card.askReading && remaining.length > 0 && card.items?.some(({ ask }) => ask === card.summary)) {
+      return remaining[0].ask;
+    }
   }
   if (card.askReading) return card.askReading.title;
   return card.summary;

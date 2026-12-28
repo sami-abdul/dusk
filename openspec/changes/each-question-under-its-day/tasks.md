@@ -20,5 +20,5 @@
 ## 4. Checks
 
 - [x] 4.1 Tests for each rule that fail without it
-- [ ] 4.2 Pictures at 1440x900, 1100x760 and 390x844, light and dark, and the keyboard alone
-- [ ] 4.3 A hundred cards with three days each scroll as fast as before
+- [x] 4.2 Pictures at 1440x900, 1100x760 and 390x844, light and dark, and the keyboard alone
+- [x] 4.3 A hundred cards with three days each scroll as fast as before

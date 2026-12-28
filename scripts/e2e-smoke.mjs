@@ -1747,6 +1747,8 @@ async function main() {
     await section('an answer in own words: read, folded with the words, and the card leaves with Undo', async () => {
       const FIELD = '[data-prompt-composer] textarea';
       const READING = '[data-answer-reading]';
+      /** The line that leads to the questions of the same card under another day. */
+      const REST = '[data-other-rows]';
       const row = (number) => `[data-decision-row][data-index="${number - 1}"]`;
       const reads = [];
       /** The next Tuesday that is more than a day away. A day counts only when the words name it. */
@@ -1841,11 +1843,17 @@ async function main() {
       const isFolded = (number) => `document.querySelector(${q(row(number))}).dataset.state === 'answered'`;
       await write('The frame can wait until Tuesday');
       await settle([], 'The frame can wait until Tuesday', [], { 5: TUESDAY });
-      await until(`Boolean(document.querySelector(${q(`${row(5)} [data-decision-moved]`)}))`, 'an item that the words move to another day says so');
+      await openItems(1, 'an item that the words move to another day leaves for a row of its own');
+      check(/^1 more question for Tue \d+ \w+$/.test(await text(REST)), 'a line says so');
+      equal(await count(`[data-queue-row][data-card-id="${card.id}"]`), 2, 'and the list has both');
+      await cdp.click(`${REST} [data-other-row]`, 'the line to that row');
+      await until(`Boolean(document.querySelector(${q(`${row(5)} [data-decision-moved]`)}))`, 'there the item says that it was moved');
       check(/^Moved to \w+ \d+ \w+\s+Undo\s+“The frame can wait until Tuesday”$/.test(await text(`${row(5)} [data-decision-moved]`)), 'with that day, the words and Undo');
-      equal([await text('[data-decision-count]'), await stateOf(5)], ['2 open', ['pending', null]], 'and it is still open');
+      equal([await count('[data-decision-row]'), await stateOf(5)], [1, ['pending', null]], 'and it is still open, alone there');
       await cdp.click(`${row(5)} [data-undo-move]`, 'Undo');
       await until(`!document.querySelector('[data-decision-moved]')`, 'Undo gives it its old day back');
+      await openItems(2, 'and the two stand in one row again');
+      await until(`!document.querySelector('${REST}') && document.querySelectorAll('[data-queue-row][data-card-id="${card.id}"]').length === 1`, 'which is all there is of the card');
 
       // They type an answer of their own for the fifth item when their words settle the fourth, above it.
       await write('the shop is fine');
@@ -1994,7 +2002,9 @@ async function main() {
       await openTasks(2, 'which stay open');
       equal((await stateOf(1))[0], 'answered', 'and the button answers its own');
       await cdp.click(`${row(2)} [data-undo-move]`, 'Undo');
-      await until(`!(${isMoved(2)}) && ${isMoved(3)}`, 'one of them gets its old day back');
+      await until(`!(${isMoved(2)})`, 'one of them gets its old day back');
+      await openTasks(1, 'and stands without the other, whose day is still to come');
+      check(/^1 more question for Tue \d+ \w+$/.test(await text(REST)), 'the line leads to that one');
       await cdp.click(`${row(2)} [data-choice-button="override"]`, 'an answer of their own');
       await until(`document.activeElement === document.querySelector(${q(`${row(2)} [data-decision-override]`)})`, 'the caret is in the field of that item');
       await cdp.type('Move to Tuesday next week');
@@ -2014,6 +2024,10 @@ async function main() {
       equal([(await stateOf(2))[0], synthetic.store.getCardById(tasks.id).status], ['pending', 'open'], 'and stays open');
       await cdp.click(`${row(2)} [data-undo-move]`, 'Undo');
       await until(`!(${isMoved(2)})`, 'Undo gives it its old day back here too');
+      await cdp.click(`${REST} [data-other-row]`, 'the line to the other one');
+      await until(isMoved(3), 'the other one is where the words had moved it');
+      await cdp.click(`${row(3)} [data-undo-move]`, 'Undo');
+      await openTasks(2, 'with its old day it joins the first');
 
       // The last buttons with words beside them: they move an item that was answered before, and then something that is not on the card.
       for (const number of [2, 3]) await cdp.click(`${row(number)} [data-choice-button="done"]`, `Done for item ${number}`);
