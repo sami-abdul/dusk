@@ -118,6 +118,26 @@ describe('A mail that stands in the mailbox and in the notes', () => {
     expect([item(mail).workspace, item(plain).workspace]).toEqual(['studio', 'harbour']);
   });
 
+  it('stays there when its whole text comes after its first lines, though the note is gone', async () => {
+    zoho.marks = true;
+    zoho.mail({ subject: 'Tried' });
+    const mail = zoho.mail({ subject: 'Plan', at: Date.now() - MINUTE });
+    await connected();
+    expect(item(mail).linkedReply?.firstLines).toBe(true);
+    note(mail);
+    await readNotes();
+    fs.rmSync(path.join(vaultDir, 'meetings'), { recursive: true });
+    fs.mkdirSync(path.join(vaultDir, 'meetings'));
+    await readNotes();
+    // A day later Zoho leaves the tried mail unread, and the short one becomes whole.
+    zoho.marks = false;
+    zoho.mail({ subject: 'The next day', at: Date.now() + 25 * 60 * MINUTE });
+    await look(25 * 60 * MINUTE);
+    await look();
+    expect(item(mail).linkedReply?.firstLines).toBeUndefined();
+    expect(item(mail).workspace).toBe('studio');
+  });
+
   it('is closed here too when the person had put the note away', async () => {
     const mail = zoho.mail({ subject: 'Plan' });
     note(mail);

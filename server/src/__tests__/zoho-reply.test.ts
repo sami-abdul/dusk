@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { bench, connected, expectNoSecrets, item, look, MINUTE, wait, waits, zoho } from './fakes/zoho-bench.js';
-import { RIGHTS, type FakeMail } from './fakes/zoho.js';
+import { ARCHIVE, RIGHTS, type FakeMail } from './fakes/zoho.js';
 import { connect, start } from './fakes/zoho-bench.js';
 
 const undoMs = 20;
@@ -106,6 +106,34 @@ describe('A reply from a Zoho mailbox', () => {
     await until(mail, 'back');
     expect(outgoing(mail)?.why).toMatch(/answered or closed in Email meanwhile/);
     expect(zoho.replies).toEqual([]);
+  });
+
+  it.each([
+    ['answered in Zoho and is no longer among the newest', false],
+    ['answered in Zoho and moved out of the Inbox', true],
+  ])('does not go out when the mail was %s', async (_name, isMoved) => {
+    const mail = await ready();
+    zoho.answer(mail);
+    if (isMoved) mail.folder = ARCHIVE;
+    for (let index = 0; index < 35; index++) {
+      wait(1_000);
+      zoho.mail({ subject: `Later ${index}` });
+    }
+    await send(mail);
+    await until(mail, 'back');
+    expect(outgoing(mail)?.why).toMatch(/answered or closed in Email meanwhile/);
+    expect(zoho.replies).toEqual([]);
+  });
+
+  it('goes out to a mail that is no longer among the newest', async () => {
+    const mail = await ready();
+    for (let index = 0; index < 35; index++) {
+      wait(1_000);
+      zoho.mail({ subject: `Later ${index}` });
+    }
+    await send(mail);
+    await until(mail, 'sent');
+    expect(zoho.replies).toHaveLength(1);
   });
 
   it('can be taken back, and then nothing goes out', async () => {

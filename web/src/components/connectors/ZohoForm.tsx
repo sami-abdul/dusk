@@ -44,7 +44,9 @@ export function ZohoForm({ service, values, onValues, busy, error, onConnect }: 
 }) {
   const [another, setAnother] = useState(Boolean(values.clientId || values.clientSecret));
   const onlyCode = service.needsOnlyCode === true && !another;
-  const region = isZohoRegion(values.region) ? values.region : ZOHO_REGIONS[0];
+  // Until one is picked, it is the region where the mailbox was connected before
+  const before = service.needsOnlyCode ? ZOHO_REGIONS.find((one) => zohoConsole(one) === service.apiKey?.helpUrl) : undefined;
+  const region = isZohoRegion(values.region) ? values.region : before ?? ZOHO_REGIONS[0];
   const { clientId = '', clientSecret = '', code = '' } = values;
   const isFull = [code, ...(onlyCode ? [] : [clientId, clientSecret])].every((value) => value.trim());
 

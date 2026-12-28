@@ -33,6 +33,11 @@ describe('The text of a mail', () => {
     expect(read(text)).toBe(text);
   });
 
+  it('keeps a journey that begins like the head of a quoted mail', () => {
+    const text = 'Please book this trip:\nFrom: Berlin\nDate: 5 May\nCan you confirm today?';
+    expect(read(text)).toBe(text);
+  });
+
   it('has no script, style, comment, title or picture', () => {
     const html = '<html><head><title>Mail</title><style>p{color:red}</style></head><body><!--[if mso]><p>For Outlook</p><![endif]--><script>steal()</script><p>Hello <img src="https://studio.example/pixel.gif" alt=""></p></body></html>';
     expect(read(html)).toBe('Hello');

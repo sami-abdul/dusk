@@ -101,7 +101,7 @@ interface Reach {
 }
 
 /** Reads a folder further back than its first page, until everything after `until` is known. */
-async function readBack(ask: ZohoAsk, mailbox: string, folder: string, first: ZohoPage, until: number, signal?: AbortSignal): Promise<Reach> {
+export async function readBack(ask: ZohoAsk, mailbox: string, folder: string, first: ZohoPage, until: number, signal?: AbortSignal): Promise<Reach> {
   const mails = new Map(first.mails.map((mail) => [mail.id, mail]));
   const odd = [...first.odd];
   let from = oldestOf(first);
@@ -280,7 +280,8 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
 
     const newest = inbox.mails.reduce((latest, mail) => Math.max(latest, mail.at), notes.looked);
     const isJoinedToLast = inbox.whole || inbox.from <= notes.looked;
-    const looked = isJoinedToLast ? Math.min(newest, undecided - 1) : notes.looked;
+    // Without the whole list of sent mail an answer may be missing, so the next look has to go as far back again.
+    const looked = isJoinedToLast ? Math.min(sentWhole ? newest : notes.looked, undecided - 1) : notes.looked;
     const missing = missingWords(failed + inboxPage.odd.length, 'email');
     const words = [missing, tried?.keeps === false ? FIRST_LINES_WORDS : null].filter(Boolean).join(' ');
     const pause = Math.max(waitMs ?? 0, (trouble as ServiceError | null)?.waitMs ?? 0, PACE_MS - (deps.now() - now));

@@ -583,7 +583,9 @@ export class AccountReads {
       const { linkedReply } = item;
       if (!linkedReply) continue;
       const note = noteOf(this.notedMails, own, { ...item, sender: item.messages?.[0]?.sender ?? item.contact });
-      const workspace = note?.workspace ?? (linkedReply.noted ? this.deps.store.getCommsById(item.id)?.workspace : undefined);
+      // A mail whose whole text came after its first lines is made anew, so the stored one says whether it was noted.
+      const stored = note ? null : this.deps.store.getCommsById(item.id);
+      const workspace = note?.workspace ?? (stored?.linkedReply?.noted ? stored.workspace : undefined);
       if (!workspace) continue;
       item.workspace = workspace;
       item.linkedReply = { ...linkedReply, noted: true };

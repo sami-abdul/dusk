@@ -172,6 +172,25 @@ describe('What waits in a Zoho mailbox', () => {
     expect(waits()).toEqual([]);
   });
 
+  it('looks as far back again after the longer list of sent mail failed, also when a new mail came', async () => {
+    await connected();
+    const answered = zoho.mail({ subject: 'Answered' });
+    await look();
+    wait(MINUTE);
+    zoho.answer(answered);
+    for (let index = 0; index < 35; index++) {
+      wait(1_000);
+      zoho.mail({ folder: '9000000002005', from: 'kim@northwind.example', subject: `Sent ${index}`, unread: false });
+    }
+    zoho.mail({ subject: 'New', unread: false, from: 'news@studio.example', headers: { 'List-Unsubscribe': ['<https://studio.example>'] } });
+    zoho.instead = (request) => (isSent(request) && isLong(request) ? { status: 503, body: '' } : undefined);
+    await look();
+    zoho.instead = undefined;
+    await look();
+    await look();
+    expect(waits()).not.toContain('Answered');
+  });
+
   it('reads on when a list is shorter than it asked for', async () => {
     await connected();
     for (let index = 0; index < 20; index++) {

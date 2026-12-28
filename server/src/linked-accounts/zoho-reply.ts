@@ -1,7 +1,7 @@
 import { readHeaders, readPage, sendReply, type ZohoListed } from '../connectors/zoho/mail.js';
 import { ZOHO_PAGE, zohoProblemWords, type ZohoAccount } from '../connectors/zoho/account.js';
 import { ServiceError } from '../connectors/sign-in/index.js';
-import { answerAddress, answeredUntil, type StoredMail } from './zoho-mail.js';
+import { answerAddress, answeredUntil, readBack, type StoredMail } from './zoho-mail.js';
 import { alsoAnswered, relinked, unknown, type Answerable, type Refusal } from './reply.js';
 
 /**
@@ -28,11 +28,16 @@ export async function sendZohoReply(
   const ask = zoho.ask(generation);
   try {
     // The last look can be a minute old, and the person may have answered in Zoho since.
-    const [inbox, sent] = [await readPage(ask, notes.mailbox, notes.inbox, { limit: ZOHO_PAGE }), await readPage(ask, notes.mailbox, notes.sent, { limit: ZOHO_PAGE })];
+    const at = Date.parse(item.lastInboundAt ?? item.createdAt);
+    const first = await readPage(ask, notes.mailbox, notes.inbox, { limit: ZOHO_PAGE });
+    // Zoho names the conversation of a mail only once it is answered, so the mail itself has to be found.
+    const inbox = first.ids.includes(mail) ? { ...first, from: at, whole: true } : await readBack(ask, notes.mailbox, notes.inbox, first, at - 1);
+    const sent = await readPage(ask, notes.mailbox, notes.sent, { limit: ZOHO_PAGE });
     const now = new Map<string, ZohoListed>(inbox.mails.map((one) => [one.id, one]));
     const threadOf = (row: StoredMail) => now.get(row.sourceMessageId ?? '')?.thread ?? row.conversationKey ?? '';
     const answered = answeredUntil(sent.mails, stored(), threadOf);
-    if (Date.parse(item.lastInboundAt ?? item.createdAt) <= (answered.get(threadOf(item)) ?? 0)) return alsoAnswered(item.channel);
+    const hasLeft = inbox.whole && at > inbox.from && !now.has(mail) && !inbox.odd.includes(mail) && !inbox.odd.includes(null);
+    if (hasLeft || at <= (answered.get(threadOf(item)) ?? 0)) return alsoAnswered(item.channel);
     if (firstLines) {
       // Its headers were not read, because that could have marked it as read.
       const address = answerAddress(recipient, await readHeaders(ask, notes.mailbox, notes.inbox, mail), notes.own);

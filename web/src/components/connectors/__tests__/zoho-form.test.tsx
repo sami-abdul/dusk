@@ -81,7 +81,7 @@ describe('the form that connects a Zoho mailbox', () => {
     await again.submit();
     expect(again.onConnect).toHaveBeenCalledWith({ code: '1000.next' });
     await click(byAttr(again.screen.view(), 'data-zoho-another'));
-    expect(hasAttr(again.screen.view(), 'data-onb-key-field', 'region')).toBe(true);
+    expect(byAttr(again.screen.view(), 'data-onb-key-field', 'region').value).toBe('zoho.eu');
     expect(again.isOn()).toBe(false);
   });
 
