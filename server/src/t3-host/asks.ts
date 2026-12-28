@@ -86,6 +86,8 @@ export interface AskContent {
   /** For a question in plain words: the agent is done and only offers more, so its card is quiet. */
   offer?: boolean;
   quietDiscovery?: boolean;
+  /** A reading of another card found this point by message ID. Both cards can wait together. */
+  handed?: boolean;
   /** For a question that T3 waits on: its words. Null while T3 has not sent them, or when a card cannot show all of them. */
   question?: KeptQuestion | null;
   /** For an approval that T3 waits on: which one it is, and which words it has. */
@@ -805,6 +807,7 @@ export interface MessageMark {
   plain: PlainAsk | null;
   digest?: string;
   discovered?: boolean;
+  handed?: boolean;
   /** Its closing block says DONE and asks nothing, and the text beside it puts a question to the person all the same. That is no ask of its own. */
   asksBeside?: boolean;
   /** A rule failed on it, so nobody knows whether it asks something. It closes no ask, and none before it opens again. */
@@ -833,7 +836,7 @@ export interface MessageMark {
 }
 
 export interface ThreadEvidence {
-  ending?: (id: string, digest: string) => string | undefined;
+  ending?: (id: string, digest: string) => { quote: string; handed: boolean } | undefined;
   /** The thread, by T3's ID, where it is known. */
   threadId?: string;
   /** The messages seen, oldest first. */
@@ -968,7 +971,7 @@ export function markOf(message: Message, threadId?: string, held?: MessageMark, 
   const same = held && !held.discovered && held.digest === digest && held.updatedAt === message.updatedAt && held.streaming === streaming && held.length === length;
   const read: ReadMessage = same ? held : finished || sent ? asksOf(message, writtenAt) : SAYS_NOTHING;
   const { closing, passing, asksBeside, unread } = read;
-  const quote = digest && !closing && !unread ? ending?.(message.id, digest) : undefined;
+  const { quote, handed } = digest && !closing && !unread ? ending?.(message.id, digest) ?? {} : {};
   const plain = quote ? { ask: quote, sure: true, offer: false } : read.plain;
   const draft = finished && message.text.includes(DRAFT_START);
   // An agent that goes on after its thread moved names itself as the sender.
@@ -977,7 +980,7 @@ export function markOf(message: Message, threadId?: string, held?: MessageMark, 
   return {
     id: message.id, updatedAt: message.updatedAt, writtenAt, finishedAt: message.updatedAt,
     at: time(human ? writtenAt : message.updatedAt),
-    human, agent: message.role === 'assistant', sent, byAgent, streaming, length, closing, plain, asksBeside, unread, draft, digest, discovered: Boolean(quote),
+    human, agent: message.role === 'assistant', sent, byAgent, streaming, length, closing, plain, asksBeside, unread, draft, digest, discovered: Boolean(quote), handed,
     text: closing || plain || unread ? message.text : draft || sent ? read.text : null,
     ...(draft && read.drafts ? { drafts: read.drafts } : {}),
     forCards: message.role !== 'assistant' || (finished && FOR_CARDS.test(message.text)), runId: message.runId ?? null,
@@ -1330,7 +1333,7 @@ export function plainAsks({ marks, runStatus = () => undefined, plainSince = -In
  * only with what its own run asked, as `settles` says. A question that the person asked back is no answer, and what the
  * agent replies to it is none either.
  */
-function searchPlain(evidence: ThreadEvidence): { ask: MessageMark | null; end: MessageMark | null } {
+function searchPlain(evidence: ThreadEvidence, beside?: MessageMark[]): { ask: MessageMark | null; end: MessageMark | null } {
   const { marks, doneRuleFrom = Infinity } = evidence;
   const wrote = Math.max(wroteAt(evidence) ?? -Infinity, evidence.formAt);
   const asks = plainAsks(evidence);
@@ -1346,6 +1349,11 @@ function searchPlain(evidence: ThreadEvidence): { ask: MessageMark | null; end: 
       done = marks.indexOf(mark);
     }
     if (!asks.has(mark) || (done >= 0 && settles(evidence, { askId: mark.id }, done))) continue;
+    // A point handed over from a reading neither replaces the first question nor waits behind it.
+    if (mark.handed) {
+      beside?.push(mark);
+      continue;
+    }
     if (!mark.plain!.offer) return { ask: mark, end: null };
     offer ??= mark;
   }
@@ -1356,9 +1364,9 @@ function searchPlain(evidence: ThreadEvidence): { ask: MessageMark | null; end: 
  * What a thread still asks the person in plain words, or null. While the agent has yet to hear a message of theirs,
  * or works on it, nothing: it wrote its question before it read that, and may get past it.
  */
-export function openPlainAsk(evidence: ThreadEvidence): MessageMark | null {
+export function openPlainAsk(evidence: ThreadEvidence, beside?: MessageMark[]): MessageMark | null {
   const unheard = evidence.marks.some((m) => m.human && m.runId && GOES_ON.has(evidence.runStatus?.(m)));
-  return unheard ? null : searchPlain(evidence).ask;
+  return unheard ? null : searchPlain(evidence, beside).ask;
 }
 
 /** The latest finished closing block, whatever it says. */

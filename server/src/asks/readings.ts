@@ -31,8 +31,8 @@ export class AskReadings {
   /** All but the readings themselves, since every look at the inbox asks this of every open card. */
   private readonly notes = new Map<string, ReadingNote>();
 
-  /** An empty quote means the plan found nothing. Keep only the quote, never the conversation. */
-  private readonly endings = new Map<string, string>();
+  /** Only a usable empty quote means the plan found nothing. One invalid answer earns a retry, two end the check. */
+  private readonly endings = new Map<string, { quote: string; handed: boolean; unusable: boolean }>();
   /** What was looked for after a reading, and how that ended. */
   readonly looks: LookResults;
 
@@ -45,8 +45,11 @@ export class AskReadings {
     if (!db.prepare("SELECT 1 FROM pragma_table_info('ask_endings') WHERE name = 'invalid'").get()) {
       db.exec('ALTER TABLE ask_endings ADD COLUMN invalid INTEGER NOT NULL DEFAULT 0');
     }
-    for (const row of db.prepare('SELECT * FROM ask_endings WHERE invalid = 0').all()) {
-      this.endings.set(JSON.stringify([row.thread_id, row.message_id, row.digest]), String(row.quote));
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('ask_endings') WHERE name = 'handed'").get()) {
+      db.exec('ALTER TABLE ask_endings ADD COLUMN handed INTEGER NOT NULL DEFAULT 0');
+    }
+    for (const row of db.prepare('SELECT * FROM ask_endings WHERE invalid != 1').all()) {
+      this.endings.set(JSON.stringify([row.thread_id, row.message_id, row.digest]), { quote: String(row.quote), handed: Boolean(row.handed), unusable: row.invalid === 2 });
     }
     db.exec(`CREATE TABLE IF NOT EXISTS ask_readings (
       thread_id TEXT NOT NULL,
@@ -59,6 +62,9 @@ export class AskReadings {
       reading_json TEXT,
       PRIMARY KEY (thread_id, ask_message_id)
     )`);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('ask_readings') WHERE name = 'refused'").get()) {
+      db.exec('ALTER TABLE ask_readings ADD COLUMN refused TEXT');
+    }
     for (const row of db.prepare(`SELECT thread_id, ask_message_id, asks, up_to, activity, read_at, by_plan, ${LOST_A_DAY} AS lost FROM ask_readings`).all() as Row[]) {
       this.notes.set(nameOf(row.thread_id, row.ask_message_id), {
         threadId: row.thread_id, askMessageId: row.ask_message_id, asks: row.asks, readAt: row.read_at, by: row.by_plan,
@@ -68,16 +74,19 @@ export class AskReadings {
     }
   }
 
-  ending = (threadId: string, id: string, digest: string) => this.endings.get(JSON.stringify([threadId, id, digest]));
+  discovery = (threadId: string, id: string, digest: string) => this.endings.get(JSON.stringify([threadId, id, digest]));
+
+  ending = (threadId: string, id: string, digest: string) => this.discovery(threadId, id, digest)?.quote;
 
   /** An invalid quote earns one retry, even if the server restarts before then. */
   firstInvalid(threadId: string, id: string, digest: string): boolean {
-    return this.db.prepare("INSERT OR IGNORE INTO ask_endings VALUES (?, ?, ?, '', ?, 1)").run(threadId, id, digest, Date.now()).changes === 1;
+    return this.db.prepare("INSERT OR IGNORE INTO ask_endings VALUES (?, ?, ?, '', ?, 1, 0)").run(threadId, id, digest, Date.now()).changes === 1;
   }
 
-  remember(threadId: string, id: string, digest: string, quote: string): void {
-    this.db.prepare('INSERT OR REPLACE INTO ask_endings VALUES (?, ?, ?, ?, ?, 0)').run(threadId, id, digest, quote, Date.now());
-    this.endings.set(JSON.stringify([threadId, id, digest]), quote);
+  remember(threadId: string, id: string, digest: string, quote: string | null, handed = false): void {
+    this.db.prepare('INSERT OR REPLACE INTO ask_endings VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(threadId, id, digest, quote ?? '', Date.now(), quote === null ? 2 : 0, Number(handed));
+    this.endings.set(JSON.stringify([threadId, id, digest]), { quote: quote ?? '', handed, unusable: quote === null });
   }
 
   private forgetEndings(where: string, ...args: (string | number)[]): void {
@@ -94,13 +103,20 @@ export class AskReadings {
     return row?.json ? JSON.parse(row.json) as ReadAsk : null;
   }
 
-  put(note: ReadingNote, reading: ReadAsk | null): void {
+  /** An unusable later reading must not erase a refusal. Store only hashes, never the text. */
+  refused(threadId: string, askMessageId: string): Set<string> {
+    const row = this.db.prepare('SELECT refused FROM ask_readings WHERE thread_id = ? AND ask_message_id = ?').get(threadId, askMessageId);
+    return new Set(row?.refused ? JSON.parse(String(row.refused)) : []);
+  }
+
+  put(note: ReadingNote, reading: ReadAsk | null, refused?: ReadonlySet<string>): void {
     const { threadId, askMessageId, asks, upTo, activity, readAt, by } = note;
-    this.db.prepare(`INSERT INTO ask_readings (thread_id, ask_message_id, asks, up_to, activity, read_at, by_plan, reading_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    this.db.prepare(`INSERT INTO ask_readings (thread_id, ask_message_id, asks, up_to, activity, read_at, by_plan, reading_json, refused)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (thread_id, ask_message_id) DO UPDATE SET asks = excluded.asks, up_to = excluded.up_to, activity = excluded.activity,
-        read_at = excluded.read_at, by_plan = excluded.by_plan, reading_json = excluded.reading_json`)
-      .run(threadId, askMessageId, asks, upTo, activity, readAt, by, reading && JSON.stringify(reading));
+        read_at = excluded.read_at, by_plan = excluded.by_plan, reading_json = excluded.reading_json,
+        refused = COALESCE(excluded.refused, ask_readings.refused)`)
+      .run(threadId, askMessageId, asks, upTo, activity, readAt, by, reading && JSON.stringify(reading), refused?.size ? JSON.stringify([...refused]) : null);
     this.notes.set(nameOf(threadId, askMessageId), note);
   }
 

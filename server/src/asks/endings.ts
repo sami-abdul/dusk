@@ -36,7 +36,6 @@ export function endingQuestion(messages: ThreadMessage[], id: string) {
   if (!question) return null;
   const shown = question.messages.slice(-12).map(({ by, sent }) => ({ by, text: sent.text }));
   const prompt = CHECK + JSON.stringify(shown);
-  if (prompt.length > 24_000) return null;
   const verified = (quote: string) => question.messages[question.asked].sent.exactQuote(quote);
   return { prompt, verified };
 }
@@ -48,14 +47,16 @@ const RETRY = [2, 10, 30, 60];
 
 export interface EndingDeps {
   candidates(): Ending[];
+  found?(threadId: string, id: string, text: string): void;
   canRead(): boolean;
   mayRead(): (one: Ending) => boolean;
   read: ReadEnding;
 }
 
-/** One at a time, behind card readings. The limit counts failed attempts too, and survives a restart. */
+/** Background checks run one at a time and share their result with card readings. The limit counts failed attempts too, and survives a restart. */
 export class Endings {
   private readonly again = new Map<string, { at: number; tries: number }>();
+  private readonly going = new Map<string, { one: Ending; answer: Promise<boolean>; card: PromiseWithResolvers<boolean> }>();
   private checking = false;
   private timer?: NodeJS.Timeout;
 
@@ -65,7 +66,10 @@ export class Endings {
   }
 
   look(): void {
-    if (this.checking || this.signal.aborted || !this.deps.canRead()) return;
+    if (this.signal.aborted) return;
+    // A card can appear independently while the plan is still reading its message.
+    for (const { one, card } of this.going.values()) if (this.store.getCardByAsk(one.threadId, one.id)) card.resolve(true);
+    if (this.checking || !this.deps.canRead()) return;
     const may = this.deps.mayRead();
     const due = this.deps.candidates().filter(may).sort((a, b) => b.at - a.at);
     clearTimeout(this.timer);
@@ -75,13 +79,12 @@ export class Endings {
     }
     if (!due.length) return;
     this.timer = setTimeout(() => this.look(), 60_000).unref();
-    const times = (JSON.parse(this.store.getMeta(COUNTS) ?? '[]') as number[]).filter((at) => Date.now() - at < 24 * HOUR);
-    if (times.length >= 100 || times.filter((at) => Date.now() - at < HOUR).length >= 12) return;
+    if (!this.room()) return;
     const one = due.find((item) => Date.now() >= (this.again.get(keyOf(item))?.at ?? 0));
     if (!one) return;
     this.checking = true;
     const key = keyOf(one);
-    void this.check(one, key, times).catch(() => false).then((done) => {
+    void this.check(one).then((done) => {
       this.checking = false;
       const tries = this.again.get(key)?.tries ?? 0;
       if (done) this.again.delete(key);
@@ -90,23 +93,45 @@ export class Endings {
     });
   }
 
-  private async check(one: Ending, key: string, times: number[]): Promise<boolean> {
+  private room() {
+    const times = (JSON.parse(this.store.getMeta(COUNTS) ?? '[]') as number[]).filter((at) => Date.now() - at < 24 * HOUR);
+    return times.length < 100 && times.filter((at) => Date.now() - at < HOUR).length < 12 ? times : null;
+  }
+
+  /** The background check and any cards that name this message use one turn between them. */
+  check(one: Ending, fromCard = false): Promise<boolean> {
+    const key = keyOf(one);
+    let job = this.going.get(key);
+    if (!job) {
+      const answer = this.ask(one, key).catch(() => false).finally(() => this.going.delete(key));
+      job = { one, answer, card: Promise.withResolvers<boolean>() };
+      this.going.set(key, job);
+    }
+    return fromCard ? Promise.race([job.answer, job.card.promise]) : job.answer;
+  }
+
+  private async ask(one: Ending, key: string): Promise<boolean> {
     const { threadId, id, digest, workspace, groupId } = one;
     const stillWanted = () => !this.signal.aborted && this.deps.canRead() && this.deps.mayRead()(one) && one.current();
     const thread = await one.conversation();
     if (!thread || !stillWanted()) return false;
     const question = endingQuestion(thread, id);
-    if (!question || !this.takeTurn(threadId)) return false;
+    if (!question) return false;
+    if (question.prompt.length > 24_000) {
+      this.store.asksRead.remember(threadId, id, digest, null);
+      return true;
+    }
+    const times = this.room();
+    if (!times || !this.takeTurn(threadId)) return false;
     this.store.setMeta(COUNTS, JSON.stringify([...times, Date.now()]));
     const answer = await this.deps.read(question.prompt, { key: 'ending\n' + key, workspace, groupId, signal: this.signal, stillWanted })
       .catch(() => ({ none: 'failed' as const }));
+    if (this.store.asksRead.ending(threadId, id, digest) !== undefined) return true;
     if (!stillWanted() || ('none' in answer && answer.none !== 'unusable')) return false;
     const parsed = endingValidator.safeParse('data' in answer ? answer.data : null);
-    let quote = parsed.success ? question.verified(parsed.data.quote) : null;
-    if (quote === null || !one.contains(quote)) {
-      if (this.store.asksRead.firstInvalid(threadId, id, digest)) return false;
-      quote = '';
-    }
+    const words = parsed.success ? question.verified(parsed.data.quote) : null;
+    const quote = words !== null && one.contains(words) ? words : null;
+    if (quote === null && this.store.asksRead.firstInvalid(threadId, id, digest)) return false;
     this.store.asksRead.remember(threadId, id, digest, quote);
     if (quote) one.found();
     return true;
