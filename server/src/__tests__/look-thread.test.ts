@@ -120,6 +120,19 @@ describe.each(placesOf)('a thread %s', (_, place) => {
     expect(text).not.toMatch(/harbour7lamp|4268|648|913/);
   });
 
+  it('takes what stands beside the question above a reply for none of the person\'s words, and for no reason to show a short one', async () => {
+    const line = `[Re: Say go | About: ${'The harbour office is open. '.repeat(8).trim()} | From your message of 28 December, 15:37 PKT.]`;
+    const known = await place([said('asks', 'assistant', 'Which colour?', 0), said('says', 'user', `${line}\n\nThe orange one.`, 1)]);
+    expect((await known.open('says', never)).at(-1)).toMatchObject({ by: 'person', text: '[Re: Say go]\n\nThe orange one.' });
+    expect((await known.search('harbour', never)).hits).toEqual([]);
+    const unknown = await place([
+      said('asks', 'assistant', 'What is the password of the shop?', 0), ...Array.from({ length: 121 }, (_, at) => said(`step-${at}`, 'assistant', `Step ${at} of the shop is done.`, at + 1)),
+      said('short', 'user', `${line}\n\nzebra stripes`, 130),
+    ]);
+    expect((await unknown.search('zebra', never)).hits).toEqual([]);
+    expect(await unknown.open('short', never)).toEqual([]);
+  });
+
   it.each(['Needs operator: 1. The PIN of the till.\n2. Which colour?', 'NEEDS YOU\nNeeds operator:\n1. The door code.\n2. Which colour?'])('keeps the answer to an item that wants a secret to itself: %s', async (asks) => {
     const thread = await place([said('asks', 'assistant', asks, 0), said('gives', 'user', 'It is the orange one, 4672.', 1), said('done', 'assistant', 'The orange door is open.', 2)]);
     expect((await thread.search('orange', never)).hits.map(({ key }) => key)).toEqual(['done']);

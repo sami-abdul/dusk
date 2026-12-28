@@ -71,9 +71,12 @@ export interface DecisionCompositionError {
  */
 export function withOlderLabels(message: string, items: InboxCard['items'], before: InboxCard['items'], indices: readonly number[]): string {
   const lines = message.split('\n');
-  for (const index of indices.filter((one) => one < before.length)) {
+  // Where each one stands is looked for in the message as it is, since the older label of one can be the label of another now.
+  const places = indices.filter((one) => one < before.length).map((index) => {
     const label = itemPrefix(items[index], index, items.length > 1);
-    const at = label ? lines.findIndex((line) => line.startsWith(label)) : -1;
+    return { index, label, at: label ? lines.findIndex((line) => line.startsWith(label)) : -1 };
+  });
+  for (const { index, label, at } of places) {
     if (at >= 0) lines[at] = itemPrefix(before[index], index, before.length > 1) + lines[at].slice(label.length);
   }
   return lines.join('\n');

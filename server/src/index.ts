@@ -178,7 +178,9 @@ import { isHere } from './access/where-from.js';
 import { WrongTries } from './access/wrong-tries.js';
 import { alwaysHides, cardCount, dayWords, planWords, pressed, sentFrom, youAsked } from './activity.js';
 import { OwnDevices, type LetInAs } from './own-devices.js';
-import { askAnswered, draftNote, lineAbove, namesItsAsk, needsReplyContext, withoutReplyContext, withReplyContext } from './services/reply-context.js';
+import {
+  askAnswered, draftNote, formatReplyContextSummary, lineAbove, MAX_OLD_CONTEXT_CHARS, namedReply, namesItsAsk, needsReplyContext, withoutReplyContext, withReplyContext,
+} from './services/reply-context.js';
 import { PRIORITY_RANK, ruleTargets } from './services/preferences.js';
 import { MaintenanceAgent } from './maintenance/agent.js';
 import { CardsHand } from './maintenance/cards.js';
@@ -230,7 +232,7 @@ import { createOutgoingReplies } from './linked-accounts/outgoing.js';
 import { createReplyDelivery } from './linked-accounts/reply.js';
 import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
-import { isGitName, quotedAsk, type AboutResponse } from '@dusk/shared';
+import { askedWords, isGitName, quotedAsk, type AboutResponse } from '@dusk/shared';
 import type {
   AuditEntry, CardStateSnapshot, CardStatus, CommsItem, HealthResponse, InboxCard, NeedsOperatorItem, PlanChoice, PreferenceRule, Priority, RuntimeConfig,
   ThreadMessageItem, WorkstreamSource,
@@ -1545,13 +1547,19 @@ export async function createApp(opts?: {
 
   /**
    * How the same answer may have gone out in another try: with a quote of its ask and without, and with the one from before a plan read
-   * the card. `older` is how the answer itself was worded then.
+   * the card. `older` is how the answer itself was worded then. A try from before an update can have the shorter quote of that version.
    */
   function wordingsOf(card: InboxCard, message: string, selectedIndices: number[], older = message): string[] {
     const { ask, siblings } = quotable(card, selectedIndices);
     const first = selectedIndices.length ? card.items[Math.min(...selectedIndices)] : undefined;
     const asks = [ask, ...(first ? [{ ...ask, summary: first.ask }] : [])];
-    return [older, message].flatMap((text) => [text, ...asks.map((one) => withReplyContext(one, text, true, siblings))]);
+    const others = card.threadId ? store.listOtherOpenAskSummaries(card.threadId, card.id) : [];
+    const chosen = selectedIndices.length ? Math.min(...selectedIndices) : -1;
+    const items = allItems(card);
+    const short = formatReplyContextSummary((items[chosen] ? askedWords(items[chosen]) : card.summary).trim() || card.title.trim(),
+      [...others, ...items.filter((_, index) => index !== chosen).map(askedWords)], MAX_OLD_CONTEXT_CHARS);
+    return [older, message].flatMap((text) =>
+      [text, `[Re: ${short}]\n\n${text}`, ...asks.map((one) => withReplyContext(one, text, true, siblings, { timeZone: personTimeZone() }))]);
   }
 
   /**
@@ -2635,7 +2643,7 @@ export async function createApp(opts?: {
             if (!Number.isFinite(between.ms) || between.ms >= minTimestampMs) break;
             if (
               between.msg.role === 'user' &&
-              doesUserMessageResolvePriorDraft(between.msg.text ?? '', text)
+              doesUserMessageResolvePriorDraft(namedReply(between.msg.text ?? '')?.words ?? between.msg.text ?? '', text)
             ) {
               resolvedBeforeReserve = true;
               break;

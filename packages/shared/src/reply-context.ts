@@ -14,12 +14,12 @@ type ReplyAsk = {
 /** The longest question that a reply quotes whole. */
 const MAX_REPLY_CONTEXT_CHARS = 300;
 /** The same in versions before this one. Threads are full of their quotes. */
-const MAX_OLD_CONTEXT_CHARS = 100;
+export const MAX_OLD_CONTEXT_CHARS = 100;
 const MAX_ABOUT_CHARS = 240;
 /** The most that a note about a draft quotes of it. */
 const MAX_DRAFT_QUOTE_CHARS = 100;
-/** No line that this module writes is longer. */
-export const MAX_REPLY_LINE_CHARS = 1_000;
+/** No line that this module writes is longer, also when each letter of it takes two places, as an emoji does. */
+export const MAX_REPLY_LINE_CHARS = 1_200;
 /** T3 takes no message longer than this. */
 const MAX_MESSAGE_CHARS = 120_000;
 
@@ -93,11 +93,13 @@ const tellingWords = (text: string): string[] =>
 /** A number is never the beginning of another one. */
 const isSameWord = (a: string, b: string) =>
   a === b || (Math.min(a.length, b.length) >= 4 && !/\p{N}/u.test(a + b) && (a.startsWith(b) || b.startsWith(a)));
-/** Whether a text says something that the question does not. */
-const addsTo = (question: string, text: string): boolean => {
+/** How many telling words a text has that the question does not. */
+const newWords = (question: string, text: string): number => {
   const said = tellingWords(question);
-  return tellingWords(text).some((word) => !said.some((other) => isSameWord(word, other)));
+  return new Set(tellingWords(text).filter((word) => !said.some((other) => isSameWord(word, other)))).size;
 };
+/** Whether a text says something that the question does not. */
+const addsTo = (question: string, text: string): boolean => newWords(question, text) > 0;
 /** Whether a text speaks of all that the question names. */
 const holdsAllOf = (question: string, text: string): boolean => {
   const words = tellingWords(text);
@@ -198,7 +200,8 @@ function ownParagraphs(message: string): string[][] {
  */
 function paragraphFor(question: string, message: string, isOnlyOne: boolean): string | null {
   const own = ownParagraphs(message).map((parts) => parts.map(inLine));
-  const says = (text: string) => addsTo(question, text) && tellingWords(text).length > 1;
+  // One new word is no more than a headline, such as "What the price covers:".
+  const says = (text: string) => newWords(question, text) > 1;
   if (tellingWords(question).length) return own.flat().findLast((text) => says(text) && holdsAllOf(question, beginningOf(text, MAX_ABOUT_CHARS))) ?? null;
   const last = isOnlyOne ? own.slice(-2).map((parts) => parts.join(' ')) : [];
   const text = last.findLast((one) => addsTo(question, one)) ?? '';

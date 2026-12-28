@@ -2065,6 +2065,23 @@ describe('durable client request IDs', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('finds an answer that an earlier version sent with a shorter quote', async () => {
+    const db = fixtureProjection();
+    const { send, submit } = await fixture();
+    const ask = `Which colour should the door of the new house have, ${'now that the walls are painted and '.repeat(4)}the floor is done?`;
+    server!.store.upsertCard({ ...cardInput(), items: [{ ...cardInput().items[0], ask }], summary: ask });
+    vi.mocked(t3.latestAssistantAt).mockResolvedValue(new Date().toISOString());
+    const action = { url: mutations[2].url, body: { decisions: [{ index: 0, choice: 'override', overrideText: 'Green' }] } };
+    send.mockResolvedValueOnce(lost);
+    expect((await submit(action)).statusCode).toBe(502);
+    expect(send.mock.calls[0][2]).toContain(`[Re: ${ask} | `);
+    const before = '[Re: Which colour should the door of the new house ... the walls are painted and the floor is done?]\n\nGreen';
+    server!.store.db.prepare('UPDATE dispatched_replies SET message_hash = ?').run(t3.hashReplyText(before));
+    echo(db, 'late-echo', before);
+    expect((await submit({ ...action, body: { ...action.body, confirmNotDelivered: true } })).json()).toMatchObject({ ok: true, messageId: 'late-echo' });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('verifies long decisions from full message text even after a page of newer turns', async () => {
     const db = fixtureProjection();
     const { send, submit } = await fixture();

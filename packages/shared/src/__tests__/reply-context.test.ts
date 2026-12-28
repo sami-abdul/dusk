@@ -98,6 +98,7 @@ describe('the line above a reply', () => {
   it('takes the last of several that speak of it, and none that would be cut before it does', () => {
     const about = (...own: string[]) => namedReply(`${line(card([item('Dana\'s price?')], { body: closing(own.join('\n\n'), 'Dana\'s price?') }), [0])}\n`)!.about;
     expect(about('The price for Dana was 810 EUR.', 'The price for Dana is 760 EUR by now.', 'Dana\'s price?', 'The footer is live.')).toBe('The price for Dana is 760 EUR by now.');
+    expect(about('The price for Dana is 760 EUR by now.', 'What the price of Dana covers:')).toBe('The price for Dana is 760 EUR by now.');
     expect(about(`${'The footer is live and looks good. '.repeat(9)}The price for Dana is 760 EUR.`)).toBeNull();
   });
 
@@ -134,6 +135,10 @@ describe('the line above a reply', () => {
     for (const other of ['Hello', `${shown}\nApproved.`, `max lane ${shown}`, '[Re: ]', shown.replace(' | From', ' |  From'), `[Re: ${'x'.repeat(2_000)}]`]) {
       expect(withReplyContext(now, words, true, [], { ...ZONE, shown: other })).toBe(`${line(card([plan]), [0])}\n\n${words}`);
     }
+    // Each of these letters takes two places.
+    const wide = '\u{1F600}'.repeat(299);
+    const longest = withReplyContext(askAnswered(card([item(wide, read(wide, `other ${'\u{20BB7}'.repeat(233)}`))]), [0]), words, true, [], ZONE);
+    expect(withReplyContext(now, words, true, [], { ...ZONE, shown: lineAbove(longest, words) })).toBe(longest);
     // What the person typed as such a line is theirs.
     expect(lineAbove(`${shown}\n\nyes`, `${shown}\n\nyes`)).toBeUndefined();
   });

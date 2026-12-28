@@ -7,7 +7,7 @@ import { lineThatMovesIt } from '@dusk/shared/moves';
 import { ownWords } from '../answers/question.js';
 import { withReading } from '../asks/on-card.js';
 import { answersAsk, asksAgent, hashReplyText, isForAsk, quotesAsk, theirAsk, type AskedAt } from '../collectors/t3.js';
-import { extractValidAnsweredDecisions } from '../services/decisions.js';
+import { extractValidAnsweredDecisions, withOlderLabels } from '../services/decisions.js';
 import { setPersonTimeZone } from '../person-time.js';
 import { says, type Message } from '../t3-host/types.js';
 import type { InboxCard } from '../types.js';
@@ -100,6 +100,13 @@ it('knows a quote that a plan pointed at, whole and as earlier versions cut it',
   const line = formatReplyContextSummary(quotedAsk(asked.ask.items[0]));
   expect(line).toHaveLength(Math.min(line.length, 300));
   expect(theirAsk({ messageId: 'm', text: `[Re: ${line}]\n\nMove it to Tuesday next week.`, at: new Date(3_000).toISOString() }, asked, []).isMaybe).toBe(true);
+});
+
+it('gives each answer its own older label, also where that is the label of another one now', () => {
+  const item = (ask: string, itemNumber: number, number?: number | null) => ({ ask, itemNumber, defaultAction: '', reversible: true, deadlinePkt: null,
+    ...(number !== undefined && { reading: { quote: ask, number } as AskItem }) }) as InboxCard['items'][number];
+  const message = 'On “Red?”: Answer: yes\n1. Answer: no';
+  expect(withOlderLabels(message, [item('Red?', 1, null), item('Blue?', 2, 1)], [item('Red?', 1), item('Blue?', 2)], [0, 1])).toBe('1. Answer: yes\n2. Answer: no');
 });
 
 const THREAD = '@studio/thread-1';
