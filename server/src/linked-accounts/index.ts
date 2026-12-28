@@ -17,6 +17,7 @@ import { withSignIns } from './signed-in.js';
 import type { GhApi, LinkedCredential, LinkedCredentialSource, LinkedGitHub, LinkedHttp, LinkedHttpResponse, LinkedReader } from './types.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
 import { zohoReader, type ZohoReaderDeps } from './zoho-mail.js';
+import { zohoReading } from './zoho-reading.js';
 
 export * from './types.js';
 export * from './cards.js';
@@ -41,7 +42,7 @@ export interface LinkedAccountsProvider {
    */
   trackerAccess(): { linear: LinkedTrackerAccess | null; plane: LinkedTrackerAccess | null; github: LinkedGitHub | null };
   /** A connected chat or mail account, to read what it holds for a look. Null while there is none, or while it waits for a new sign-in. */
-  reading(connectorId: MessageServiceId): LinkedReading | null;
+  reading(connectorId: MessageServiceId | typeof ZOHO_MAIL): LinkedReading | null;
   /** Reads the linked accounts, or one of them, and returns its cards, health and sign-in alerts. */
   collect(config: Pick<RuntimeConfig, 'workspaces'>, opts?: Pick<LinkedCollectOptions, 'only' | 'signal' | 'onRead'>): Promise<LinkedFeedResult>;
   /**
@@ -72,6 +73,8 @@ export interface LinkedReading {
   ask(path: string, signal: AbortSignal, headers?: Record<string, string>): Promise<LinkedHttpResponse>;
   /** Whether the service no longer takes this sign-in. Settings and the inbox then say so, once. */
   isRefused(answer: LinkedHttpResponse): boolean;
+  /** Of a Zoho mailbox: the folder of what the person sent, and whether a mail is known to stay unread when its text is read. */
+  mailbox?: { sent: string; staysUnread: boolean };
 }
 
 export interface LinkedAccountsOptions {
@@ -224,7 +227,13 @@ export function createLinkedAccountsProvider(
     reading(connectorId) {
       const account = waits(connectorId) ? undefined : credentialOf(connectorId);
       const { token, generation } = account ?? {};
-      if (!token || generation === undefined) return null;
+      if (generation === undefined) return null;
+      if (connectorId === ZOHO_MAIL) {
+        return zoho ? zohoReading(zoho, {
+          generation, route: runtime.connectorStore.getWorkspaceRoute(connectorId), own: ownFor(connectorId), report: () => provider.reportRefused(connectorId, generation),
+        }) : null;
+      }
+      if (!token) return null;
       const isSame = () => runtime.connectorStore.getGeneration(connectorId) === generation;
       return {
         generation, route: runtime.connectorStore.getWorkspaceRoute(connectorId), own: ownFor(connectorId),
@@ -247,6 +256,7 @@ export function createLinkedAccountsProvider(
       runtime.healthMonitor.clearFailedCheck(connectorId, generation);
     },
     askAgain(connectorId) {
+      if (connectorId === ZOHO_MAIL) zoho?.askAgain();
       signIn?.askAgain(connectorId);
     },
     generation(connectorId) {

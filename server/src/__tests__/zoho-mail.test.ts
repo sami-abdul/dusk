@@ -126,6 +126,7 @@ describe('What waits in a Zoho mailbox', () => {
 
   it.each([
     ['the list of sent mail fails', isSent, () => ({ status: 503, body: '' })],
+    ['the list of sent mail is empty and has an error beside it', isSent, () => ({ body: { status: { code: 200, description: 'success' }, error: 'TRY_LATER', data: [] } })],
     ['the longer list of the Inbox fails', (request: ZohoRequest) => isInbox(request) && isLong(request), () => ({ status: 503, body: '' })],
     ['the longer list misses its first mails', (request: ZohoRequest) => isInbox(request) && isLong(request), () => ({ body: { status: { code: 200 }, data: [] } })],
   ])('closes nothing while %s', async (_name, isIt, answer) => {

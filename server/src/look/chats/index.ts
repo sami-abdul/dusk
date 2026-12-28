@@ -8,6 +8,7 @@ import { outlookPlaces } from './outlook.js';
 import { slackPlaces } from './slack.js';
 import { whatsappPlaces } from './whatsapp.js';
 import type { WhoseIs } from './whose.js';
+import { zohoPlaces } from './zoho.js';
 
 export { whoseIs } from './whose.js';
 
@@ -21,5 +22,5 @@ export interface ChatSources {
 /** The chats, mails and notes that a look can search. Each of them is there only while this computer has it. */
 export const chatPlaces = ({ whatsapp, reading, vault }: ChatSources, whose: WhoseIs): PlacesFor[] => [
   whatsappPlaces(whatsapp, whose), slackPlaces(() => reading('slack'), whose), missivePlaces(() => reading('missive'), whose),
-  outlookPlaces(() => reading('outlook-zoho'), whose), notePlaces(vault, whose),
+  outlookPlaces(() => reading('outlook-zoho'), whose), zohoPlaces(() => reading('zoho-mail'), whose), notePlaces(vault, whose),
 ];

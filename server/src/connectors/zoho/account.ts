@@ -1,7 +1,7 @@
 import { BRAND } from '@dusk/shared/brand';
 import { isZohoRegion, ZOHO_RIGHTS, type ZohoRegion } from '@dusk/shared';
 import { ApiKeyInputError, type ApiKeyValues } from '../api-keys.js';
-import { ServiceError } from '../sign-in/http.js';
+import { pauseLeftMs, ServiceError } from '../sign-in/http.js';
 import type { OAuthDeps } from '../sign-in/oauth.js';
 import type { SignInSessions, SignInToken } from '../sign-in/sessions.js';
 import type { ConnectorStore } from '../store.js';
@@ -101,9 +101,25 @@ export function createZohoAccount({ connectorStore, tokenStore, sessions, againM
     connectorStore.upsertConnector({ ...state, metadata: { ...state.metadata, zoho: after } });
   };
 
+  /**
+   * Until when Zoho wants to be left alone, whoever had asked. What runs by itself heeds it, and what the person presses is tried.
+   * Of several pauses the longest one counts, and one that an account from before was told is not for this one.
+   */
+  let rest: { generation: number; until: number } | null = null;
+  const restMs = (generation: number): number => (rest?.generation === generation ? pauseLeftMs(rest.until, now()) : 0);
+  const askAgain = (): void => { rest = null; };
+
   /** Calls the mailbox of this account with its session. What sends something is called once, whatever comes back. */
-  const ask = (generation: number): ZohoAsk => (path, options) =>
-    sessions.use(ZOHO_MAIL, generation, (token) => zohoAsk(deps, token.signIn.resource, token.accessToken)(path, options), options?.body !== undefined);
+  const ask = (generation: number): ZohoAsk => async (path, options) => {
+    try {
+      return await sessions.use(ZOHO_MAIL, generation, (token) => zohoAsk(deps, token.signIn.resource, token.accessToken)(path, options), options?.body !== undefined);
+    } catch (error) {
+      if (error instanceof ServiceError && error.problem === 'busy' && generation === connectorStore.getGeneration(ZOHO_MAIL)) {
+        rest = { generation, until: now() + Math.max(restMs(generation), error.waitMs ?? 0) };
+      }
+      throw error;
+    }
+  };
 
   /** The client that a sign-in which ended was made with. A new code is then all that is missing. */
   const keptClient = (): StoredSignIn | null => {
@@ -210,7 +226,7 @@ export function createZohoAccount({ connectorStore, tokenStore, sessions, againM
     }
   }
 
-  return { connect, check, ask, notes, note, keptClient };
+  return { connect, check, ask, restMs, askAgain, notes, note, keptClient };
 }
 
 /** A failed read, as the rest of a sentence that starts with the tool's name. */
