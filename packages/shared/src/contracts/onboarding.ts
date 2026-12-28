@@ -358,7 +358,7 @@ export const SETTINGS_AUTOMATION_TAB = 'General';
 export const TIDYING_ASK = `${BRAND.name} sorts your work and clears asks that no longer need you. Pick the plan that runs this.`;
 
 /** What the agreement `looking` is about. Asked only where a connected tool can be searched. */
-export const LOOKING_DISCLOSURE = 'To find what a request leaves out, it can also search the tools you connected, such as tasks, pull requests, chats and mail, and read what it finds. ' +
+export const LOOKING_DISCLOSURE = 'To find what a request leaves out, it can also search the tools you connected, such as tasks, pull requests, chats and mail, and the notes on this computer, and read what it finds. ' +
   'Nothing is changed or marked as read there.';
 
 /**

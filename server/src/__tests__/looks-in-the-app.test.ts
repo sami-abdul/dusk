@@ -1,8 +1,12 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setPersonTimeZone } from '../person-time.js';
 import type { AboutLook } from '../look/looker.js';
 import type { StepAnswer } from '../look/question.js';
 import type { AtOnceAnswer } from '../services/ask-at-once.js';
+import { AutomationService } from '../services/automation.js';
 import type { InboxCard } from '../types.js';
 import { askPlan, item } from './fixtures/asks.js';
 import { anotherMachine, cleanUp, database, dusk, later, listed, NEEDS, ownHistory, said, type Said } from './fixtures/linked-machine.js';
@@ -60,4 +64,42 @@ it.each(['here', 'linked', 'linked, without a search'])('finds what a card leave
   expect((await card()).items[0].reading?.missing).toMatchObject({ says: 'Give me the exact text for Kim, ready to copy.' });
   expect((await card()).items[0].reading?.missing?.isLookedFor).toBeUndefined();
   expect(steps).toHaveLength(2);
+}, 40_000);
+
+it.each([true, false])('looks in the notes on this computer only once the person agreed to it: %s', async (mayLook) => {
+  vi.spyOn(AutomationService.prototype, 'mayLook', 'get').mockReturnValue(mayLook);
+  const vaultDir = fs.mkdtempSync(path.join(os.tmpdir(), 'look-app-'));
+  const text = 'Hi Kim, what runs in production, and on which terms?';
+  fs.mkdirSync(path.join(vaultDir, 'meetings'));
+  fs.writeFileSync(path.join(vaultDir, 'meetings', '2023-03-01-kim-sato-whatsapp.md'), `---\ntitle: "Kim Sato on WhatsApp"\n---\n\n[2023-03-01 09:00:00 +00:00] [id A1] Robin Vale: ${text}\n`);
+  try {
+    const own = ownHistory();
+    const asks = said('ask', 'assistant', NEEDS(ASK), 50);
+    own.hold(listed('website', 'Website', { latestRunStartedAt: said('', 'user', '', 41).createdAt, latestRunCompletedAt: asks.updatedAt, updatedAt: asks.updatedAt }), [...THREAD.slice(0, 3), asks]);
+    const plan = askPlan();
+    const prompts: string[] = [];
+    const inbox = await dusk(null, database(), { ...own.config, vaultDir, operatorNames: ['Robin Vale'] }, undefined, {
+      readAsk: plan.readAsk, lookStep: async (prompt) => {
+        prompts.push(prompt);
+        const { looked } = JSON.parse(prompt.slice(prompt.indexOf('{"now"'))) as { looked: { entries?: { n: number; in: string }[] | number; messages?: { text: string }[] }[] };
+        const line = Number(/(\d+)\| Hi Kim/.exec(JSON.stringify(looked))?.[1] ?? 0);
+        const note = looked.flatMap(({ entries }) => (Array.isArray(entries) ? entries : [])).find((one) => one.in === 'notes');
+        const step: Partial<StepAnswer> = line ? { found: [{ first: line, last: line }], finished: true, state: 'found' }
+          : prompts.length === 1 ? { look: [{ find: 'Kim production terms', in: '', open: [] }] } : note ? { look: [{ find: '', in: '', open: [note.n] }] } : { state: 'not there' };
+        return { data: { look: [], found: [], finished: false, state: 'looking', ...step }, by: 'Haiku 5.5' };
+      },
+    });
+    await later();
+    await inbox.sync.syncNow(true);
+    await vi.waitFor(() => expect(plan.asked.length).toBeGreaterThan(0), { timeout: 5_000 });
+    plan.says((at) => [item(at('send Kim'), { guesses: [1], kind: 'do', ask: 'Send Kim the questions from WEB-63 and WEB-64.', brings: [{ what: 'message', lines: [], link: 0, to: 'Kim', via: '' }] })]);
+    await vi.waitFor(async () => {
+      const { reading } = (await inbox.board()).Website.items[0];
+      if (mayLook) expect(reading?.brings).toMatchObject([{ to: 'Kim', text, from: { place: 'Notes' } }]);
+      else expect(reading?.missing).toMatchObject({ looked: { searched: [], unread: [] } });
+    }, { timeout: 15_000 });
+    expect(prompts.some((prompt) => prompt.includes('Hi Kim'))).toBe(mayLook);
+  } finally {
+    fs.rmSync(vaultDir, { recursive: true, force: true });
+  }
 }, 40_000);

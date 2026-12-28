@@ -17,9 +17,16 @@ const SEND_ANSWER: CallLimits = { ...LIST_ANSWER, timeoutMs: 20_000 };
 
 export type ZohoAsk = (path: string, options?: { limits?: CallLimits; signal?: AbortSignal; body?: unknown }) => Promise<unknown>;
 
-/** What an answer means. Zoho puts an error into the body, also under the status 200. A reply counts as sent only when it says "success". */
+/** Zoho writes some IDs as numbers with more digits than a number holds here. These stay as they were written. */
+const withAllDigits = (_name: string, value: unknown, context?: { source?: string }): unknown =>
+  (typeof value === 'number' && !Number.isSafeInteger(value) && /^\d+$/.test(context?.source ?? '') ? context!.source : value);
+
+/**
+ * What an answer means. Zoho puts an error into the body, also under the status 200 and beside an empty list. A reply counts as
+ * sent only when it says "success".
+ */
 function dataOf(answer: CallAnswer, nowMs: number, isSent: boolean): unknown {
-  const body = parseRecord(answer.body);
+  const body = parseRecord(answer.body, withAllDigits);
   const status = asRecord(body?.status);
   const data = asRecord(body?.data);
   // An answer without a code says nothing, so it is no success either
@@ -31,8 +38,9 @@ function dataOf(answer: CallAnswer, nowMs: number, isSent: boolean): unknown {
   if (has(403, 'INVALID_OAUTHSCOPE')) throw new ServiceError('forbidden');
   if (body && (answer.status >= 400 || code >= 400)) throw new ServiceError('refused');
   const isGood = [200, 201].includes(answer.status) && [200, 201].includes(code) && !data?.errorCode;
-  const saysSent = !body?.error && !data?.error && /^success$/i.test(String(status?.description));
-  if (!isGood || (isSent && !saysSent)) throw new ServiceError('unexpected');
+  const description = String(status?.description ?? '');
+  const isFault = Boolean(body?.error || data?.error) || /\b(?:fail|error)/i.test(description);
+  if (!isGood || isFault || (isSent && !/^success$/i.test(description))) throw new ServiceError('unexpected');
   return body?.data;
 }
 
