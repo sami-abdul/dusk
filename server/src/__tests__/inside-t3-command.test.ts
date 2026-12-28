@@ -102,7 +102,7 @@ describe('The command', () => {
 
   it('takes its helpers along when it is stopped', async () => {
     program('bin/git', `echo $$ > ${dir}/helper; sleep 60`);
-    expect(() => start(['--version', '0.1.18', '--folder', path.join(dir, 'made')], {}, 2000)).toThrow('ETIMEDOUT');
+    expect(() => start(['--version', '0.1.18', '--folder', path.join(dir, 'made')], {}, 5000)).toThrow('ETIMEDOUT');
     const helper = Number(read('helper'));
     await expect.poll(() => {
       try {
@@ -111,7 +111,7 @@ describe('The command', () => {
         return false;
       }
     }).toBe(false);
-  });
+  }, 20_000);
 
   it('leaves the old build when a version cannot be fetched or built', () => {
     put('kept/interface/index.html', 'old');

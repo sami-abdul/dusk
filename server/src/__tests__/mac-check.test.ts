@@ -236,15 +236,14 @@ describe('the parts of the Mac check', () => {
   });
 
   it('name what still ran when one says nothing any more, and end that too when it has a group of its own', async () => {
+    // The one in brackets has lost the program that started it, and is only in the group of the shell.
     const program = `const { spawn } = require('node:child_process');
-spawn('/bin/sh', ['-c', 'sleep 61 & wait', '${'x'.repeat(400)}'], { detached: true, stdio: 'ignore' });`;
+spawn('/bin/sh', ['-c', '(sleep 61 &); sleep 62; true', '${'x'.repeat(400)}'], { detached: true, stdio: 'ignore' });`;
     const { hung, running } = await runWatched(process.execPath, ['-e', program], { quietMs: 1500 });
     expect(hung).toBe(true);
-    expect(running).toHaveLength(2);
-    const [shell, helper] = running.toSorted((a: string, b: string) => b.length - a.length);
-    expect(shell).toMatch(/^\d+  [\d:]+  \/bin\/sh -c sleep 61 & wait x+$/);
-    expect(shell.length).toBeLessThan(270);
-    expect(helper).toMatch(/^\d+  [\d:]+  sleep 61$/);
+    const said = running.map((line: string) => /^\d+  [\d:]+  (.*)$/.exec(line)![1]).sort();
+    expect(said).toEqual([expect.stringMatching(/^\/bin\/sh -c \(sleep 61 &\); sleep 62; true x+$/), 'sleep 61', 'sleep 62']);
+    expect(said[0]).toHaveLength(240);
     const there = (line: string) => {
       try {
         return process.kill(Number.parseInt(line, 10), 0);

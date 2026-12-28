@@ -5,13 +5,13 @@ import { everyProcess, signal } from './processes.mjs';
 /** How much of a command is shown. Its own name can come after the long path of what runs it. */
 const LONGEST = 240;
 
-/** The programs that `top` started, those that they started, and all that is in its group. */
+/** The programs that `top` started, those that they started, and all that is in a group of one of them. */
 function startedBy(top) {
   const all = [...everyProcess()];
-  const found = new Set([top, ...all.filter(([, { group }]) => group === top).map(([id]) => id)]);
+  const found = new Set([top]);
   for (let before = 0; before < found.size;) {
     before = found.size;
-    for (const [id, { parent }] of all) if (found.has(parent)) found.add(id);
+    for (const [id, { parent, group }] of all) if (found.has(parent) || found.has(group)) found.add(id);
   }
   return all.filter(([id]) => id !== top && found.has(id));
 }
@@ -64,7 +64,8 @@ export function runWatched(command, args, { quietMs }) {
       clearTimeout(timer);
       timer = setTimeout(() => {
         hung = true;
-        running = startedBy(child.pid).map(([id, { time, command }]) => `${id}  ${time}  ${command.trim().slice(0, LONGEST)}`);
+        // The newest first: the page of the run shows only the beginning of a long reason.
+        running = startedBy(child.pid).toReversed().map(([id, { time, command }]) => `${id}  ${time}  ${command.trim().slice(0, LONGEST)}`);
         endWithAll(child.pid);
       }, quietMs);
     };

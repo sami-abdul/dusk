@@ -33,7 +33,9 @@ export class Terminal {
     fs.mkdirSync(path.dirname(log), { recursive: true });
     window.log = log;
     window.child = spawn('/usr/bin/python3', [HELPER, home, folder], { stdio: ['pipe', 'pipe', 'inherit'] });
-    window.closed = new Promise((resolve) => window.child.once('close', resolve));
+    window.closed = new Promise((resolve) => window.child.once('close', resolve)).then(() => {
+      window.gone = true;
+    });
     // A window whose shell has ended takes no more keys, and then gives no prompt.
     window.child.stdin.on('error', () => {});
     window.child.stdout.setEncoding('utf8');
@@ -76,6 +78,8 @@ export class Terminal {
     while (Date.now() < until) {
       const lines = this.#count();
       if (lines.length >= count) return Number(lines[count - 1].split(' ')[1]);
+      // Nothing ends any more in a window that is closed.
+      if (this.gone) return null;
       await sleep(100);
     }
     return null;
@@ -112,7 +116,7 @@ export class Terminal {
     const deadline = Date.now() + timeoutMs;
     this.running = before + 1;
     this.#type(command);
-    while (Date.now() < deadline) {
+    while (Date.now() < deadline && !this.gone) {
       const output = this.#shown(command, from);
       if (until.test(output)) {
         const status = await this.#ended(before + 1, 1000);
