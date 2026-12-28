@@ -89,8 +89,10 @@ export function talkPlace(place: Pick<LookPlace, 'id' | 'name' | 'holds'>, sourc
       const { found, more, again } = await source.find(words, signal);
       const { best, heldBy } = bestOf(found);
       const read = await source.read(best.map(({ key }) => key), signal);
+      // A service can find a mail by what it quotes. The mail that holds the words itself comes before it.
+      const isOwn = ({ key, held }: Found) => held.some((word) => holdsWord(read.get(key)?.talk.lines[read.get(key)!.at].text ?? '', word));
       return {
-        hits: best.flatMap(({ key, held }) => {
+        hits: best.toSorted((a, b) => Number(isOwn(b)) - Number(isOwn(a))).flatMap(({ key, held }) => {
           const { talk, at } = read.get(key) ?? {};
           const line = talk && mayGo(talk.lines, at!);
           return line ? [{ key, title: talk.title, by: line.by, who: line.who, at: line.at, around: wordsAround(line.text, held, line.by) }] : [];

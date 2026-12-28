@@ -1,0 +1,131 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanOf } from '../words.js';
+import { accountOf, CARD, cardOf, never, openFirst, placeOf, whose } from './fixtures.js';
+import { slackPlaces } from './slack.js';
+
+const TEXT = 'Hi Kim, what runs in production, and on which terms?';
+interface Said { user?: string; text: string; bot?: string; replies?: Omit<Said, 'replies'>[]; files?: unknown[]; subtype?: string }
+interface Channel { id: string; name?: string; user?: string; isMember?: boolean; said: Said[] }
+/** `said` is the oldest first. A message has the time of its place, and a reply comes a moment after its message. */
+const tsOf = (n: number, reply = 0) => `${1_770_000_000 + n * 60 + reply}.000100`;
+
+function slack(channels: Channel[], more: { waitAt?: number; page?: number; names?: Record<string, string>; own?: string[]; me?: string } = {}) {
+  let asked = 0;
+  const names = { U1: 'Robin Vale', U2: 'Kim Sato', U3: 'Lee Novak', ...more.names };
+  const messageOf = ({ user, text, bot, files, subtype }: Said, ts: string) => ({ ts, text, ...(user && { user }), ...(bot && { bot_id: 'B1', username: bot }), ...(files && { files }), ...(subtype && { subtype }) });
+  return accountOf((name, params) => {
+    if (++asked === more.waitAt) return { status: 429, body: { ok: false, error: 'ratelimited' }, retryAfterMs: 60_000 };
+    const page = <T>(all: T[], field: string) => {
+      const [from, size] = [Number(params.get('cursor') ?? 0), Math.min(Number(params.get('limit')), more.page ?? 500)];
+      return { ok: true, [field]: all.slice(from, from + size), has_more: all.length > from + size, response_metadata: { next_cursor: all.length > from + size ? String(from + size) : '' } };
+    };
+    if (name === 'auth.test') return { ok: true, user_id: more.me ?? 'UBOT' };
+    if (name === 'users.list') return page(Object.entries(names).map(([id, real_name]) => ({ id, real_name })), 'members');
+    if (name === 'conversations.list') return page(channels.map(({ id, name: title, user, isMember = true }) => ({ id, name: title, user, is_im: Boolean(user), is_member: !user && isMember })), 'channels');
+    const channel = channels.find(({ id }) => id === params.get('channel'))!;
+    if (name === 'conversations.history') {
+      return page(channel.said.map((one, n) => ({
+        ...messageOf(one, tsOf(n)), ...(one.replies && { thread_ts: tsOf(n), reply_count: one.replies.length, latest_reply: tsOf(n, one.replies.length) }),
+      })).reverse(), 'messages');
+    }
+    const n = channel.said.findIndex((_, index) => tsOf(index) === params.get('ts'));
+    return page([messageOf(channel.said[n], tsOf(n)), ...channel.said[n].replies!.map((one, index) => ({ ...messageOf(one, tsOf(n, index + 1)), thread_ts: tsOf(n) }))], 'messages');
+  }, { names: more.own ?? ['Robin Vale'] });
+}
+const placesOf = (account: ReturnType<typeof slack>) => slackPlaces(() => account, whose, { usual: 0, narrow: 180_000 });
+const chatter = (count: number): Said[] => Array.from({ length: count }, (_, n) => ({ user: 'U2', text: `Lunch plan ${n}` }));
+
+afterEach(() => { vi.useRealTimers(); });
+
+describe('Slack in a look', () => {
+  it('reads a channel back past 5,000 messages, and opens a message with ten before and after', async () => {
+    const account = slack([{ id: 'C1', name: 'shop', said: [...chatter(20), { user: 'U1', text: TEXT }, ...chatter(5_200)] }, { id: 'C2', name: 'far', isMember: false, said: [{ user: 'U1', text: TEXT }] }]);
+    const place = placeOf(placesOf(account));
+    const { hits, againMs } = await place.search('production terms', never);
+    expect(againMs).toBeUndefined();
+    expect(hits).toMatchObject([{ title: '#shop', by: 'person', who: null }]);
+    const opened = await place.open(hits[0].key, never);
+    expect(opened).toHaveLength(21);
+    expect(opened[10]).toMatchObject({ id: hits[0].key, text: TEXT });
+    expect(opened[11]).toMatchObject({ by: 'other', who: 'Kim Sato' });
+    expect(account.asked.some((path) => path.includes('C2'))).toBe(false);
+  });
+
+  it('reads the chat that a word names before the others, and nothing twice', async () => {
+    const account = slack([{ id: 'C1', name: 'shop', said: chatter(3) }, { id: 'D3', user: 'U3', said: chatter(3) }, { id: 'D2', user: 'U2', said: [{ user: 'U1', text: TEXT }] }]);
+    const place = placeOf(placesOf(account));
+    await place.search('kim production', never);
+    expect(account.asked.filter((path) => path.startsWith('conversations.history')).map((path) => /channel=(\w+)/.exec(path)![1])).toEqual(['D2', 'D3', 'C1']);
+    const before = account.asked.length;
+    await place.search('lunch', never);
+    expect(account.asked).toHaveLength(before);
+  });
+
+  it('waits a minute when Slack says so, and then goes on with that page', async () => {
+    const account = slack([{ id: 'C1', name: 'shop', said: [{ user: 'U1', text: TEXT }, ...chatter(30)] }], { waitAt: 5, page: 20 });
+    const place = placeOf(placesOf(account));
+    vi.useFakeTimers({ toFake: ['Date'] });
+    expect(await place.search('production', never)).toMatchObject({ hits: [], more: true, againMs: 60_000 });
+    expect(account.asked).toHaveLength(5);
+    // Whoever comes back too early asks Slack nothing.
+    expect((await place.search('production', never)).againMs).toBeGreaterThan(50_000);
+    expect(account.asked).toHaveLength(5);
+    vi.advanceTimersByTime(61_000);
+    expect(await place.search('production', never)).toMatchObject({ hits: [{ by: 'person', around: TEXT }] });
+    // Only the page that Slack refused was asked for twice.
+    expect(account.asked.slice(4)).toEqual([account.asked[4], account.asked[4]]);
+  });
+
+  it('leaves an app that gets fifteen messages at a time its pause', async () => {
+    const account = slack([{ id: 'C1', name: 'shop', said: chatter(40) }], { page: 15 });
+    expect((await placeOf(placesOf(account)).search('lunch', never)).againMs).toBeGreaterThan(170_000);
+    expect(account.asked.filter((path) => path.startsWith('conversations.history'))).toHaveLength(1);
+  });
+
+  it('keeps back a message as long as nobody knows what stands before it', async () => {
+    const account = slack([{ id: 'C1', name: 'shop', said: [...chatter(20), { user: 'U1', text: "What's the password for the shop?" }, { user: 'U2', text: 'harbour-7-lamp for production' }, ...chatter(14)] }], { page: 15 });
+    const all = JSON.stringify(await placeOf(placesOf(account)).search('production', never));
+    expect(all).not.toContain('harbour');
+    expect(JSON.parse(all).hits).toEqual([]);
+  });
+
+  it('reads the answers below a message, and shows them there', async () => {
+    const account = slack([{ id: 'C1', name: 'shop', said: [{ user: 'U2', text: 'Where is it?', replies: [{ user: 'U3', text: 'The production list is with <@U1>.' }] }, { user: 'U2', text: 'Lunch?' }] }]);
+    expect((await openFirst(placeOf(placesOf(account)), 'production')).map(({ who, text }) => [who, text]))
+      .toEqual([['Kim Sato', 'Where is it?'], ['Lee Novak', 'The production list is with @Robin Vale.'], ['Kim Sato', 'Lunch?']]);
+  });
+
+  it('takes for the person only who has their full name alone, and no app', async () => {
+    const said: Said[] = [{ user: 'U1', text: 'Production one' }, { user: 'U1', bot: 'Robin Vale', text: 'Production two' }];
+    const by = async (more: Parameters<typeof slack>[1]) => (await placeOf(placesOf(slack([{ id: 'C1', name: 'shop', said }], more))).search('production', never)).hits.map(({ by: writer, who }) => [writer, who]);
+    expect(await by({})).toEqual([['other', 'Robin Vale'], ['person', null]]);
+    expect(await by({ names: { U9: 'Robin Vale' } })).toEqual([['other', 'Robin Vale'], ['other', 'Robin Vale']]);
+    expect(await by({ own: ['Robin'] })).toEqual([['other', 'Robin Vale'], ['other', 'Robin Vale']]);
+    expect(await by({ own: [], me: 'U1' })).toEqual([['other', 'Robin Vale'], ['person', null]]);
+  });
+
+  it('reads and shows no channel of another client', async () => {
+    const account = slack([{ id: 'C1', name: 'contoso-launch', said: [{ user: 'U1', text: TEXT }] }]);
+    const places = placesOf(account);
+    expect((await placeOf(places).search('production', never)).hits).toEqual([]);
+    expect(account.asked.some((path) => path.startsWith('conversations.history'))).toBe(false);
+    const { hits } = await placeOf(places, cardOf('contoso')).search('production', never);
+    expect(hits).toHaveLength(1);
+    expect(await placeOf(places).open(hits[0].key, never)).toEqual([]);
+    expect(places(cardOf('hidden'))).toEqual([]);
+    expect(slackPlaces(() => null, whose)(CARD)).toEqual([]);
+  });
+
+  it('shows no code, no password and no sign-in link, and says that a file was not read', async () => {
+    const account = slack([{ id: 'D2', user: 'U2', said: [
+      { user: 'U1', text: "What's the password for production?" }, { user: 'U2', text: 'harbour-7-lamp' }, ...chatter(12),
+      { bot: 'Bank', text: 'Your production code is 482 913' }, { user: 'U2', text: 'Production: <https://shop.example/magic-link?token=a81bc81bdeadbeef|sign in>', files: [{}] },
+    ] }]);
+    const place = placeOf(placesOf(account));
+    const { hits } = await place.search('production harbour lamp', never);
+    const opened = (await Promise.all(hits.map(({ key }) => place.open(key, never)))).flat();
+    const all = JSON.stringify([hits, opened.map(({ text, by }) => cleanOf(text, by))]);
+    expect(all).not.toMatch(/harbour|482 913|a81bc81b/);
+    expect(opened.some(({ incomplete }) => incomplete === 'a file')).toBe(true);
+  });
+});

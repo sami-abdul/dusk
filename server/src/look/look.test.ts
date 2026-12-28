@@ -209,6 +209,47 @@ describe('a look', () => {
     expect(await run()).toEqual({ is: 'not there', searched: ['Linear'], unread: ['Slack', 'Mail'], incomplete: [] });
   });
 
+  /** A place that is read back in parts. `parts` holds what each return brings. */
+  const readBack = (parts: LookMessage[][]) => {
+    let read = 0;
+    const now = () => placeOf('slack', 'Slack', parts.slice(0, read).flat());
+    return { ...placeOf('slack', 'Slack', []), search: async (find: string, signal: AbortSignal) => {
+      read = Math.min(read + 1, parts.length);
+      return { ...await now().search(find, signal), ...(read < parts.length && { more: true, againMs: 7_000 }) };
+    }, open: (key: string, signal: AbortSignal) => now().open(key, signal) };
+  };
+
+  it('waits for a place that is still being read, asks the plan nothing meanwhile, and shows it what came then', async () => {
+    const thread = placeOf(THREAD, 'This conversation', [says('b', 'agent', 'I moved WEB-63 to Tuesday.')]);
+    const slack = readBack([[], [], [], [], [says('t', 'person', TEXT)]]);
+    const { run, prompts } = lookOf([thread, slack], (sent, step) => (step === 1 ? search('Kim production', 'slack') : sent.hits.some(({ around }) => around.includes('what runs')) ? holds('what runs in production', true)(sent, step) : ABSENT));
+    await expect(run()).rejects.toMatchObject({ why: 'Slack is still being read.', againMs: 7_000 });
+    const asked = prompts.length;
+    expect(read(prompts.at(-1)!).note).toContain('Slack is still being read');
+    let end;
+    for (let at = 0; !end && at < 9; at++) end = await run().catch((error: unknown) => { expect(error).toBeInstanceOf(LookWaits); expect(prompts).toHaveLength(asked); });
+    expect(end).toMatchObject({ is: 'found', finished: true, pieces: [{ text: 'Hi Kim, what runs in production, and on which terms?', by: 'person', from: { id: 'slack', place: 'Slack' } }] });
+    expect(read(prompts[asked]).note).toContain('Slack had more to read');
+    // Each search stands there once, with its newest answer.
+    expect(read(prompts[asked]).looked.filter(({ find }) => find === 'Kim production')).toHaveLength(1);
+  });
+
+  it('ends once all is read and nothing came, and does not wait forever', async () => {
+    const thread = placeOf(THREAD, 'This conversation', [says('b', 'agent', 'I moved WEB-63 to Tuesday.')]);
+    const until = async (parts: number) => {
+      const { run, prompts } = lookOf([thread, readBack(Array.from({ length: parts }, () => []))], (_, step) => (step === 1 ? search('Kim production', 'slack') : ABSENT));
+      for (let waits = 0; ; waits++) {
+        const end = await run().catch((error: unknown) => { if (!(error instanceof LookWaits)) throw error; });
+        if (end) return { end, waits, asked: prompts.length };
+      }
+    };
+    const whole = await until(6);
+    expect(whole).toMatchObject({ end: { is: 'not there', searched: ['Slack'], incomplete: [] } });
+    const endless = await until(1_000);
+    expect(endless).toMatchObject({ end: { is: 'not there', searched: ['Slack'], incomplete: [{ entry: 'Slack', what: 'the older messages' }] }, waits: 60 });
+    expect(endless.asked).toBe(whole.asked);
+  });
+
   it('keeps the question of a long look small', async () => {
     const many = Array.from({ length: 200 }, (_, at) => says(`m${at}`, 'agent', `Kim part${at} WEB-63 ${'words that fill the message. '.repeat(400)}`));
     const { run, prompts } = lookOf([placeOf(THREAD, 'This conversation', many)], (sent, step) => (step > 15 ? ABSENT : { ...NOTHING, look: [{ find: `part${step} part${step + 40} Kim`, in: '', open: sent.hits.slice(0, 6).map(({ n }) => n) }] }));
