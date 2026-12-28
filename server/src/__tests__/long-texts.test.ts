@@ -202,6 +202,14 @@ describe('a rule reads a hard text in little time', () => {
   });
 });
 
+it('is the same reply again when it is very long, whatever its line says beside the question', () => {
+  const reply = (about: string) => `[Re: Say "go" | About: ${about} | From your message of 28 December, 15:37 PKT.]\n\n${'Paint the door blue on Thursday. '.repeat(900)}`;
+  const long = reply('I recommend the shop\'s own checkout, first for the German shop.');
+  expect(hashReplyText(long)).toBe(hashReplyText(reply('The door.')));
+  expect(hashReplyText(long)).toBe(hashReplyText(readableText(long)));
+  expect(hashReplyText(long)).not.toBe(hashReplyText(`${long}Not yet.`));
+});
+
 describe('a message of several megabytes', () => {
   /** Blanks without an end, then a word without one. */
   const hard = (chars: number) => `${' \n'.repeat(chars / 2)}${'-'.repeat(chars)}`;

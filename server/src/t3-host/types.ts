@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
+import { withoutReplyContext } from '@dusk/shared/reply-context';
 import { approvalVersion, siblingVersion, type ApprovalAnswer } from '@dusk/shared/t3-approvals';
 import { readQuestions, type T3Answers } from '@dusk/shared/t3-asks';
 import { inOneDirection, type CardSignIn, type SignInField, type SignInForm, type SignInWords } from '@dusk/shared/t3-sign-ins';
@@ -129,7 +130,7 @@ export const message = z.object({
   delegatedCompletion: z.unknown().optional(), workflowScript: z.unknown().optional(),
 }).transform((said): typeof said & { words?: string } => {
   const text = hide(said.text);
-  return text === said.text ? said : { ...said, text, words: wordsOf(said.text) };
+  return text === said.text ? said : { ...said, text, words: wordsOf(withoutReplyContext(said.text)) };
 });
 // Who opened a thread and where it hangs. The local reader goes by the same fields to tell the person's threads
 // from an agent's, so a paired machine must not drop them at the wire.
@@ -165,8 +166,11 @@ export const shellThread = z.object({
  */
 export type ShellThread = z.infer<typeof shellThread> & { byCommand?: boolean; isAgents?: boolean };
 export type Message = z.infer<typeof message>;
-/** Whether a message has these very words, also in what is hidden here. */
-export const says = ({ text, words }: Message, said: string) => (words ? words === wordsOf(said) : text === said);
+/** Whether a message has these very words, also in what is hidden here. What the line above a reply says beside the question can be other words. */
+export const says = ({ text, words }: Message, said: string) => {
+  const same = withoutReplyContext(said);
+  return words ? words === wordsOf(same) : withoutReplyContext(text) === same;
+};
 export const provider = z.object({
   instanceId: z.string(), driver: z.string(), displayName: z.string().optional(),
   enabled: z.boolean(), installed: z.boolean().optional().catch(undefined), status: z.string(),

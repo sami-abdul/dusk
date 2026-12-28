@@ -1,5 +1,5 @@
 import type { AskItem } from '@dusk/shared';
-import { askedWords } from '@dusk/shared/decisions';
+import { askedWords, quotedAsk } from '@dusk/shared/decisions';
 import { formatReplyContextSummary } from '@dusk/shared/reply-context';
 import { describe, expect, it } from 'vitest';
 import type { OpenAsk } from '../answers/reader.js';
@@ -73,14 +73,21 @@ describe('A line above an answer that does not say from which card it came', () 
     expect(meant(quoting('Water the plants', words), asks)).toEqual({ older: 'none', newer: 'none' });
   });
 
-  it.each([
-    ['only begins like it', (what: string) => `Approve the ${what}`, (what: string) => `Approve the ${what} for production`],
-    ['has more in the middle', (what: string) => `Look through the ${what} list of the guests, with their seats and their meals and all that they wrote to us since the summer, and say who sits at the ${what} table`, null],
-    ['goes on after it', (what: string) => `Compare the ${what} key: ${what.repeat(30)}`, null],
-    ['names a link by its last part', (what: string) => `Read the [report](https://files.example.com/${what}/summer/report.pdf)`, null],
-  ])('may mean an item that %s', (_which, quoted, whole) => {
+  const guests = (what: string, more = '') =>
+    `Look through the ${what} list of the guests, with their seats and their meals and all that they wrote to us since the summer, ${more}and say who sits at the ${what} table`;
+  const key = (what: string, times = 30) => `Compare the ${what} key: ${what.repeat(times)}`;
+  const LONG = 'and what they want to drink with each course and who drives them home, '.repeat(4);
+  it.each<[string, (what: string) => string, ((what: string) => string) | null, string?]>([
+    ['only begins like it', (what) => `Approve the ${what}`, (what) => `Approve the ${what} for production`],
+    ['has more in the middle', (what) => guests(what, LONG), null],
+    ['goes on after it', (what) => key(what, 70), null],
+    // Up to 28 December a line had no more than a hundred letters of its question.
+    ['has more in the middle than an older line shows', guests, null, 'Look through the first list of the guests, ... the summer, and say who sits at the first table'],
+    ['goes on after an older line', (what) => key(what), null, `${key('first').slice(0, 97)}...`],
+    ['names a link by its last part', (what) => `Read the [report](https://files.example.com/${what}/summer/report.pdf)`, null],
+  ])('may mean an item that %s', (_which, quoted, whole, older) => {
     const [first, second] = [quoted('first'), quoted('second')];
-    const quote = whole ? first : formatReplyContextSummary(first, [first, second]);
+    const quote = older ?? (whole ? first : formatReplyContextSummary(first, [first, second]));
     expect(quote === first).toBe(whole !== null);
     const asks = [asked('older', 10, BANK, whole?.('first') ?? first), newer(COLOUR, second)];
     expect(meant(quoting(quote, '2. Move to Tuesday next week.'), asks)).toEqual({ older: 'none, kept', newer: 'none' });
@@ -91,9 +98,11 @@ describe('A line above an answer that does not say from which card it came', () 
     const quote = 'Tell me "browser" or "email" for the reviews, and whether customers may see the new page before the release goes out.';
     const { at, ask } = newer('Where should the reviews go?', COLOUR);
     const read: AskedAt = { at, ask: { ...ask, items: ask.items.map((item, index) => (index ? item : { ...item, reading: { quote } as AskItem })) } };
-    const line = formatReplyContextSummary(askedWords(read.ask.items[0]));
-    expect(line).toMatch(/^Tell me 'browser' or 'email' for the reviews, .*\.\.\.$/);
-    for (const words of WORDS) expect(meant(quoting(line, words), [OLDER, read])).toEqual({ older: 'none', newer: kept(words) });
+    const older = formatReplyContextSummary(askedWords(read.ask.items[0]));
+    expect(older).toMatch(/^Tell me 'browser' or 'email' for the reviews, .*\.\.\.$/);
+    for (const line of [older, formatReplyContextSummary(quotedAsk(read.ask.items[0]))]) {
+      for (const words of WORDS) expect(meant(quoting(line, words), [OLDER, read])).toEqual({ older: 'none', newer: kept(words) });
+    }
   });
 });
 

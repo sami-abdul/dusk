@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { DraftLaterActivity } from '@dusk/shared';
 import { MAX_DRAFT_WORDS, READ_DRAFT_PREFIX } from '@dusk/shared/drafts';
 import { asCut, beforeCut, isCut } from '@dusk/shared/long-text';
+import { namedReply } from '@dusk/shared/reply-context';
 import { normalizeCommsChannel } from '../db.js';
 import { readableText, withoutLongBlanks, withoutLongRuns } from '../long-texts.js';
 import type { CommsItem } from '../types.js';
@@ -412,7 +413,7 @@ export function judgeDraft(draft: CheckedDraft, source: { words: MessageWords | 
   const found: (DraftLaterActivity & { row: number })[] = [];
   const pick = (kind: LaterMessage['kind']) => later.filter((r) => r.kind === kind);
   const user = pick('user')[0];
-  if (user) found.push({ reason: 'user', messageId: user.id, excerpt: excerptOf(user.text), at: user.at, row: user.row });
+  if (user) found.push({ reason: 'user', messageId: user.id, excerpt: excerptOf(namedReply(user.text)?.words || user.text), at: user.at, row: user.row });
   // The rows only mention a draft; the contact and channel are matched here, the way the collector reads
   // them, since SQLite's lower() and a plain search miss names outside ASCII.
   const draftRows = pick('draft');
