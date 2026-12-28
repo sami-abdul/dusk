@@ -1,3 +1,4 @@
+import type { TrackerGroup } from '../../collectors/tracker-ownership.js';
 import { withoutSecrets } from '../../answers/question.js';
 import { asksForAccess } from '../../asks/reading.js';
 import { withoutLinksAndKeys } from '../../services/automation-llm.js';
@@ -5,13 +6,15 @@ import { rec, str } from '../../linked-accounts/ask.js';
 import type { LinkedCredential } from '../../linked-accounts/types.js';
 import type { AskTool } from '../../connectors/sign-in/reading.js';
 import type { LookMessage } from '../places.js';
-import { cleanOf } from '../words.js';
+import { cleanOf, searchWords } from '../words.js';
 
 export type Row = Record<string, unknown>;
 export type Service = 'github' | 'gitlab' | 'jira' | 'linear' | 'plane';
 export type Entry = {
   key: string;
   repository?: string;
+  title?: string;
+  groups?: TrackerGroup[];
   project?: string | null;
   task?: string;
   messages: LookMessage[];
@@ -29,9 +32,15 @@ export interface Reader {
   tool?: AskTool;
   get(url: string, headers: Record<string, string>, body?: string): Promise<unknown>;
   allows(entry: Entry): boolean;
+  incomplete(): void;
+  projects(load: () => Promise<Map<string, string>>): Promise<Map<string, string>>;
 }
 
 export const id = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : str(value);
+export function strongest(words: string) {
+  const terms = searchWords(words);
+  return terms.length ? terms.sort((a, b) => b.length - a.length) : words.match(/[\p{L}\p{N}]/u)?.slice(0, 1) ?? [];
+}
 export const ticket = /^[a-z][a-z0-9_]{0,60}-[1-9]\d{0,12}$/i;
 export function tickets(words: string) {
   words = words.replace(/https?:\/\/[^\s<>"]+/gi, ' ');
@@ -59,11 +68,18 @@ export function link(value: unknown, host: string): string | null {
 
 const safe = (text: string) => withoutLinksAndKeys(withoutSecrets(text, false));
 
+function writer(author: unknown) {
+  const user = rec(author);
+  return id(user.id ?? user.accountId ?? user.account_id ?? author)?.replace(/^gid:\/\/gitlab\/User\//, '');
+}
+
 export function message(key: string, title: string, url: string | null, me: string | null, author: unknown,
-  text: string, at: unknown, program = false): LookMessage {
+  text: string, at: unknown, program = false, row: Row = {}): LookMessage {
   const user = rec(author);
   const who = str(user.name) ?? str(user.displayName) ?? str(user.display_name) ?? str(user.login) ?? str(user.username);
-  const uid = id(user.id ?? user.accountId ?? user.account_id ?? author)?.replace(/^gid:\/\/gitlab\/User\//, '');
+  const uid = writer(author);
+  const editor = row.updateAuthor ?? row.updated_by ?? row.updated_by_detail ?? row.updatedBy ?? row.last_edited_by ?? row.lastEditedBy ?? row.editor;
+  if (editor != null && writer(editor) !== uid) me = null;
   const bot = program || user.bot || user.is_bot || user.isBot || user.accountType === 'app' || user.type === 'Bot' || who?.endsWith('[bot]');
   return { id: key, title, url, who: who ? safe(who) : null, by: !bot && uid && uid === me?.replace(/^gid:\/\/gitlab\/User\//, '') ? 'person' : 'other', at: str(at), text };
 }

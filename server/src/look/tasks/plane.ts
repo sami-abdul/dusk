@@ -1,10 +1,10 @@
 import { stripHtmlToText } from '../../collectors/comms.js';
 import { rec, str } from '../../linked-accounts/ask.js';
-import { connection, id, message, origin, pages, rows, ticket, tickets, type Entry, type Reader, type Row, type Source } from './source.js';
+import { connection, id, message, origin, pages, rows, strongest, ticket, tickets, type Entry, type Reader, type Row, type Source } from './source.js';
 
 const part = /^[\w-]{1,100}$/;
 const plain = (value: unknown) => stripHtmlToText(str(value) ?? '', false);
-export function plane({ credential: c, facts, get, tool, allows }: Reader): Source {
+export function plane({ credential: c, facts, get, tool, allows, projects, incomplete }: Reader): Source {
   const host = origin(c.settings.baseUrl || 'https://api.plane.so');
   const app = host.replace('//api.plane.so', '//app.plane.so');
   const workspace = facts.workspace || c.settings.workspace;
@@ -14,7 +14,19 @@ export function plane({ credential: c, facts, get, tool, allows }: Reader): Sour
     return get(host + '/api/v1/workspaces/' + workspace + '/' + path, headers);
   };
   const viewer = async () => tool ? c.account : id(rec(await get(host + '/api/v1/users/me/', headers)).id);
-  function entry(row: Row, me: string | null, requested?: string): Entry {
+  const names = () => projects(async () => {
+    const byId = new Map<string, string>();
+    for await (const project of pages(async (cursor) => {
+      const answer = tool ? await tool('project', { action: 'list', per_page: 100, ...(cursor && { cursor }) })
+        : await api('projects/?per_page=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''));
+      return Array.isArray(rec(answer).results ?? answer) ? connection(answer) : { rows: [], next: null };
+    })) {
+      const key = id(project.id), name = str(project.name);
+      if (key && name) byId.set(key, name);
+    }
+    return byId;
+  });
+  async function entry(row: Row, me: string | null, requested?: string): Promise<Entry> {
     const project = rec(row.project);
     const prefix = str(project.identifier ?? row.project__identifier);
     const key = prefix && row.sequence_id ? prefix + '-' + row.sequence_id : requested;
@@ -22,14 +34,20 @@ export function plane({ credential: c, facts, get, tool, allows }: Reader): Sour
     const pid = id(project.id ?? row.project_id ?? row.project);
     const url = pid && part.test(pid) && part.test(id(row.id) ?? '') ? app + '/' + workspace + '/projects/' + pid + '/issues/' + row.id : null;
     const body = [row.name, plain(row.description_html ?? row.description)].filter(Boolean).join('\n');
-    return { key, task: key, project: str(project.name ?? row.project__name), messages: [
-      message('plane:' + key, key, url, me, row.created_by_detail ?? row.created_by, body, row.created_at, !!row.external_source),
+    const name = str(project.name ?? row.project__name) ?? (pid && (await names()).get(pid));
+    if (!name) incomplete();
+    return { key, task: key, project: name, groups: [
+      { scope: 'planeProjects', entity: { id: pid ?? '', name: name ?? '', identifier: prefix ?? key.split('-')[0] } },
+    ], messages: [
+      message('plane:' + key, key, url, me, row.created_by_detail ?? row.created_by, body, row.created_at, !!row.external_source, row),
     ] };
   }
   const find = async (words: string) => {
     const raw = tool ? await tool('workitem', { action: 'search', query: words })
       : await api('work-items/search/?' + new URLSearchParams({ search: words, workspace_search: 'true', limit: '100' }));
-    return rows(rec(raw).issues ?? rec(raw).results ?? raw).filter((row) => !row.workspace__slug || row.workspace__slug === workspace);
+    const results = rows(rec(raw).issues ?? rec(raw).results ?? raw);
+    if (results.length >= (tool ? 10 : 100) || rec(raw).next_page_results) incomplete();
+    return results.filter((row) => !row.workspace__slug || row.workspace__slug === workspace);
   };
   return {
     named(words) {
@@ -41,7 +59,15 @@ export function plane({ credential: c, facts, get, tool, allows }: Reader): Sour
     },
     async *search(words) {
       const me = await viewer();
-      for (const row of await find(words)) yield entry(row, me);
+      // Plane matches a single substring against the title or project identifier.
+      const matches = new Map<string, { row: Row; count: number }>();
+      for (const word of strongest(words).slice(0, 3)) {
+        for (const row of await find(word)) {
+          const key = id(row.id) ?? row.project__identifier + '-' + row.sequence_id;
+          matches.set(key, { row, count: (matches.get(key)?.count ?? 0) + 1 });
+        }
+      }
+      for (const { row } of [...matches.values()].sort((a, b) => b.count - a.count)) yield await entry(row, me);
     },
     async open(key) {
       const ref = /^([\w-]{1,100})\/([\w-]{1,100})$/.exec(key);
@@ -56,7 +82,8 @@ export function plane({ credential: c, facts, get, tool, allows }: Reader): Sour
         const match = (await find(key)).find((one) => one.id === row.id);
         if (match) Object.assign(row, { project_id: match.project_id, project__identifier: match.project__identifier });
       }
-      const found = entry(row, me, ref ? undefined : key);
+      if (ref && !row.project) row.project_id ??= ref[1];
+      const found = await entry(row, me, ref ? undefined : key);
       if ((!ref && found.key !== key) || !allows(found)) return null;
       const first = found.messages[0];
       const project = id(rec(row.project).id ?? row.project_id ?? row.project ?? ref?.[1]);
@@ -70,7 +97,7 @@ export function plane({ credential: c, facts, get, tool, allows }: Reader): Sour
         : await api('projects/' + project + '/work-items/' + task + '/comments/?per_page=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''))))) {
         const body = plain(comment.comment_html ?? comment.comment_stripped ?? comment.comment);
         if (body && id(comment.id)) found.messages.push(message(first.id + ':' + comment.id, found.key, first.url, me,
-          comment.actor_detail ?? comment.actor ?? comment.created_by, body, comment.created_at, !!comment.external_source));
+          comment.actor_detail ?? comment.actor ?? comment.created_by, body, comment.created_at, !!comment.external_source, comment));
       }
       return found;
     },

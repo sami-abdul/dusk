@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { workspace } from '../../__tests__/made-up-work.js';
 import { SignInsClosedError } from '../../connectors/closed.js';
 import { ServiceError } from '../../connectors/sign-in/http.js';
 import { isReadingCall, SIGN_IN_SERVICES } from '../../connectors/sign-in/services.js';
@@ -30,8 +31,9 @@ function setup(service: Service, via: LinkedCredential['via'] = 'api_key') {
   const tool = vi.fn<(name: string, args: Row) => Promise<unknown>>();
   const refused = vi.fn();
   const groupOfPlace = vi.fn((_place: FiledPlace) => state.group);
+  const config = { workspaces: [], trackerFileKeyIgnored: () => true } as unknown as RuntimeConfig;
   const places = taskPlaces({
-    config: { workspaces: [], trackerFileKeyIgnored: () => true } as unknown as RuntimeConfig,
+    config,
     runtime: {
       connectorStore: { listConnectors: () => state.connected ? [{ id: service, status: 'connected' }] : [], getWorkspaceRoute: () => ({ mode: 'selected', workspaceIds: state.route }) },
       signIn: { sessions: { account: () => ({ service, generation: 3, signIn: { facts: { workspace: 'shop' } } }), reader: () => tool } },
@@ -46,7 +48,7 @@ function setup(service: Service, via: LinkedCredential['via'] = 'api_key') {
   });
   const forCard = agreedPlaces([places], () => state.agreed);
   const [place] = forCard(card);
-  return { places, state, forCard, place, credential, http, ghApi, tool, refused, groupOfPlace };
+  return { config, places, state, forCard, place, credential, http, ghApi, tool, refused, groupOfPlace };
 }
 const issue = { id: 'uid', identifier: 'WEB-63', title: 'Price', description: body, createdAt: old, creator: me, project: { name: 'Shop' },
   url: 'https://linear.app/example/issue/WEB-63', comments: page({ id: 1, body: fromJo, user: other }) };
@@ -59,13 +61,13 @@ const mr = { title: 'Price', description: body, author: me, state: 'merged', cre
 describe('read the current account by name and by words', () => {
   it('reads Linear through queries only, including archived work and the last comment', async () => {
     const { place, http, groupOfPlace } = setup('linear');
-    expect(place.named!('Read ' + issue.url)).toEqual(['WEB-63']);
+    expect(place.named!('Read ' + issue.url)).toEqual(['linear:WEB-63']);
     http.mockImplementation(async ({ body }) => {
       const { query, variables } = JSON.parse(body!);
       const comments = variables.after ? issue.comments : { nodes: [{ id: 'c', body: 'First note.', user: me }], pageInfo: { hasNextPage: true, endCursor: 'next' } };
       return ok({ data: { viewer: me, ...(query.includes('searchIssues') ? { searchIssues: page(issue) } : { issue: { ...issue, comments } }) } });
     });
-    expect(await place.search('Price', signal)).toMatchObject({ hits: [{ key: 'WEB-63', by: 'person', at: old }] });
+    expect(await place.search('Price', signal)).toMatchObject({ hits: [{ key: 'linear:WEB-63', by: 'person', at: old }] });
     expect(await place.open('WEB-63', signal)).toMatchObject([{ text: 'Price\n' + body }, { by: 'person' }, { text: fromJo, by: 'other', who: 'Jo' }]);
     expect(groupOfPlace).toHaveBeenCalledWith({ kind: 'task', tracker: 'linear', key: 'WEB-63', project: 'Shop' });
     expect(http.mock.calls[0][0].body).toContain('includeArchived: true');
@@ -78,11 +80,11 @@ describe('read the current account by name and by words', () => {
   it('reads Plane by link or identifier and searches the workspace', async () => {
     const { place, http } = setup('plane');
     const link = 'https://app.plane.so/shop/projects/project/issues/task';
-    expect(place.named!(link + ' WEB-63')).toEqual(['WEB-63', 'project/task']);
+    expect(place.named!(link + ' WEB-63')).toEqual(['plane:WEB-63', 'plane:project/task']);
     http.mockImplementation(async ({ url }) => ok(url.endsWith('/me/') ? me : url.includes('search/?')
       ? { issues: [{ id: 'task', name: 'Price', sequence_id: 63, project__identifier: 'WEB', project_id: 'project', workspace__slug: 'shop' }] }
       : url.includes('/comments/') ? { results: [{ id: 'c', actor_detail: other, comment_html: '<p>' + fromJo + '</p>' }] } : work));
-    expect((await place.search('Price', signal)).hits[0].key).toBe('WEB-63');
+    expect((await place.search('Price', signal)).hits[0].key).toBe('plane:WEB-63');
     for (const key of ['project/task', 'WEB-63']) expect(await place.open(key, signal)).toMatchObject([
       { url: link, by: 'person', text: 'Price\nRates' }, { by: 'other', text: fromJo },
     ]);
@@ -97,7 +99,7 @@ describe('read the current account by name and by words', () => {
       return ok({ issues: [jira] });
     });
     const [key] = place.named!('https://shop.atlassian.net/browse/WEB-63');
-    expect(key).toBe('shop.atlassian.net/WEB-63');
+    expect(key).toBe('jira:shop.atlassian.net/WEB-63');
     expect((await place.search('Price" OR project = OTHER', signal)).hits[0]).toMatchObject({ key, by: 'person' });
     expect(await place.open(key, signal)).toMatchObject([{ text: 'Price\n' + body }, { by: 'other', who: 'Jo' }, { by: 'other' }]);
     expect(new URL(http.mock.calls[1][0].url).searchParams.get('jql')).toBe('text ~ "Price OR project OTHER"');
@@ -116,7 +118,7 @@ describe('read the current account by name and by words', () => {
     };
     ghApi.mockImplementation(respond);
     http.mockImplementation(({ url }) => respond(url.slice('https://api.github.com/'.length)));
-    expect(place.named!('#15 ' + pull.html_url)).toEqual(['shop/web#15']);
+    expect(place.named!('#15 ' + pull.html_url)).toEqual(['github:shop/web#15']);
     state.repository = '';
     expect(place.named!('#15')).toEqual([]);
     expect((await place.search('Price', signal)).hits[0]).toMatchObject({ by: 'person', at: old });
@@ -130,8 +132,8 @@ describe('read the current account by name and by words', () => {
     const { place, http } = setup('gitlab');
     http.mockImplementation(async ({ url }) => ok(url.endsWith('/user') ? me : url.includes('notes?') ?
       [{ id: 1, body: 'Closed', system: true }, { id: 2, body: fromJo, author: other }] : url.includes('?') ? url.includes('/issues?') ? [] : [mr] : mr));
-    expect(place.named!(mr.web_url + ' #15')).toEqual(['shop/web!15', 'shop/web#15']);
-    expect((await place.search('Price', signal)).hits[0].key).toBe('shop/web!15');
+    expect(place.named!(mr.web_url + ' #15')).toEqual(['gitlab:shop/web!15', 'gitlab:shop/web#15']);
+    expect((await place.search('Price', signal)).hits[0].key).toBe('gitlab:shop/web!15');
     expect(await place.open('shop/web!15', signal)).toMatchObject([{ by: 'person' }, { text: fromJo, by: 'other' }]);
     expect(http.mock.calls.every(([req]) => req.method === 'GET' && req.url.startsWith('https://gitlab.com/api/v4/'))).toBe(true);
   });
@@ -152,6 +154,7 @@ describe('signed-in reading tools', () => {
     const result = await place.search('Price', signal);
     expect(result.hits).toHaveLength(1);
     const entry = await place.open(result.hits[0].key, signal);
+    expect(entry[0].id).toBe(result.hits[0].key);
     expect(entry).toMatchObject([{ by: 'person' }, { by: 'other', text: fromJo }]);
     if (id === 'jira') expect(entry[0].incomplete).toContain('12 comments');
     if (id === 'gitlab') expect(SIGN_IN_SERVICES.gitlab.headers?.['X-Gitlab-Mcp-Server-Read-Only']).toBe('true');
@@ -313,7 +316,7 @@ it('resolves a bare number from the linked card when there is no thread reposito
   const { state, forCard } = setup('github');
   state.repository = '';
   const [linked] = forCard({ ...card, sourceRef: 'linked:github:shop/web/pull/15' });
-  expect(linked.named!('Read #18')).toEqual(['shop/web#18']);
+  expect(linked.named!('Read #18')).toEqual(['github:shop/web#18']);
 });
 
 it('uses the service named in a link even when another connected tool knows the same key', () => {
@@ -335,4 +338,118 @@ it('leaves out an account routed only to another group before the first search',
   expect(forCard(card)).toEqual([]);
   state.route = ['shop'];
   expect(forCard(card)).toHaveLength(1);
+});
+
+describe('which tasks a look may use', () => {
+  it('keeps unclaimed projects visible until a settings change claims the cached project', async () => {
+    const { http, place, config } = setup('linear');
+    const elsewhere = (linearProjects: string[]) => workspace('other', 'Other', { trackerSources: ['linear'], linearProjects });
+    config.workspaces = [elsewhere([])];
+    http.mockResolvedValue(ok({ data: { viewer: me, issue } }));
+    expect(await place.open('WEB-63', signal)).toHaveLength(2);
+    config.workspaces = [elsewhere(['Shop'])];
+    expect(await place.open('WEB-63', signal)).toEqual([]);
+    expect(http).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['github', 'gitlab'] as const)('checks the %s title on a hit, a direct read and a saved read', async (service) => {
+    const { http, place, config, state } = setup(service);
+    const entry = service === 'github' ? pull : mr;
+    const key = service === 'github' ? 'shop/web#15' : 'shop/web!15';
+    http.mockImplementation(async ({ url }) => ok(url.endsWith('/user') ? me : /comments|notes/.test(url.split('?')[0]) ? [] :
+      url.includes('?') ? [entry] : entry));
+    expect(await place.open(key, signal)).toHaveLength(1);
+    config.workspaces = [workspace('other', 'Other', { threadTitlePatterns: ['^Price'] })];
+    expect(await place.open(key, signal)).toEqual([]);
+    expect((await place.search('Price', signal)).hits).toEqual([]);
+    state.now += 600_001;
+    expect(await place.open(key, signal)).toEqual([]);
+  });
+
+  it('checks the Linear team even after its last task closes', async () => {
+    const { config, place, http } = setup('linear');
+    config.workspaces = [workspace('other', 'Other', { trackerSources: ['linear'], linearTeams: ['WEB'] })];
+    http.mockResolvedValue(ok({ data: { viewer: me, issue, searchIssues: page(issue) } }));
+    expect((await place.search('Price', signal)).hits).toEqual([]);
+    expect(await place.open('linear:WEB-63', signal)).toEqual([]);
+    expect(JSON.parse(http.mock.calls[0][0].body!).query).toContain('team { id name key }');
+  });
+
+  it('checks the Jira comment editor even when the original writer is the person', async () => {
+    const { place, http } = setup('jira');
+    const comments = ['mine', 'else'].map((accountId) => ({ id: accountId, author: { accountId: 'mine' }, updateAuthor: { accountId }, body }));
+    http.mockImplementation(async ({ url }) => ok(url.endsWith('/myself') ? { accountId: 'mine' } :
+      url.includes('/comment?') ? { comments, total: 2 } : { issues: [jira] }));
+    expect((await place.open('WEB-63', signal)).map(({ by }) => by)).toEqual(['person', 'person', 'other']);
+  });
+
+  it('does not lose the account after a forbidden second page of comments', async () => {
+    const { place, http, refused } = setup('jira');
+    http.mockImplementation(async ({ url }) => url.endsWith('startAt=1') ? { status: 403, body: {} } :
+      ok(url.endsWith('/myself') ? { accountId: 'mine' } : url.includes('/comment?') ? { total: 2, comments: [{ id: 1, body }] } : { issues: [jira] }));
+    await expect(place.open('WEB-63', signal)).rejects.toThrow('Jira could not be read.');
+    expect(refused).not.toHaveBeenCalled();
+    expect((await place.search('Price', signal)).hits).toHaveLength(1);
+  });
+
+  it('distinguishes a denied search from a refused identity check', async () => {
+    const { place, http, refused } = setup('github');
+    http.mockResolvedValueOnce(ok(me)).mockResolvedValue({ status: 403, body: {} });
+    await expect(place.search('limited', signal)).rejects.toThrow();
+    expect(refused).not.toHaveBeenCalled();
+    await expect(place.search('again', signal)).rejects.toThrow();
+    expect(refused).toHaveBeenCalledOnce();
+  });
+
+  it('quotes GitHub words separately and retries a miss with just the best two', async () => {
+    const { place, http } = setup('github');
+    http.mockResolvedValueOnce(ok(me)).mockResolvedValueOnce(ok({ items: [] })).mockResolvedValueOnce(ok({ items: [pull] }));
+    const result = await place.search('Please send production rates today Kim', signal);
+    expect(http.mock.calls.slice(1).map(([{ url }]) => new URL(url).searchParams.get('q'))).toEqual([
+      '"production" "rates" "kim" in:title,body,comments', '"production" "rates" in:title,body,comments',
+    ]);
+    expect(result.hits[0].key).toBe('github:shop/web#15');
+  });
+
+  it('reports the end of the GitHub window even if none of the first thousand was visible', async () => {
+    const { place, http, state } = setup('github');
+    state.group = 'other';
+    http.mockResolvedValueOnce(ok(me)).mockResolvedValue(ok({ items: Array(100).fill(pull), total_count: 1001 }));
+    expect(await place.search('rates', signal)).toMatchObject({ hits: [], incomplete: expect.any(String) });
+    expect(http).toHaveBeenCalledTimes(11);
+  });
+
+  it('searches Plane titles separately, ranks shared hits and caches project names for ten minutes', async () => {
+    const { place, http, state, config } = setup('plane');
+    config.workspaces = [workspace('other', 'Other', { trackerSources: ['plane'], planeProjects: ['Private'] }),
+      workspace('shop', 'Shop', { trackerSources: ['plane'] })];
+    const row = (n: number, pid = 'web') => ({ id: 't' + n, name: 'Task ' + n, sequence_id: n, project__identifier: 'WEB', project_id: pid });
+    http.mockImplementation(async ({ url }) => ok(url.endsWith('/me/') ? me : url.includes('projects/?') ? {
+      results: [{ id: 'web', name: 'Unassigned' }, { id: 'else', name: 'Private' }],
+    } : { issues: new URL(url).searchParams.get('search') === 'rates' ? [row(1), row(2), row(3, 'else'), row(4, 'unknown')] : [row(2)] }));
+    const search = async () => (await place.search('rates tax', signal)).hits.map(({ title }) => title);
+    expect(await search()).toEqual(['WEB-2', 'WEB-1']);
+    expect(await search()).toEqual(['WEB-2', 'WEB-1']);
+    const reads = () => http.mock.calls.filter(([{ url }]) => url.includes('projects/?')).length;
+    expect(reads()).toBe(1);
+    state.now += 600_001;
+    expect(await search()).toEqual(['WEB-2', 'WEB-1']);
+    expect(reads()).toBe(2);
+    expect(place.holds).toContain('titles');
+  });
+
+  it('marks a full Plane search as partial before removing another group’s hits', async () => {
+    const { place, http, state } = setup('plane');
+    state.group = 'other';
+    http.mockResolvedValueOnce(ok(me)).mockResolvedValue(ok({ issues: Array.from({ length: 100 }, (_, id) => ({ ...work, id })) }));
+    expect(await place.search('rates', signal)).toMatchObject({ hits: [], incomplete: expect.any(String) });
+  });
+
+  it('takes the last editor of a Plane task and comment into account', async () => {
+    const { place, http } = setup('plane');
+    http.mockImplementation(async ({ url }) => ok(url.endsWith('/me/') ? me : url.includes('/comments/') ?
+      { results: [other.id, me.id].map((updated_by) => ({ id: updated_by, actor: me.id, comment_html: body, updated_by })) } :
+      { ...work, updated_by: other.id }));
+    expect((await place.open('WEB-63', signal)).map(({ by }) => by)).toEqual(['other', 'other', 'person']);
+  });
 });

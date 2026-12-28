@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
 import { existsSync } from 'node:fs';
+import { resolveTrackerOwners, trackerItemWorkspace, trackerOwners } from '../../collectors/tracker-ownership.js';
+import { matchWorkspace } from '../../config.js';
 import { readTrackerFileKey } from '../../collectors/tracker-credentials.js';
 import { SignInsClosedError } from '../../connectors/closed.js';
 import type { ConnectorRouteDeps } from '../../connectors/routes.js';
@@ -51,6 +53,17 @@ function allowed(deps: Deps, service: Service, card: InboxCard, entry: Entry): b
       kind: 'task', tracker: service, key: entry.task, project: entry.project,
     }) : null;
   if (group === undefined || (group && (group !== own || !visible(group)))) return false;
+  const { config } = deps;
+  if (entry.groups && (service === 'linear' || service === 'plane')) {
+    const { explicit } = resolveTrackerOwners(config.workspaces, service, entry.groups);
+    const owner = explicit && trackerItemWorkspace(config, service, entry.groups);
+    if (owner && groupOf(owner) !== own) return false;
+    if (service === 'plane' && !entry.project && (list.groups.length > 1 ||
+      new Set(trackerOwners(config.workspaces, service).map((ws) => groupOf(ws.id))).size > 1)) return false;
+  } else if (entry.title) {
+    const owner = matchWorkspace(config, [entry.title, entry.project ?? entry.repository?.replace(/^[^/]+\//, '')].filter(Boolean).join(' '));
+    if (owner && groupOf(owner) !== own) return false;
+  }
   const route = deps.runtime.connectorStore.getWorkspaceRoute(service);
   return route.mode !== 'selected' || !route.workspaceIds.length || route.workspaceIds.some((ws) => groupOf(ws) === own);
 }
@@ -65,6 +78,7 @@ export function taskPlaces(deps: Deps): PlacesFor {
   const next = new Map<Service, number>();
   const refused = new Map<Service, string>();
   const queue = new Map<Service, Promise<void>>();
+  let projects: { account: string; until: number; names: Map<string, string> } | undefined;
   const saved = new Map<string, { until: number; entry: Entry }>();
   function credential(service: Service): LinkedCredential | undefined {
     if (service === 'linear' || service === 'plane') {
@@ -95,7 +109,7 @@ export function taskPlaces(deps: Deps): PlacesFor {
     const note = (error: unknown) => {
       if (!(error instanceof ReadStopped || error instanceof ServiceError)) return;
       if (error.waitMs) next.set(service, now() + error.waitMs);
-      const rejected = error instanceof ReadStopped ? error.kind === 'refused' : ['signed_out', 'refused'].includes(error.problem);
+      const rejected = error instanceof ReadStopped ? error.kind === 'refused' : error.problem === 'signed_out';
       if (rejected && current() && refused.get(service) !== account) {
         refused.set(service, account);
         deps.refused(service, c.generation);
@@ -104,7 +118,7 @@ export function taskPlaces(deps: Deps): PlacesFor {
     const session = c.via === 'sign_in' && isSignInServiceId(service) ? deps.runtime.signIn.sessions.account(service) : null;
     const tool = session && deps.runtime.signIn.sessions.reader(session.service, session.generation);
 
-    const reader = (signal: AbortSignal): Reader => {
+    const reader = (signal: AbortSignal, incomplete = () => {}): Reader => {
       const run = async (read: () => Promise<unknown>, gap = pace[service]) => {
         const pending = (queue.get(service) ?? Promise.resolve()).then(async () => {
           for (;;) {
@@ -131,7 +145,14 @@ export function taskPlaces(deps: Deps): PlacesFor {
         return untilStopped(pending, signal);
       };
       return {
-        credential: c, allows, facts: session?.signIn.facts ?? {},
+        credential: c, allows, incomplete,
+        async projects(load) {
+          if (projects?.account === account && projects.until > now()) return projects.names;
+          const names = await load();
+          projects = { account, names, until: now() + 600_000 };
+          return names;
+        },
+        facts: session?.signIn.facts ?? {},
         ...(c.via === 'sign_in' && { tool: async (method, args) => {
           if (!session || !tool || session.generation !== c.generation || !isReadingCall(SIGN_IN_SERVICES[session.service], method, args)) throw fail();
           return run(() => tool(method, args));
@@ -144,11 +165,19 @@ export function taskPlaces(deps: Deps): PlacesFor {
           const response = cli ? await (deps.ghApi ?? runGhApi)(url.slice(github.length), signal)
             : await (deps.http ?? fetchLinkedHttp)({ url, headers, method: body ? 'POST' : 'GET', body, signal });
           if (response?.status === 404 && /\/(?:issues|merge_requests)\/\d+$|\/work-items\/[\w-]+\/\?expand=project$/.test(url)) throw new Missing();
-          return (await ask(async () => response)).body;
+          try {
+            return (await ask(async () => response)).body;
+          } catch (error) {
+            if (response?.status === 403 && error instanceof ReadStopped && error.kind === 'refused' &&
+              !/\/(?:user|users\/me\/|myself)$/.test(url)) throw fail();
+            throw error;
+          }
         }, url.includes('/search/issues?') ? 2200 : pace[service]),
       };
     };
-    const source = (signal: AbortSignal) => sources[service](reader(signal));
+    const source = (signal: AbortSignal, result?: LookHits) => sources[service](reader(signal, () => {
+      if (result) result.incomplete = name + ' returned only part of the search.';
+    }));
     const problem = (error: unknown): never => {
       if (error instanceof PlaceUnread) throw error;
       // Linear can also report a limit in a successful GraphQL response.
@@ -156,32 +185,35 @@ export function taskPlaces(deps: Deps): PlacesFor {
       throw fail(error instanceof ServiceError || error instanceof ReadStopped ? error.waitMs : undefined);
     };
     return [{
-      id: service, name, holds: service === 'github' || service === 'gitlab' ? 'issues and pull requests with comments and reviews' : 'tasks with their text and comments',
+      id: service, name, holds: service === 'plane' ? 'tasks with comments, search by titles and identifiers only'
+        : service === 'github' || service === 'gitlab' ? 'issues and pull requests with comments and reviews' : 'tasks with their text and comments',
       named(words: string) {
         const fromCard = /^linked:github:([\w.-]+\/[\w.-]+)\//.exec(card.sourceRef ?? '')?.[1];
         const repo = deps.repository(card) || (fromCard ? 'github.com/' + fromCard : null);
-        try { return source(new AbortController().signal).named(words, repo); } catch { return []; }
+        try { return source(new AbortController().signal).named(words, repo).map((key) => service + ':' + key); } catch { return []; }
       },
       async search(words: string, signal: AbortSignal): Promise<LookHits> {
-        const hits: LookHits['hits'] = [];
+        const result: LookHits = { hits: [], more: false, heldBy: null };
+        const { hits } = result;
         const terms = searchWords(words);
         const seen = new Set<string>();
         try {
-          for await (const entry of source(signal).search(words)) {
+          for await (const entry of source(signal, result).search(words)) {
             if (!allows(entry) || seen.has(entry.key)) continue;
             const [first] = clean(entry).messages;
             if (!first) continue;
-            if (hits.length === MOST_HITS) return { hits, more: true, heldBy: null };
+            if (hits.length === MOST_HITS) return { ...result, more: true };
             const { by, title, who, at, text } = first;
             seen.add(entry.key);
-            hits.push({ key: entry.key, title, by, who, at, around: wordsAround(text, terms, by) });
+            hits.push({ key: first.id, title, by, who, at, around: wordsAround(text, terms, by) });
           }
-          return { hits, more: false, heldBy: null };
+          return result;
         } catch (error) { return problem(error); }
       },
       async open(key: string, signal: AbortSignal) {
         signal.throwIfAborted();
         if (!current() || refused.get(service) === account) throw fail();
+        if (key.startsWith(service + ':')) key = key.slice(service.length + 1);
         const ref = account + ':' + key;
         for (const [id, row] of saved) if (row.until <= now()) saved.delete(id);
         try {

@@ -6,3 +6,6 @@ Use fixed read operations, account generations and the existing sign-in sessions
 
 ## Risks
 Names and numbers recur across accounts and repositories. Qualify each key by its source. Do not follow an address supplied by a search or a model.
+
+## Search and comparison
+Use the first message ID as the search key so the reader can compare later versions across tasks. GitHub searches separately quoted words and retries a miss with the strongest two. Plane matches text inside titles and project identifiers. Search up to three words separately and rank entries by how many matched. Reuse project names for ten minutes per account. With several possible clients, leave out an unknown project.

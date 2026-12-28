@@ -1,12 +1,12 @@
 import { rec, str } from '../../linked-accounts/ask.js';
 import { githubHeaders } from '../../linked-accounts/readers.js';
-import { connection, id, link, message, origin, pages, rows, type Entry, type Reader, type Row, type Source } from './source.js';
+import { connection, id, link, message, origin, pages, rows, strongest, type Entry, type Reader, type Row, type Source } from './source.js';
 
 const validRepo = (name: string, lab: boolean) => name.length <= 500 && (lab || name.split('/').length === 2)
   && name.includes('/') && name.split('/').every((part) => /^[a-z0-9_-][\w.-]*$/i.test(part));
 
 /** Keep the project and the kind in the key. GitLab can have both #15 and !15. */
-export function forge({ credential: c, get, tool, allows }: Reader): Source {
+export function forge({ credential: c, get, tool, allows, incomplete }: Reader): Source {
   const lab = c.connectorId === 'gitlab';
   const host = lab ? origin(c.settings.baseUrl ?? 'https://gitlab.com') : 'https://github.com';
   const domain = new URL(host).host;
@@ -41,16 +41,19 @@ export function forge({ credential: c, get, tool, allows }: Reader): Source {
     const title = str(raw.title);
     if (!title) return null;
     const text = [title, str(raw.body ?? raw.description)].filter(Boolean).join('\n');
-    const first = message(c.connectorId + ':' + key, key, url, me, raw.user ?? raw.author, text, raw.created_at ?? raw.createdAt, !!raw.performed_via_github_app);
-    return { key, repository: domain + '/' + key.split(/[#!]/)[0].toLowerCase(), messages: [first] };
+    const first = message(c.connectorId + ':' + key, key, url, me, raw.user ?? raw.author, text, raw.created_at ?? raw.createdAt, !!raw.performed_via_github_app, raw);
+    return { key, title, repository: domain + '/' + key.split(/[#!]/)[0].toLowerCase(), messages: [first] };
   }
   async function* byPage(path: string) {
     for (let page = 1; ; page++) {
       const body = await api(path + (path.includes('?') ? '&' : '?') + 'per_page=100&page=' + page);
       const items = rows(rec(body).items ?? body);
+      const count = Number(rec(body).total_count);
+      const windowEnd = !lab && path.startsWith('search/') && page === 10;
+      if (rec(body).incomplete_results || (windowEnd && items.length === 100) ||
+        (items.length < 100 && (page - 1) * 100 + items.length < count)) incomplete();
       yield* items;
-      if (items.length < 100 || page * 100 >= Number(rec(body).total_count)) return;
-      if (!lab && path.startsWith('search/') && page === 10) throw new Error('Search window ended');
+      if (items.length < 100 || page * 100 >= count || windowEnd) return;
     }
   }
   function byTool(name: string, args: Row, field: string) {
@@ -61,8 +64,17 @@ export function forge({ credential: c, get, tool, allows }: Reader): Source {
   }
   async function* matches(words: string) {
     if (!lab) {
-      const term = words.replace(/["\\]/g, ' ').trim();
-      if (term) yield* byPage('search/issues?q=' + encodeURIComponent('"' + term + '" in:title,body,comments'));
+      // With query syntax, keep only the strongest literal. Never pass an operator through.
+      const terms = strongest(words).slice(0, /["=\\]|(?:^|\s)-/.test(words) ? 1 : 5);
+      const search = (take: string[]) => byPage('search/issues?q=' +
+        encodeURIComponent(take.map((term) => '"' + term + '"').join(' ') + ' in:title,body,comments'));
+      if (!terms.length) return;
+      let found = false;
+      for await (const row of search(terms)) {
+        found = true;
+        yield row;
+      }
+      if (!found && terms.length > 2) yield* search(terms.slice(0, 2));
     } else if (!tool) {
       for (const kind of ['issues', 'merge_requests']) yield* byPage(kind + '?scope=all&state=all&search=' + encodeURIComponent(words));
     } else {
@@ -108,7 +120,7 @@ export function forge({ credential: c, get, tool, allows }: Reader): Source {
         if (!body || !id(row.id) || row.system) return;
         const first = found!.messages[0];
         found!.messages.push(message(first.id + ':' + kind + ':' + id(row.id), key, first.url, me, row.author ?? row.user,
-          body, row.submitted_at ?? row.created_at ?? row.createdAt, !!row.performed_via_github_app));
+          body, row.submitted_at ?? row.created_at ?? row.createdAt, !!row.performed_via_github_app, row));
       }
       if (tool) {
         for await (const note of pages(async (after) => connection((after ? await read(after) : raw).notes))) append(note, 'note');

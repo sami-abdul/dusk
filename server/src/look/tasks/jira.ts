@@ -39,6 +39,7 @@ export function jira({ credential: c, tool, get, allows }: Reader): Source {
     const token: Record<string, string> = cursor ? { nextPageToken: cursor } : {};
     const raw = rec(tool ? await tool('searchJiraIssuesUsingJql', { cloudId: site.cloudId, jql, fields: wanted, maxResults: 100, ...token })
       : await get(site.base + '/rest/api/3/search/jql?' + new URLSearchParams({ jql, fields: wanted.join(','), maxResults: '100', ...token }), headers));
+    if (raw.isLast === false && !str(raw.nextPageToken)) throw new Error('Missing Jira page');
     return { rows: rows(rec(raw.issues).nodes ?? raw.issues), next: str(raw.nextPageToken) };
   });
   function entry(site: Site, raw: Row, me: string | null): Entry {
@@ -47,8 +48,8 @@ export function jira({ credential: c, tool, get, allows }: Reader): Source {
     const key = new URL(site.host).host + '/' + name;
     const data = rec(raw.fields);
     const body = [str(data.summary), text(data.description)].filter(Boolean).join('\n');
-    return { key, task: name, project: str(rec(data.project).name), messages: [
-      message('jira:' + key, name, site.host + '/browse/' + name, me, data.creator, body, data.created),
+    return { key, title: [name, str(data.summary)].join(' '), task: name, project: str(rec(data.project).name), messages: [
+      message('jira:' + key, name, site.host + '/browse/' + name, me, data.creator, body, data.created, false, data),
     ] };
   }
   return {
@@ -84,7 +85,7 @@ export function jira({ credential: c, tool, get, allows }: Reader): Source {
               '/comment?orderBy=created&maxResults=100&startAt=' + start, headers));
             const comments = rows(page.comments ?? (tool ? [] : undefined));
             for (const row of comments) {
-              if (id(row.id)) found.messages.push(message(first.id + ':' + id(row.id), name, first.url, me, row.author, text(row.body), row.created));
+              if (id(row.id)) found.messages.push(message(first.id + ':' + id(row.id), name, first.url, me, row.author, text(row.body), row.created, false, row));
             }
             start += comments.length;
             const missing = Number(page.total) - start;

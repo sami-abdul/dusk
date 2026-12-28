@@ -17,3 +17,13 @@ With permission Dusk SHALL let the reader search and open work of any age throug
 - **WHEN** an account asks for a pause or has refused the sign-in
 - **THEN** Dusk reports that the service could not be read and respects any wait
 - **AND** the Inbox goes first and an opened entry can serve another look for ten minutes
+
+#### Scenario: An entry changes groups or writers
+- **WHEN** the settings or Workstreams assign an entry to a different client
+- **THEN** Dusk omits it from searches and opened entries, including saved copies
+- **AND** a default workspace alone makes no claim
+- **AND** if somebody else last edited the person's words, Dusk treats them as another writer's
+
+#### Scenario: Limited access or a partial search
+- **WHEN** the service refuses one entry or stops a search early
+- **THEN** Dusk reports the gap without treating it as proof of absence or a refused sign-in
