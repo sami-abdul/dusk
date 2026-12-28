@@ -7,7 +7,7 @@ import {
 } from './asks.js';
 
 const what = z.enum(Object.keys(BROUGHT_NAMES) as [BroughtKind, ...BroughtKind[]]);
-const press = z.object({ says: z.string(), effect: z.enum(ANSWER_EFFECTS), confirm: z.boolean() });
+const press = z.object({ says: z.string(), effect: z.enum(ANSWER_EFFECTS), confirm: z.boolean(), recommended: z.literal(true).optional() });
 
 export const offeredAnswerSchema = press.extend({
   label: z.string(), sent: z.literal(true).optional(), asDefault: z.literal(true).optional(),

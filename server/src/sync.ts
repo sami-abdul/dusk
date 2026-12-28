@@ -73,7 +73,7 @@ import { quietHoursToPkt } from './onboarding/quiet-hours.js';
 import { noteAskedAgain, type Replaced } from './services/asked-again.js';
 import { alertCard, closeAlertsWithoutCheck, immediateHealthCards, longUnread, resolveRecoveredHealth } from './services/alert-cards.js';
 import { reconcileCards } from './services/card-dedup.js';
-import { doneAsksOnceMore, isDecisionItemSensitive, withSecondPresses, wordsAskOnceMore } from './services/decisions.js';
+import { doneAsksOnceMore, isDecisionItemSensitive, withSecondPresses, wordsAskOnceMore, wordsOffered } from './services/decisions.js';
 import { evaluateCardWithRules, isHeldByRule } from './services/preferences.js';
 import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
@@ -626,7 +626,7 @@ export class SyncEngine {
     const withPresses = shown.items.length === 0 ? shown : {
       ...shown,
       items: shown.items.map((item) => {
-        if (!item.reading) return { ...item, sensitive: isDecisionItemSensitive(item), onceMore: wordsAskOnceMore(item), confirmDone: doneAsksOnceMore(item) };
+        if (!item.reading) return { ...item, sensitive: isDecisionItemSensitive(item), onceMore: wordsAskOnceMore(item), confirmDone: doneAsksOnceMore(item), ...wordsOffered(item) };
         const { missing } = item.reading;
         const lookedFor = missing && this.asks?.isLookedFor(card, item.reading.quote) ? { missing: { ...missing, isLookedFor: true as const } } : {};
         const read = withSecondPresses(shown, { ...item, reading: { ...item.reading, ...lookedFor } });

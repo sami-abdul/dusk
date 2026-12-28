@@ -836,13 +836,15 @@ async function main() {
       );
       await waitBadge('inbox', FIXTURE.openCardCount - 2);
 
-      // A sign-in is a step of the person: they say when it is done. Its default is to wait, and they can agree with that.
+      // A sign-in is a step of the person: they say when it is done, or not now. Its default is to wait, so that is a line and no button.
       await openCard(CARD.grant);
       equal(
         await js(`Array.from(document.querySelectorAll('[data-decision-row] [data-choice-button]')).map((b) => b.getAttribute('data-choice-button'))`),
-        ['default', 'done', 'override', 'hold'],
-        'a sign-in card offers its default and "Done"'
+        ['done', 'hold'],
+        'a sign-in card offers "Done" and "Not now"'
       );
+      check((await text('[data-decision-default]')).includes('Until you answer: none, I wait for you'), 'what happens until then is shown');
+      check(await js(`Boolean(document.querySelector('[data-prompt-composer] textarea'))`), 'and it takes an answer in their own words');
     });
 
     // ── 7. Reply in the operator's own words ──

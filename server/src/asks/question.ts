@@ -11,7 +11,7 @@ import { namedDay } from './needed.js';
 import { loose, SentText, short, type Span } from './words.js';
 
 /** Goes up with every change of the words or the shape below, so that an old reading is not taken for a new one. */
-export const QUESTION_VERSION = 7;
+export const QUESTION_VERSION = 8;
 
 /** A message of the thread, as T3 has it. `other`: another agent or a program wrote it, not the person. */
 export interface ThreadMessage { unknownPrevious?: boolean; askedForSecret?: boolean; runId?: string | null; id: string; by: 'agent' | 'person' | 'other'; text: string; at: string | null }
@@ -38,6 +38,7 @@ ask: one sentence with the question, or with what the person has to do.
 about: what the person has to know to decide, at most 25 words, "" when ask says it all. Not what happens without an answer, nor until when, nor what the message leaves out: the card shows all three.
 lines: the number of the sentence that asks this, or two or three that ask it together. part: "", but when one sentence holds two items the words of it that mean this one, letter by letter, such as "get me a login for the staff page". guesses: only the numbers for this part, even when other guesses share the sentence. Give part even for the last one left.
 answers: what fits on a button, at most four. For "ask" and "offer" [] where only free words or a value can answer. says: when the message offers the words of an answer or names the options, exactly those words, letter by letter in their own language: 'reply "browser" or "email"' gives browser and email, 'A: ship now, B: wait' gives both options as they stand. For "do" always exactly one, the word that the agent wants to hear when it is done: 'Reply "ready" when you are at your desk' gives ready, and "" when it names none. Else yes and no, for what yes and no can answer, such as "OK to merge?" or "Shall I go on?". "yes to all" and "no to all" only when one word answers several points that you give as one item.
+recommends: [] unless the agent says itself which of these answers it would take, such as "My recommendation: ...", "I would take the second one" or "(recommended)" behind an option. answer: the place of that answer in answers, 1 for the first, or 0 when it is just what default does. When the person is asked to approve or to override what it recommends, it is yes. line: the number of the sentence that says so. Only the newest word of the agent counts, also from a later message. [] when it took that back, when it names two, or when you are not sure. That it asks for something, or that something is the default, recommends nothing, and a default can be the opposite of what it recommends.
 words: true when the agent also wants something that no button can say, such as a value, a reason or what the person thinks: 'Press the new button and tell me if it is any good.' Else false.
 effect of an answer: what the agent then does, for "do" when it hears that it is done. "none" nothing, it only knows, waits or leaves things as they are. "here" its own work, which can be taken back, such as code, files, drafts, tests, rules, a plan, or to merge a change by which nothing goes live. "outside" it sends something to another person, spends money, opens an access or publishes something. To merge is "outside" when the ask, its default or the conversation shows that this publishes, deploys or changes something in production. "final" it deletes something or does what nobody can take back. "unsure" when the message speaks of one of these two and leaves open whether this answer does it. When nothing points to them it is "here". Judge yes and no each for itself: "no" can be the one that deletes.
 default: what the agent says it does without an answer. lines: the numbers of the sentences that say so. effect: as above, "none" when it then only waits. [] when it does not say.
@@ -77,6 +78,7 @@ export const ANSWER_SCHEMA = objectSchema({
     part: stringSchema,
     guesses: lines,
     answers: arrayOf(objectSchema({ says: stringSchema, effect: oneOf(ANSWER_EFFECTS) })),
+    recommends: arrayOf(objectSchema({ answer: count, line: count })),
     words: { type: 'boolean' },
     default: arrayOf(objectSchema({ lines, effect: oneOf(ANSWER_EFFECTS) })),
     brings: arrayOf(objectSchema({ what: oneOf(WHAT), lines, link: count, to: stringSchema, via: stringSchema })),
@@ -101,6 +103,7 @@ export const answerValidator = z.object({
     part: words,
     guesses: places,
     answers: z.array(z.object({ says: words, effect: z.enum(ANSWER_EFFECTS) })).max(20),
+    recommends: z.array(z.object({ answer: z.number().int(), line: z.number().int() })).max(10).default([]),
     words: z.boolean(),
     default: z.array(z.object({ lines: places, effect: z.enum(ANSWER_EFFECTS) })).max(5),
     brings: z.array(z.object({ what: z.enum(WHAT), lines: places, link: z.number().int(), to: words, via: words })).max(20),

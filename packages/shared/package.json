@@ -62,6 +62,10 @@
       "types": "./dist/decisions.d.ts",
       "default": "./dist/decisions.js"
     },
+    "./words-to-say": {
+      "types": "./dist/words-to-say.d.ts",
+      "default": "./dist/words-to-say.js"
+    },
     "./decision-policy": {
       "types": "./dist/decision-policy.d.ts",
       "default": "./dist/decision-policy.js"

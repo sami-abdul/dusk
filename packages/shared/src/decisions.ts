@@ -28,7 +28,9 @@ export interface DecisionSelection {
   offered?: number | 'default' | 'missing';
   /** With `offered`: the `id` of the reading that the operator saw. */
   reading?: string;
-  /** With `offered` or `done`: the operator pressed once more to confirm the answer. */
+  /** With `override`: a press on a word that the agent asked for, and nothing that the operator typed. */
+  quoted?: boolean;
+  /** With `offered`, `done` or `quoted`: the operator pressed once more to confirm the answer. */
   confirmed?: boolean;
   /** Approve the plan only. The operator still has to complete the external step. */
   awaitOperator?: boolean;

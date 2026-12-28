@@ -155,10 +155,10 @@ describe('An answer to an agent with several matters', () => {
   });
 
   /** With more of its agent below the question, so that a reply says what it is for. */
-  const askedBefore = async (text: string) => {
-    const t3 = await fakeT3('studio', SHORT, text);
+  const askedBefore = async (text: string, ask = SHORT) => {
+    const t3 = await fakeT3('studio', ask, text);
     const inbox = await startInbox(t3);
-    await inbox.shows(SHORT);
+    await inbox.shows(ask);
     t3.agent('I tidied the folder meanwhile.');
     await vi.waitFor(() => expect(cardOf(inbox, t3).buriedTurns).toBe(1), { timeout: 5000 });
     return { t3, inbox };
@@ -179,6 +179,22 @@ describe('An answer to an agent with several matters', () => {
       expect(t3.answers()[0].split('\n')[0]).toBe(isReadSince ? line.replace(' | From', `${about} | From`) : line);
       await cleanUp();
     }
+  });
+
+  it.each([
+    ['fix it', 'Say "fix it" to have the repair built.', 'wait'],
+    ['Yes, as you recommend.', 'Approve the recommendation or override it.', 'Keep due today until you decide.'],
+  ])('stands above a button that says %s as above typed words', async (says, ask, otherwise) => {
+    const { t3, inbox } = await askedBefore(`Two listings still have no photos.\n\nNEEDS YOU\nNeeds operator: ${ask}\nDefault: ${otherwise}`, ask);
+    const card = cardOf(inbox, t3);
+    const { line } = press(inbox, card, says, { route: 'decide' });
+    const [{ ask: expectedAsk, context: expectedContext = '' }] = withReading(card).items;
+    expect(await inbox.post(`/api/cards/${encodeURIComponent(card.id)}/decide`, {
+      expectedAskMessageId: card.askMessageId, clientRequestId: randomUUID(), timeZone: 'Europe/Berlin',
+      decisions: [{ index: 0, choice: 'override', overrideText: says, quoted: true, confirmed: true, expectedAsk, expectedContext }],
+    })).toMatchObject({ status: 200 });
+    expect(namedReply(t3.answers()[0])).toMatchObject({ question: ask, about: null, from: expect.stringMatching(/ CES?T$/), words: says });
+    expect(t3.answers()).toEqual([`${line}\n\n${says}`]);
   });
 
   it('is one message when a second window sends it after the plan read the card anew', async () => {

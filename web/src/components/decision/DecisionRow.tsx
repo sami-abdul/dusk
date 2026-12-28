@@ -33,7 +33,7 @@ import {
 import { MovedLine } from './MovedLine';
 import { DayField, NotNowMenu, useDayField } from './NotNow';
 import { OnceMore, type OnceMoreProps } from './OnceMore';
-import { RowButton } from './RowButton';
+import { Recommended, RowButton } from './RowButton';
 
 /** How "Not now" asks for its day: in a menu, or in a field for any other day. */
 export type AsksUntil = 'menu' | 'day';
@@ -254,11 +254,14 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
     const picked = answer === 'override' ? draft.choice === answer : answer === chosen;
     const sendsNow = atOnce && goesAtOnce(answer);
     const isSent = editing && answer === sent;
+    const best = answer !== 'override' && Boolean(answer.recommended);
     return (
       <RowButton
         key={key}
         roomy={roomy}
-        variant={picked || (isSent && atOnce) ? 'primary' : quiet ? 'ghost' : 'tertiary'}
+        wraps={best}
+        // Where several are chosen and then sent, the strongest look means that it is chosen.
+        variant={picked || (isSent && atOnce) || (best && atOnce && !draft.choice) ? 'primary' : quiet ? 'ghost' : best ? 'secondary' : 'tertiary'}
         data-choice-button={key}
         aria-pressed={sendsNow ? undefined : picked}
         title={answer !== 'override' && isDone(answer) ? DONE_TELLS : undefined}
@@ -268,6 +271,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
         ref={takesFocus(key)}
       >
         {label}
+        {best && <Recommended />}
       </RowButton>
     );
   };

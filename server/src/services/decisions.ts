@@ -22,8 +22,9 @@ import { hasMaskedLink, matchesCleanedMaskedText, stripMaskedMarkdownLinks } fro
 import { endOfPersonDay, personClock, personToday } from '../person-time.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import {
-  agreesToWait, doneAnswerText, isImplicitReferenceApproval, ownDefault, proposedDefaultAction, requiresExplicitAnswer, whatComesThen,
+  agreesToWait, doneAnswerText, isImplicitReferenceApproval, ownDefault, proposedDefaultAction, requiresExplicitAnswer, waitsForTheirWord, whatComesThen,
 } from './decision-policy.js';
+import { wordsToSay } from '@dusk/shared/words-to-say';
 import { resolveUploadedAttachmentPath } from './media.js';
 
 export { hashDecisionItem, legacyHashDecisionItem };
@@ -326,9 +327,39 @@ const FINAL_STEP = /\b(?:(?:delet|remov|eras|wip|purg|revok|overwrit|charg)(?:e[
  */
 export const wordsAskOnceMore = (
   { ask, context, beside, defaultAction, hasDefault }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'beside' | 'defaultAction' | 'hasDefault'>
-): boolean =>
-  (hasDefault && FINAL_STEP.test(defaultAction)) ||
-  isFinal((hasDefault && proposedDefaultAction(defaultAction)) || PLAIN_ANSWERS.yes, [ask, context, headingOfDefault({ beside })].filter(Boolean).join(' '));
+): boolean => {
+  // One that only waits has no button, so the yes counts.
+  const acts = hasDefault && !waitsForTheirWord(defaultAction);
+  return (acts && FINAL_STEP.test(defaultAction)) ||
+    isFinal((acts && proposedDefaultAction(defaultAction)) || PLAIN_ANSWERS.yes, [ask, context, headingOfDefault({ beside })].filter(Boolean).join(' '));
+};
+
+/** Where a second clause, a receiver, a place or an amount begins. */
+const GOES_FURTHER =
+  '(?:and|or|but|so|then|also|plus|while|when|once|after|before|until|till|if|unless|because|since|as|which|who|whose|that|where|it|them|me|you|him|her|us|they|we|to|with|without|for|from|by|on|onto|in|into|at|via|through|over|' +
+  'per|about|among|towards|against|past|using|costs?|worth|euros?|dollars?|pounds?|cents?|rupees?)';
+const WORD = `(?!${GOES_FURTHER}\\b)(?:[a-z][a-z'-]*|[A-Z]{2,5})`;
+const THING = `(?:it|this|that|them|both|(?:(?:this|that) )?${WORD}(?: ${WORD}){0,4})`;
+/**
+ * One piece of work in the agent's own files, and not a word beside it: "to have the repair built", "and I fix it". A list of what may not
+ * follow would always miss one, so whatever else stands there makes the word ask once more.
+ */
+const ONLY_OWN_WORK = new RegExp(
+  "^(?:to|and|then|so|so that) (?:(?:I|we|it|the agent)(?:'ll| will)? )?(?:(?:then|also|just) )?(?:" +
+  `(?:build|fix|repair|test|check|review|draft|rewrite|refactor|rename|compare|investigate|prepare|sketch|measure)s?(?: ${THING})?|` +
+  `(?:have|get|see) ${THING} (?:built|fixed|repaired|tested|checked|reviewed|drafted|written|rewritten|refactored|renamed|compared|investigated|prepared|sketched|measured))[.!]?$`
+);
+
+/** The words in quotation marks that an ask wants to hear. One asks once more unless all that the agent says behind it is one piece of its own work. */
+export function wordsOffered(item: NeedsOperatorItem): Pick<NeedsOperatorItem, 'words'> {
+  const isTheirs = isDecisionItemSensitive(item);
+  const words = wordsToSay(item.ask).map(({ does, more, ...word }) => ({
+    ...word,
+    confirm: isTheirs || Boolean(more) || !ONLY_OWN_WORK.test(does.replace(/[\u2018\u2019]/g, "'")) || NAMES_LIVE.test(withPlainDeploys(`${item.ask} ${item.context ?? ''}`)) ||
+      wordsAskOnceMore({ ...item, defaultAction: does.replace(/^\W*(?:to|and|then)\s+/i, ''), hasDefault: true }),
+  }));
+  return words.length ? { words } : {};
+}
 
 // Done reports the person's own step. Only what the agent does afterwards can need confirmation.
 export function doneAsksOnceMore({ ask, reading, context }: Pick<NeedsOperatorItem, 'ask' | 'reading' | 'context'>): boolean {
@@ -357,10 +388,10 @@ export function asksOnceMore(
     if (reading.answers[offered].sent) return false;
     if (/^done\.?$/i.test(does)) return doneAsksOnceMore({ ask, reading, context });
     // Any other word can stand for more than it says: "use option B", or "go" for a step after which the agent sends it.
-    if ((does === PLAIN_ANSWERS.no || does === PLAIN_ANSWERS.noToAll) && !HOLDS_BACK.test(reading.quote)) return false;
+    if ([PLAIN_ANSWERS.no, PLAIN_ANSWERS.noToAll, PLAIN_ANSWERS.noAsRecommended].some((no) => no === does) && !HOLDS_BACK.test(reading.quote)) return false;
   } else {
     does = reading.default!.does;
-    if (reading.default!.waits && !proposedDefaultAction(does)) return false;
+    if (reading.default!.waits && (!proposedDefaultAction(does) || waitsForTheirWord(does))) return false;
   }
   return sensitiveCard || isDecisionItemSensitive({ ask: `${ask}\n${reading.quote}`, context, beside, defaultAction: `${defaultAction}\n${does}` }) ||
     [ask, reading.quote].some((asked) => wordsAskOnceMore({ ask: asked, context, beside, defaultAction: does, hasDefault: true }));
@@ -571,16 +602,26 @@ export function validateAndComposeDecisions(
       if (previousMs >= answeredAtMs) answeredAtMs = previousMs + 1;
     }
     const press = d.choice === 'offered' ? offeredPress(item.reading, d.offered) : null;
+    // A word that the page had as a button. It is a press, so what is known of it by now counts.
+    if (d.quoted) {
+      const says = (d.overrideText ?? '').trim().toLowerCase();
+      const place = item.reading?.answers.findIndex((one) => one.says.toLowerCase() === says) ?? -1;
+      const word = item.reading ? undefined : wordsOffered(item).words?.find((one) => one.says.toLowerCase() === says);
+      if (d.choice !== 'override' || (place < 0 && !word)) return { ok: false, status: 409, error: `Question ${itemNum} offers other answers by now. Pick one again.` };
+      if (!d.confirmed && (word ? word.confirm : asksOnceMore(item, place, isTheirStep(card, item)))) {
+        return { ok: false, status: 409, error: `The answer to question ${itemNum} needs a second press by now. Pick it again.` };
+      }
+    }
     // A page that knows nothing of readings would take a default without the extra press that this one may ask for.
     const olderPage = item.reading && !d.awaitOperator && (d.choice === 'default' || d.choice === 'approve');
     if (olderPage || (d.choice === 'offered' && (!press || !card.askReading || d.reading !== card.askReading.id))) {
       return { ok: false, status: 409, error: `Question ${itemNum} offers other answers by now. Pick one again.` };
     }
     const defaultInfo = classifyDefaultAction(item.defaultAction, [item.ask, item.context, headingOfDefault(item)].filter(Boolean).join(' '));
-    const hasRealDefault = Boolean(item.hasDefault && defaultInfo.hasDefault);
     // A default that names no step, such as "wait". Agreeing with one that rests grants nothing and sends nothing to
-    // anybody, so it answers a sign-in too, and never says that it was done.
+    // anybody, so it answers a sign-in too, and never says that it was done. Only a page from before offers that.
     const own = ownDefault(item);
+    const hasRealDefault = Boolean(item.hasDefault && defaultInfo.hasDefault) && !own?.rests;
     const agrees = own !== null && d.choice === 'default';
     if (
       d.choice === 'approve' && !hasRealDefault && !(own && d.awaitOperator) &&
@@ -755,7 +796,7 @@ export function validateAndComposeDecisions(
           ? `${numPrefix}Default: ${shownText}`
           : `Go with your default: ${shownText}`;
     } else if (d.choice === 'approve') {
-      const rawDefault = proposedDefaultAction(item.defaultAction);
+      const rawDefault = ownDefault(item)?.rests ? '' : proposedDefaultAction(item.defaultAction);
       storedText = rawDefault || (d.expectedDefaultAction?.trim() || 'Approved. Please proceed.');
       const shownDefault = rawDefault && hasMaskedLink(rawDefault) ? stripMaskedMarkdownLinks(rawDefault) : d.expectedDefaultAction?.trim();
       line = shownDefault ? `${numPrefix}Approved: ${shownDefault}` : `${numPrefix}${storedText}`;
