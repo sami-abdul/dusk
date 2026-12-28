@@ -12,7 +12,7 @@ import { whatsappApi } from '@/lib/whatsapp-api';
 import { Button } from './controls';
 
 /** The tools that bring messages, by their IDs in the list of tools. WhatsApp answers for itself. */
-const BRINGS_MESSAGES: ReadonlySet<string> = new Set(['slack', 'missive', 'outlook-zoho']);
+const BRINGS_MESSAGES: ReadonlySet<string> = new Set(['slack', 'missive', 'outlook-zoho', 'zoho-mail']);
 const anyOf = new Intl.ListFormat('en-GB', { type: 'disjunction' });
 
 /** How soon an account that cannot be read is looked at again. */

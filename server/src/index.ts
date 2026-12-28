@@ -6914,6 +6914,7 @@ export async function createApp(opts?: {
   sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, {
     ...opts?.linkedAccounts,
     openMessages: () => store.listComms(),
+    storedMail: { stored: () => store.listLinkedMails('zoho-mail'), item: (id) => store.getCommsById(id) },
     now: opts?.connectors?.now,
     ownIdentity: () => ({
       addresses: [

@@ -11,7 +11,8 @@ import { rec, UNREADABLE } from './ask.js';
 import type { LinkedHttpResponse, LinkedItem, LinkedReader } from './types.js';
 
 type Reply = NonNullable<CommsItem['linkedReply']>;
-type Provider = Reply['connectorId'];
+/** Zoho Mail is read by `zoho-mail.ts`. */
+type Provider = Exclude<Reply['connectorId'], 'zoho-mail'>;
 export const messageServices = {
   slack: 'https://slack.com/api/',
   missive: 'https://public.missiveapp.com/v1/',

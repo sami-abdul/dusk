@@ -1,6 +1,7 @@
 import type { ConnectorStore } from '../store.js';
 import type { EncryptedTokenStore } from '../token-store.js';
 import type { StoredOAuthToken, StoredSignIn } from '../types.js';
+import { endZohoSession, renewZohoSession, ZOHO_MAIL, ZOHO_RENEW_PAUSE_MS, zohoRegionOf } from '../zoho/oauth.js';
 import { ServiceError } from './http.js';
 import { endSession, renewSession, writesBeyond, type OAuthDeps } from './oauth.js';
 import type { AskTool } from './reading.js';
@@ -9,13 +10,17 @@ import { isSignInServiceId, type SignInService, type SignInServiceId } from './s
 import { ToolsClient } from './tools-client.js';
 import { leftoverWords } from './words.js';
 
-/** A stored sign-in made in the browser. */
-export type SignInToken = StoredOAuthToken & { connectorId: SignInServiceId; signIn: StoredSignIn };
+/** The services whose sessions are held here: those a person signs in to in the browser, and Zoho Mail, where a code begins one. */
+export type SessionId = SignInServiceId | typeof ZOHO_MAIL;
+const isSessionId = (id: string): id is SessionId => id === ZOHO_MAIL || isSignInServiceId(id);
+
+/** A stored sign-in whose session Dusk renews. */
+export type SignInToken = StoredOAuthToken & { connectorId: SessionId; signIn: StoredSignIn };
 /** What it takes to end a session. */
 type Session = Pick<SignInToken, 'connectorId' | 'accessToken' | 'refreshToken' | 'signIn'>;
 
 export function isSignInToken(token: StoredOAuthToken | null | undefined): token is SignInToken {
-  return token?.authMode === 'remote_oauth' && Boolean(token.signIn) && isSignInServiceId(token.connectorId);
+  return token?.authMode === 'remote_oauth' && Boolean(token.signIn) && isSessionId(token.connectorId);
 }
 
 /** A sign-in that failed early may not know whose it was. */
@@ -48,11 +53,11 @@ export class SignInSessions {
   /** Under way, each named by its service first. */
   private readonly renewals = new Map<string, Promise<SignInToken>>();
   private readonly endings = new Map<string, Promise<boolean>>();
-  private readonly pauses = new Map<SignInServiceId, { key: string; until: number; error: ServiceError }>();
+  private readonly pauses = new Map<SessionId, { key: string; until: number; error: ServiceError }>();
   /** Renewed sessions that could not be written yet. The store still holds the one before, `from`, which is used up. */
-  private readonly unsaved = new Map<SignInServiceId, { from: string; token: SignInToken; tryAt: number }>();
+  private readonly unsaved = new Map<SessionId, { from: string; token: SignInToken; tryAt: number }>();
   /** Services that did not say they ended an earlier session, with the generation of the account since. */
-  private readonly leftovers = new Map<SignInServiceId, { generation: number; at: number }>();
+  private readonly leftovers = new Map<SessionId, { generation: number; at: number }>();
   private closed = false;
 
   constructor(private readonly deps: SignInSessionsDeps) {
@@ -63,37 +68,40 @@ export class SignInSessions {
       if (!isSignInToken(previous)) return;
       const last = this.newest(previous);
       this.unsaved.delete(previous.connectorId);
-      if (!isSignInToken(next) || !maybeSamePerson(previous.signIn, next.signIn)) void this.end(last);
+      if (!isSignInToken(next) || !maybeSamePerson(previous.signIn, next.signIn) || this.isAnother(last, next)) void this.end(last);
     };
   }
 
   /** The signed-in account of a service, or null when it is connected another way or not at all. */
-  account(id: string): { service: SignInServiceId; generation: number; signIn: StoredSignIn } | null {
-    if (!isSignInServiceId(id)) return null;
+  account(id: string): { service: SessionId; generation: number; signIn: StoredSignIn } | null {
+    if (!isSessionId(id)) return null;
     const token = this.deps.tokenStore.getToken(id);
     return isSignInToken(token) ? { service: id, generation: this.deps.connectorStore.getGeneration(id), signIn: token.signIn } : null;
   }
 
   /** The reading tools of the account that is signed in now. */
   reader(id: SignInServiceId, generation: number): AskTool {
-    return async (tool, args) => {
-      this.save(id);
-      let token = this.current(id, generation);
-      if (this.endsSoon(token)) {
-        token = await this.renew(id, generation, token).catch((error: unknown) => {
-          // Nothing was decided, and the session still has some time left.
-          if (error instanceof ServiceError && error.problem !== 'signed_out' && error.problem !== 'gone' && !this.ended(token)) return token;
-          throw error;
-        });
-      }
-      try {
-        return await this.ask(id, generation, token, tool, args);
-      } catch (error) {
-        if (!(error instanceof ServiceError) || error.problem !== 'signed_out') throw error;
-        // The service ended this session early. One renewal and one more try, and then it counts.
-        return this.ask(id, generation, await this.renew(id, generation, token), tool, args);
-      }
-    };
+    return (tool, args) => this.use(id, generation, (token) => this.ask(id, token, tool, args));
+  }
+
+  /** Calls the service with the session of this account, renewed before it ends, and once more when the service ended it early. */
+  async use<T>(id: SessionId, generation: number, call: (token: SignInToken) => Promise<T>): Promise<T> {
+    this.save(id);
+    let token = this.current(id, generation);
+    if (this.endsSoon(token)) {
+      token = await this.renew(id, generation, token).catch((error: unknown) => {
+        // Nothing was decided, and the session still has some time left.
+        if (error instanceof ServiceError && error.problem !== 'signed_out' && error.problem !== 'gone' && !this.ended(token)) return token;
+        throw error;
+      });
+    }
+    const answer = await call(token).catch(async (error: unknown) => {
+      if (!(error instanceof ServiceError) || error.problem !== 'signed_out') throw error;
+      // The service ended this session early. One renewal and one more try, and then it counts.
+      return call(await this.renew(id, generation, token));
+    });
+    this.current(id, generation);
+    return answer;
   }
 
   /** The reading tools of a session that is not stored yet. */
@@ -104,12 +112,12 @@ export class SignInSessions {
 
   /** Ends a session that was never stored, as after a sign-in that failed. Another one of the same person must live on. */
   async drop(session: Session): Promise<void> {
-    if (!this.hasAnother(session)) await this.end(session, false);
+    if (session.connectorId === ZOHO_MAIL || !this.hasAnother(session)) await this.end(session, false);
   }
 
   /** After a Disconnect: waits for its session to end, and for one that a renewal under way still brings. */
   async disconnected(id: string): Promise<{ ended: boolean; note: string | null }> {
-    if (!isSignInServiceId(id)) return { ended: false, note: null };
+    if (!isSessionId(id)) return { ended: false, note: null };
     const ended = (await this.settled(id)) && this.leftover(id) === null;
     this.leftovers.delete(id);
     return { ended, note: ended ? null : leftoverWords(id) };
@@ -117,9 +125,9 @@ export class SignInSessions {
 
   /** What the person should know of an earlier session that its service did not say it ended. */
   leftover(id: string): string | null {
-    const left = isSignInServiceId(id) ? this.leftovers.get(id) : undefined;
+    const left = isSessionId(id) ? this.leftovers.get(id) : undefined;
     const isNow = left?.generation === this.deps.connectorStore.getGeneration(id) && this.deps.now() - left.at < LEFTOVER_MS;
-    return isNow ? leftoverWords(id as SignInServiceId, true) : null;
+    return isNow ? leftoverWords(id as SessionId, true) : null;
   }
 
   /** Waits until no session of a service, or of any, is being renewed or ended. False when that takes too long. */
@@ -151,7 +159,8 @@ export class SignInSessions {
     const key = `${id}:${accessToken}`;
     let ending = this.endings.get(key);
     if (!ending) {
-      ending = endSession(this.deps, signIn, { accessToken, refreshToken }).then((ended) => {
+      const asked = id === ZOHO_MAIL ? endZohoSession(this.deps, signIn, refreshToken) : endSession(this.deps, signIn, { accessToken, refreshToken });
+      ending = asked.then((ended) => {
         if (!ended && used && !this.closed) this.leftovers.set(id, { generation: this.deps.connectorStore.getGeneration(id), at: this.deps.now() });
         return ended;
       }).finally(() => this.endings.delete(key));
@@ -169,11 +178,17 @@ export class SignInSessions {
     return isSignInToken(stored) && stored.accessToken !== accessToken && maybeSamePerson(stored.signIn, signIn);
   }
 
-  private current(id: SignInServiceId, generation: number): SignInToken {
+  /** Zoho ends one session alone, and lets a person have twenty. So the one before goes, also when it was the same person's. */
+  private isAnother(last: SignInToken, next: SignInToken): boolean {
+    return last.connectorId === ZOHO_MAIL && last.refreshToken !== next.refreshToken;
+  }
+
+  private current(id: SessionId, generation: number): SignInToken {
     const token = !this.closed && this.deps.connectorStore.getGeneration(id) === generation ? this.deps.tokenStore.getToken(id) : null;
     if (!isSignInToken(token)) throw new ServiceError('gone');
     // A session is sent to the address it was made for and to no other.
-    if (token.signIn.resource !== this.deps.services[id].resource) throw new ServiceError('signed_out');
+    const isItsPlace = id === ZOHO_MAIL ? zohoRegionOf(token.signIn) !== null : token.signIn.resource === this.deps.services[id].resource;
+    if (!isItsPlace) throw new ServiceError('signed_out');
     return this.newest(token);
   }
 
@@ -184,7 +199,7 @@ export class SignInSessions {
   }
 
   /** Writes a renewed session in place of the one before. When that fails, Dusk goes on with it from memory and writes it later. */
-  private save(id: SignInServiceId, atOnce = false): void {
+  private save(id: SessionId, atOnce = false): void {
     const kept = this.unsaved.get(id);
     if (!kept || (!atOnce && this.deps.now() < kept.tryAt)) return;
     kept.tryAt = this.deps.now() + SAVE_PAUSE_MS;
@@ -197,16 +212,14 @@ export class SignInSessions {
     }
   }
 
-  private async ask(id: SignInServiceId, generation: number, token: SignInToken, tool: string, args: Record<string, unknown>): Promise<unknown> {
+  private async ask(id: SignInServiceId, token: SignInToken, tool: string, args: Record<string, unknown>): Promise<unknown> {
     // A renewed session greets the service anew: one greeting may belong to one session.
     let known = this.clients.get(id);
     if (known?.accessToken !== token.accessToken) {
       known = { accessToken: token.accessToken, client: new ToolsClient(this.deps.services[id], this.deps) };
       this.clients.set(id, known);
     }
-    const data = await known.client.call(tool, args, { accessToken: token.accessToken });
-    this.current(id, generation);
-    return data;
+    return known.client.call(tool, args, { accessToken: token.accessToken });
   }
 
   private timeLeft(token: SignInToken): number {
@@ -224,7 +237,7 @@ export class SignInSessions {
   }
 
   /** One renewal at a time: a service may take each renewal token only once. */
-  private renew(id: SignInServiceId, generation: number, stale: SignInToken): Promise<SignInToken> {
+  private renew(id: SessionId, generation: number, stale: SignInToken): Promise<SignInToken> {
     const key = `${id}:${generation}`;
     let running = this.renewals.get(key);
     if (!running) {
@@ -236,7 +249,7 @@ export class SignInSessions {
       }
       running = this.renewNow(id, generation, stale).catch((error: unknown) => {
         if (error instanceof ServiceError && error.problem !== 'signed_out' && error.problem !== 'gone') {
-          this.pauses.set(id, { key, until: this.deps.now() + Math.max(RENEW_PAUSE_MS, error.retryAfterMs ?? 0), error });
+          this.pauses.set(id, { key, until: this.deps.now() + Math.max(id === ZOHO_MAIL ? ZOHO_RENEW_PAUSE_MS : RENEW_PAUSE_MS, error.retryAfterMs ?? 0), error });
         }
         throw error;
       }).finally(() => this.renewals.delete(key));
@@ -245,15 +258,16 @@ export class SignInSessions {
     return running;
   }
 
-  private async renewNow(id: SignInServiceId, generation: number, stale: SignInToken): Promise<SignInToken> {
+  private async renewNow(id: SessionId, generation: number, stale: SignInToken): Promise<SignInToken> {
     const stored = this.current(id, generation);
     if (stored.accessToken !== stale.accessToken) return stored;
     if (!stored.refreshToken) throw new ServiceError('signed_out');
     let grant;
     try {
-      grant = await renewSession(this.deps, stored.signIn, stored.refreshToken, stored.scopes);
+      grant = id === ZOHO_MAIL ? await renewZohoSession(this.deps, stored.signIn, stored.refreshToken)
+        : await renewSession(this.deps, stored.signIn, stored.refreshToken, stored.scopes);
     } catch (error) {
-      if (error instanceof ServiceError && (error.problem === 'refused' || error.problem === 'unknown_app')) throw new ServiceError('signed_out');
+      if (error instanceof ServiceError && ['refused', 'unknown_app', 'wrong_secret'].includes(error.problem)) throw new ServiceError('signed_out');
       throw error;
     }
     const renewed: SignInToken = {

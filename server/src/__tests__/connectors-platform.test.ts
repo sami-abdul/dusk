@@ -430,6 +430,7 @@ describe('Phase 4 — Mandatory confirm_before_send Policy Guard', () => {
       'missive',
       'outlook-zoho',
       'slack',
+      'zoho-mail',
     ]);
     for (const c of commsConnectors) {
       expect(c.sendPolicy).toBe('confirm_before_send');
@@ -860,7 +861,7 @@ describe('Phase 4: Workspace Routing & Contextual Nudge Dismissal', () => {
 
     try {
       const initial = (await app.inject({ method: 'GET', url: '/api/connectors' })).json() as { connectors: Array<{ id: string }> };
-      expect(initial.connectors).toHaveLength(9);
+      expect(initial.connectors).toHaveLength(10);
 
       const routeRes = await app.inject({
         method: 'PATCH',

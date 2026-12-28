@@ -3,6 +3,8 @@ import { ExternalLink } from 'lucide-react';
 import type { ApiKeyField, ConnectorSetupService, ConnectRequest } from '@dusk/shared';
 import '../onboarding/onboarding.css';
 import { BrowserSignIn } from './BrowserSignIn';
+import { asksForCode } from './tool-words';
+import { ZohoForm } from './ZohoForm';
 
 /** What the user typed into a key form, by field. */
 export type ConnectValues = Partial<Record<ApiKeyField['id'], string>>;
@@ -75,7 +77,17 @@ export function ConnectPanel({
           Use a key instead
         </button>
       )}
-      {methods.includes('api_key') && service.apiKey && keyOpen && (
+      {methods.includes('api_key') && asksForCode(service) && (
+        <ZohoForm
+          service={service}
+          values={values}
+          onValues={onValues}
+          busy={busy}
+          failed={error !== null}
+          onConnect={(sent) => onConnect({ method: 'api_key', values: sent })}
+        />
+      )}
+      {methods.includes('api_key') && service.apiKey && !asksForCode(service) && keyOpen && (
         <form className="onb-svc-form" data-onb-method="api_key" onSubmit={submit}>
           {(signsIn || methods.some((m) => m === 'gh_cli' || m === 'settings_file')) && <p className="onb-svc-sub">Or paste a key:</p>}
           {service.apiKey.fields.map((field, at) => (

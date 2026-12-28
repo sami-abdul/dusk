@@ -10,6 +10,7 @@ import {
 import { CLOSED_WHY, SignInsClosedError } from '../connectors/closed.js';
 import { MAX_WAIT_MS } from '../connectors/sign-in/http.js';
 import { CUT_SHORT_WORDS } from '../connectors/sign-in/words.js';
+import { joinNotedMails, noteOf, type NotedMail } from '../comms/noted-mails.js';
 import type { Store } from '../db.js';
 import { alignDueCards, sortDueCards } from '../due-cards.js';
 import { alertCard, immediateHealthCards, resolveRecoveredHealth } from '../services/alert-cards.js';
@@ -166,6 +167,8 @@ export class AccountReads {
   private readonly reached = new Map<string, boolean>();
   /** Until when the timer leaves an account alone whose last read took many requests. */
   private readonly paced = new Map<string, { until: number; account: string | null }>();
+  /** The mails of the last look at the notes. */
+  private notedMails: readonly NotedMail[] = [];
   private clocks: Clocks;
   private closing = false;
 
@@ -225,6 +228,12 @@ export class AccountReads {
   reroute(id: string): boolean {
     const workspace = this.deps.provider()?.messageWorkspace(id, this.deps.config);
     return workspace ? this.deps.store.moveLinkedComms(id, workspace) : false;
+  }
+
+  /** The notes were read. Returns the rows of those whose mail came from its mailbox too, which stand for nothing now. */
+  join(notes: readonly NotedMail[]): Set<string> {
+    this.notedMails = notes;
+    return joinNotedMails(this.deps.store, notes, this.deps.provider()?.ownMail?.() ?? null);
   }
 
   /** Whether this Health row is an account's own, which only its read replaces. */
@@ -559,10 +568,27 @@ export class AccountReads {
       }
       store.updateCommsState(item.id, 'waiting');
     }
+    const own = id === 'zoho-mail' ? this.deps.provider()?.ownMail?.() ?? null : null;
+    if (own) this.placeWithNotes(linked, own);
     for (const item of comms) store.upsertCommsItem(item);
+    if (own) joinNotedMails(store, this.notedMails, own);
     // An archived message, or a reply sent during this read, stays closed on the next one.
     this.fileCards(linked.cards.filter((card) => typeof card.metadata.commsId !== 'string' ||
       store.getCommsById(card.metadata.commsId)?.state === 'needs_reply'));
+  }
+
+  /** Puts each mail that the notes hold too, and its card, into the workspace of its note, also once the note is gone. */
+  private placeWithNotes({ comms = [], cards }: LinkedFeedResult, own: readonly string[]): void {
+    for (const item of comms) {
+      const { linkedReply } = item;
+      if (!linkedReply) continue;
+      const note = noteOf(this.notedMails, own, { ...item, sender: item.messages?.[0]?.sender ?? item.contact });
+      const workspace = note?.workspace ?? (linkedReply.noted ? this.deps.store.getCommsById(item.id)?.workspace : undefined);
+      if (!workspace) continue;
+      item.workspace = workspace;
+      item.linkedReply = { ...linkedReply, noted: true };
+      for (const card of cards) if (card.metadata.commsId === item.id) card.workspace = workspace;
+    }
   }
 
   /**

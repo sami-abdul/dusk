@@ -1,0 +1,59 @@
+import { readHeaders, readPage, sendReply, type ZohoListed } from '../connectors/zoho/mail.js';
+import { ZOHO_PAGE, zohoProblemWords, type ZohoAccount } from '../connectors/zoho/account.js';
+import { ServiceError } from '../connectors/sign-in/index.js';
+import { answerAddress, answeredUntil, type StoredMail } from './zoho-mail.js';
+import { alsoAnswered, relinked, unknown, type Answerable, type Refusal } from './reply.js';
+
+/**
+ * Sends one reply from the person's Zoho mailbox. The answer has to say in its body that the reply went out. Anything
+ * that leaves this open is "unsure", and it is not sent again.
+ */
+
+const nothingWent = (status: number, words: string): Refusal => ({ status, error: `${words} Nothing went out.` });
+const mayNotSend = nothingWent(403, 'This sign-in may not send mail, because its code was made without the right ZohoMail.messages.CREATE. Disconnect Zoho Mail in Settings, Tools, copy all the rights there and connect it again.');
+const signedOut = nothingWent(409, 'Sign in to Zoho Mail again to reply.');
+
+const problemOf = (error: unknown) => {
+  if (!(error instanceof ServiceError)) throw error;
+  return error;
+};
+
+export async function sendZohoReply(
+  zoho: Pick<ZohoAccount, 'ask' | 'notes'>, item: Answerable, stored: () => StoredMail[], html: string
+): Promise<Refusal | null> {
+  const { generation, recipient, from, subject, firstLines } = item.linkedReply;
+  const { sourceMessageId: mail } = item;
+  const notes = zoho.notes();
+  if (!notes) return relinked;
+  const ask = zoho.ask(generation);
+  try {
+    // The last look can be a minute old, and the person may have answered in Zoho since.
+    const [inbox, sent] = [await readPage(ask, notes.mailbox, notes.inbox, { limit: ZOHO_PAGE }), await readPage(ask, notes.mailbox, notes.sent, { limit: ZOHO_PAGE })];
+    const now = new Map<string, ZohoListed>(inbox.mails.map((one) => [one.id, one]));
+    const threadOf = (row: StoredMail) => now.get(row.sourceMessageId ?? '')?.thread ?? row.conversationKey ?? '';
+    const answered = answeredUntil(sent.mails, stored(), threadOf);
+    if (Date.parse(item.lastInboundAt ?? item.createdAt) <= (answered.get(threadOf(item)) ?? 0)) return alsoAnswered(item.channel);
+    if (firstLines) {
+      // Its headers were not read, because that could have marked it as read.
+      const address = answerAddress(recipient, await readHeaders(ask, notes.mailbox, notes.inbox, mail), notes.own);
+      if (address !== recipient) return nothingWent(409, `This mail wants its answer at ${address}. Answer it in Zoho.`);
+    }
+  } catch (error) {
+    const { problem } = problemOf(error);
+    if (problem === 'signed_out') return signedOut;
+    if (problem === 'gone') return relinked;
+    return nothingWent(502, `Zoho Mail ${zohoProblemWords(error as ServiceError)}.`);
+  }
+  try {
+    await sendReply(ask, notes.mailbox, mail, { from: from ?? notes.send[0], to: recipient, subject, html });
+    return null;
+  } catch (error) {
+    switch (problemOf(error).problem) {
+      // The look a moment ago worked, so what is missing is the right to send.
+      case 'forbidden': case 'signed_out': return mayNotSend;
+      case 'refused': return nothingWent(409, 'Zoho did not take this reply.');
+      case 'busy': return nothingWent(409, 'Zoho asks to wait a little.');
+      default: return unknown;
+    }
+  }
+}
