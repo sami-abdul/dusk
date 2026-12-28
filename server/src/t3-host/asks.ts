@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { endingHash } from '../asks/readings.js';
 import { clipLine } from '@dusk/shared/comms-people';
+import { withoutReplyContext } from '@dusk/shared/reply-context';
 import { RUN_STOPPED, type RunFailure } from '@dusk/shared/types';
 import { ASKED_AGAIN } from '../activity.js';
 import { readPlainAsk, type PlainAsk } from '../collectors/plain-ask.js';
@@ -984,7 +985,7 @@ export function markOf(message: Message, threadId?: string, held?: MessageMark, 
     text: closing || plain || unread ? message.text : draft || sent ? read.text : null,
     ...(draft && read.drafts ? { drafts: read.drafts } : {}),
     forCards: message.role !== 'assistant' || (finished && FOR_CARDS.test(message.text)), runId: message.runId ?? null,
-    passing, words: human && !byAgent ? message.text.slice(0, MAX_WORDS) : null,
+    passing, words: human && !byAgent ? withoutReplyContext(message.text).slice(0, MAX_WORDS) : null,
   };
 }
 

@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { askedWords } from '@dusk/shared/decisions';
+import { askedWords, quotedAsk } from '@dusk/shared/decisions';
 import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import { movesAway } from '@dusk/shared/moves';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
@@ -15,7 +15,7 @@ import {
 import { cutText, keeping, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
 import { isImplicitReferenceApproval, onlyRests, ownDefault, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
-import { expandReplyContextLinks, formatReplyContextSummary, isQuoteOf } from '../services/reply-context.js';
+import { expandReplyContextLinks, formatReplyContextSummary, isQuoteOf, namedReply, withoutReplyContext } from '../services/reply-context.js';
 import { askOfReply } from '../t3-host/reply-ids.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
@@ -2075,9 +2075,9 @@ function isUnrelatedCompletionForChoiceAsk(askText: string, replyText: string): 
   return true;
 }
 
-/** The same for a text and for what the collector shows of it. */
+/** The same for a text and for what the collector shows of it, and for a reply whatever its line says beside the question. */
 export function hashReplyText(text: string): string {
-  return crypto.createHash('sha1').update(readableText(text).trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 20);
+  return crypto.createHash('sha1').update(withoutReplyContext(readableText(text)).trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 20);
 }
 
 function stripFencedCodeBlocks(text: string): string {
@@ -5117,9 +5117,7 @@ function hasUnscopedDoneBoundary(
   for (const [i, m] of msgs.entries()) {
     if (m.role === 'user') {
       answersDraftNote = noted.has(i);
-      scopedState = /^(?:(?:min|max)\s+lane\s+)?\[Re: [^\n]+\]\r?\n/i.test(m.text ?? '')
-        ? 'scoped'
-        : 'unscoped';
+      scopedState = namedReply(m.text ?? '') ? 'scoped' : 'unscoped';
       continue;
     }
     if (m.role !== 'assistant' || !m.text) continue;
@@ -5648,7 +5646,7 @@ const EXPLICIT_PREVIOUS_ASK_CANCEL_RE =
   /\b(?:(?:the\s+)?(?:previous|prior|earlier|last)\s+(?:question|ask|request|decision|choice|option|prompt)\s+(?:is|was|has\s+been)\s+(?:cancelled|canceled|withdrawn|obsolete|replaced|superseded|dropped|no\s+longer\s+(?:needed|valid|applicable))|(?:ignore|disregard|skip|drop|cancel|forget)\s+(?:my\s+|the\s+)?(?:previous|prior|earlier|last)\s+(?:question|ask|request|decision|prompt)|this\s+(?:replaces|supersedes)\s+(?:my\s+|the\s+)?(?:previous|prior|earlier|last)\s+(?:question|ask|request|decision|prompt))\b/i;
 
 function normalizeScopedMatchText(text: string, preservePathCase: boolean): string {
-  const collapsed = text.trim().replace(/\s+/g, ' ');
+  const collapsed = text.trim().replaceAll('|', '/').replace(/\s+/g, ' ');
   if (!preservePathCase) return collapsed.toLowerCase();
   return collapsed.replace(/\S+/g, (tok) => (/[._/#]/.test(tok) ? tok : tok.toLowerCase()));
 }
@@ -5666,9 +5664,6 @@ export interface AskedAt {
   waitedAt?: (ms: number) => boolean;
 }
 
-/** The line that an inbox puts above an answer, which quotes what its card is called or one of its items. */
-const LINE_ABOVE_RE = /^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\]\r?\n/i;
-
 /**
  * A person's words with the ask that they had in front of them, when it is another one than the ask at hand. `others` are all other
  * asks of the thread that are known. An answer from a card is for its ask, `sentFor`, and for the same one asked once more. That is null
@@ -5682,7 +5677,7 @@ export function theirAsk(words: PersonsWords, asked: AskedAt, others: readonly A
   const writtenAt = Date.parse(words.at);
   const isEarlier = writtenAt < at;
   const known = others.filter((one) => one.at <= writtenAt).sort((a, b) => a.at - b.at);
-  const line = sentFor ? undefined : LINE_ABOVE_RE.exec(words.text)?.[1];
+  const line = sentFor ? undefined : namedReply(words.text)?.question;
   if (sentFor === undefined && line === undefined) return withLastAsked(words, asked, known);
   const to = sentFor ? known.find((one) => one.ask.askMessageId === sentFor)?.ask : undefined;
   // An agent can ask the same once more before the inbox that sent the answer has heard of it.
@@ -5722,7 +5717,7 @@ const rowsOf = (ask: OpenAsk): string => itemsOf(ask).map(({ number, mark }) => 
 /** Whether the line above an answer can be about this ask: what it is called, or one of its items, or how one of them begins. */
 function mayMean(line: string, { summary, items }: OpenAsk): boolean {
   // One that a plan read is quoted in the agent's own words
-  const asked = [summary, ...items.flatMap((item) => (item.reading ? [item.ask, askedWords(item)] : item.ask))];
+  const asked = [summary, ...items.flatMap((item) => (item.reading ? [item.ask, askedWords(item), quotedAsk(item)] : item.ask))];
   return asked.some((one) => isQuoteOf(line, one)) || doesHeaderName(line, asked);
 }
 
@@ -5858,20 +5853,20 @@ function isAnswer(ask: Asked, words: string): boolean {
 }
 
 /** Whether a message says itself which question it is for. */
-export const quotesAsk = (words: string): boolean => LINE_ABOVE_RE.test(words);
+export const quotesAsk = (words: string): boolean => namedReply(words) !== null;
 
 /** Whether a message is for this question by its words: it quotes it, or is all about it. */
 export function isForAsk(ask: Asked, words: string): boolean {
-  const header = words.match(LINE_ABOVE_RE);
-  return header ? doesScopedHeaderMatchAsk(header[1], ask) : isAllAbout(ask, words);
+  const header = namedReply(words);
+  return header ? doesScopedHeaderMatchAsk(header.question, ask) : isAllAbout(ask, words);
 }
 
 /** Whether a message that is for this question answers it. */
-export const answersAsk = (ask: Asked, words: string): boolean => isAnswer(ask, stripReplyEnvelope(words.replace(LINE_ABOVE_RE, '')));
+export const answersAsk = (ask: Asked, words: string): boolean => isAnswer(ask, stripReplyEnvelope(namedReply(words)?.words ?? words));
 
 /** What a person's message asks of the agent: how it all stands, something back, or nothing. `isReply`: it went out from a card. */
 export function asksAgent(words: string, isReply: boolean): 'all' | 'back' | null {
-  const plain = stripReplyEnvelope(words.replace(LINE_ABOVE_RE, ''));
+  const plain = stripReplyEnvelope(namedReply(words)?.words ?? words);
   if (!isReply && HOW_THINGS_STAND_RE.test(normalizeSpaces(plain))) return 'all';
   return isGeneralFollowUp(plain) || (!isReply && isHousekeepingText(plain)) ? 'back' : null;
 }
@@ -5886,9 +5881,11 @@ interface EvaluateT3ThreadAsksArgs extends ThreadReadingRules {
 
 function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<void, ThreadAskEvalResult, void> {
   const {
-    threadId, messages, dispatches, storedCards, answers, waiting = [], workspace = '', doneRuleFrom = Infinity, nameDrafts = draftNames(args.threadId),
+    threadId, dispatches, storedCards, answers, waiting = [], workspace = '', doneRuleFrom = Infinity, nameDrafts = draftNames(args.threadId),
   } = args;
   const threadTitle = args.threadTitle ?? threadId;
+  // What a reply is about can hold a "go" or a day, and the person said neither.
+  const messages = args.messages.map((one) => (one.role === 'user' && one.text ? { ...one, text: withoutReplyContext(one.text) } : one));
 
   const inOneRun = (a: number, b: number): boolean =>
     !messages[a].run_id || !messages[b].run_id || messages[a].run_id === messages[b].run_id;
@@ -5910,7 +5907,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     !saidElsewhere.has(i) &&
     !(isScheduledPrompt(messages[i].message_id) && Date.parse(messages[i].created_at) >= doneRuleFrom);
   const operatorText = (i: number) =>
-    (messages[i].text ?? '').replace(/^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?[^\n\]]+\](?:\r?\n)+/i, '');
+    namedReply(messages[i].text ?? '')?.words ?? messages[i].text ?? '';
 
   // Per-message memoization avoids re-running space normalization and regex classifiers across
   // the reverse scan, forward resolution pass, and RUNNING causal progress check on large threads.
@@ -6570,15 +6567,15 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       if (dispatchRec?.answeredDraftId) for (const id of withItsMessage(dispatchRec.answeredDraftId)) answeredDraftIds.add(id);
       answersDraftNote = Boolean(dispatchRec?.draftId);
       const rawMsgText = msg.text ?? '';
-      const scopedHeaderMatch = rawMsgText.match(LINE_ABOVE_RE);
+      const scopedHeaderMatch = namedReply(rawMsgText);
       const sentFor = answeredBy(msg.message_id);
       /** Whether an answer from a card is for this ask. Its ID says that better than the line above its words. */
       const isAbout = (ask: EvaluatedThreadAsk): boolean =>
-        (sentFor === undefined ? doesScopedHeaderMatchAsk(scopedHeaderMatch![1], ask) : ask.mergedMessageIds.has(sentFor ?? ''));
+        (sentFor === undefined ? doesScopedHeaderMatchAsk(scopedHeaderMatch!.question, ask) : ask.mergedMessageIds.has(sentFor ?? ''));
       let strippedReplyBody = '';
       let isKeepOpenScopedReply = false;
       if (scopedHeaderMatch) {
-        strippedReplyBody = stripReplyEnvelope(rawMsgText.slice(scopedHeaderMatch[0].length)).trim();
+        strippedReplyBody = stripReplyEnvelope(scopedHeaderMatch.words).trim();
         if (dispatchRec?.cardId || cycleAsks.length >= 2) {
           isKeepOpenScopedReply =
             !strippedReplyBody ||
@@ -6635,7 +6632,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         if (canResolve(single, i, msgMs)) {
           let scopedHeaderMatchesSingle = true;
           if (scopedHeaderMatch) {
-            const headerText = scopedHeaderMatch[1];
+            const headerText = scopedHeaderMatch.question;
             if (isAbout(single)) {
               scopedHeaderMatchesSingle = true;
             } else if (sentFor !== undefined || resolvedAsks.some(isAbout)) {
@@ -6666,7 +6663,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             // An explicit `[Re: <header>]` reply is strictly scoped to that named ask and must
             // NEVER fall through to close an unrelated remaining sibling ask if the header names
             // an already-closed or absent ask.
-            const headerText = scopedHeaderMatch[1];
+            const headerText = scopedHeaderMatch.question;
             let targetAsks = eligible.filter(isAbout);
             if (
               targetAsks.length !== 1 &&
@@ -9202,7 +9199,7 @@ async function readT3History(
     const operatorTurn = (i: number) => threadMsgs[i].role === 'user' &&
       (threadMsgs[i].created_by === 'user' || dispatches.has(i));
     const operatorText = (i: number) =>
-      (threadMsgs[i].text ?? '').replace(/^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?[^\n\]]+\](?:\r?\n)+/i, '');
+      namedReply(threadMsgs[i].text ?? '')?.words ?? threadMsgs[i].text ?? '';
 
     // Detect lane strictly from operator user directives (never assistant quotes of docs/rulebooks)
     let lane: Workstream['lane'] = 'unknown';

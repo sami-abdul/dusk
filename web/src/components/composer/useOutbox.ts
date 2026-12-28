@@ -30,6 +30,8 @@ export interface Composed {
   text: string;
   /** What the conversation shows of it all. */
   outgoingText: string;
+  /** The line above it that says what it is for, as the preview showed it. The agent gets this very one. */
+  line?: string;
   /** What they chose. Without a choice it is a plain reply. */
   decisions: DecisionSelection[];
   lane: 'min' | 'max' | null;
@@ -170,7 +172,7 @@ export function useOutboxBadges(): Map<string, CardOutboxBadge> {
 export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'draft' | 'replaceDraft'>, on: OnCard = { card }) {
   const source = card.metadata?.environment as Source | undefined;
 
-  const send = ({ text, outgoingText, decisions, lane, attachments, files }: Composed) => {
+  const send = ({ text, outgoingText, line, decisions, lane, attachments, files }: Composed) => {
     const about = { expectedAskMessageId: card.askMessageId ?? null, expectedTextHash: askTextHash(card), lane, attachments };
     const { start, tasks } = on;
     const askCardId = on.card.request?.ask?.id;
@@ -186,12 +188,13 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
       draft: storedDraft(decision.draft, card.items, undefined, undefined, group),
       request: isFinishedCard(card.id) && card.askMessageId
         ? { to: 'finished', piece: card.askMessageId, message: text || FILES_ONLY_MESSAGE, options: about }
-        : decisions.length > 0 ? { to: 'decide', options: { ...about, decisions, note: text || undefined } }
+        : decisions.length > 0 ? { to: 'decide', options: { ...about, decisions, note: text || undefined, ...(line && { replyLine: line }) } }
         : {
             to: 'reply',
             message: text || FILES_ONLY_MESSAGE,
             options: {
               ...about,
+              ...(line && { replyLine: line }),
               ...(ownItems(card).length > 0 && ownItems(card).every((it) => Boolean(it.sourceHash))
                 ? { expectedItemHashes: ownItems(card).map((it) => it.mark ?? it.sourceHash!) }
                 : { expectedItems: buildExpectedReplyItems(card) }),

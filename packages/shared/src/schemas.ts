@@ -627,9 +627,16 @@ const expectedTextHash = z.string().length(64).optional();
  */
 const waitedMs = z.number().int().min(0).optional();
 
+/**
+ * The line above the reply as the person saw it, which says what the reply is for. It goes out as it is, also when a plan has read the card
+ * anew since. The server ignores one that is not in that form.
+ */
+const replyLine = z.string().optional();
+
 /** `POST /api/cards/:id/reply`. */
 export const cardReplyRequestSchema = z.object({
   message: z.string().max(REPLY_MAX_CHARS).trim().min(1),
+  replyLine,
   waitedMs,
   clientRequestId: z.string().trim().min(1).max(200).optional(),
   markDone: z.boolean().optional().default(true),
@@ -735,6 +742,7 @@ export const cardDecideRequestSchema = z.object({
     .max(50)
     .default([]),
   note: z.string().max(8000).optional(),
+  replyLine,
   lane: z.enum(['min', 'max']).nullable().optional(),
   expectedAskMessageId: askMessageId.optional(),
   expectedTextHash,

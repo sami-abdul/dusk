@@ -496,6 +496,8 @@ export const api = {
     message: string,
     opts: {
       expectedAskMessageId: string | null;
+      /** The line above the message as the person saw it, which says what it is for. */
+      replyLine?: string;
       /** The hash of the text a linked machine's card showed. */
       expectedTextHash?: string;
       expectedItems?: ExpectedReplyItem[];
@@ -533,6 +535,7 @@ export const api = {
         lane: opts.lane ?? null,
         expectedAskMessageId: opts.expectedAskMessageId,
         expectedTextHash: opts.expectedTextHash,
+        replyLine: opts.replyLine,
         ...(opts.expectedItems && opts.expectedItems.length > 0
           ? { expectedItems: opts.expectedItems }
           : {}),
@@ -570,6 +573,8 @@ export const api = {
     payload: {
       decisions: DecisionSelection[];
       expectedAskMessageId: string | null;
+      /** The line above the message as the person saw it, which says what it is for. */
+      replyLine?: string;
       /** The hash of the text a linked machine's card showed. */
       expectedTextHash?: string;
       note?: string;
@@ -590,6 +595,7 @@ export const api = {
         decisions: payload.decisions,
         expectedAskMessageId: payload.expectedAskMessageId,
         expectedTextHash: payload.expectedTextHash,
+        replyLine: payload.replyLine,
         note: payload.note?.trim() ? payload.note.trim() : undefined,
         lane: payload.lane ?? null,
         attachments: payload.attachments ?? [],

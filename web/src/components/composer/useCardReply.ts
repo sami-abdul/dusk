@@ -1,8 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { askedWords, REPLY_MAX_CHARS, withReplyContext } from '@dusk/shared';
+import { askAnswered, lineAbove, quotedAsk, REPLY_MAX_CHARS, withReplyContext } from '@dusk/shared';
 import { groupOf } from '@dusk/shared/groups';
 import {
-  decisionContextCard,
   hasMultipleDecisionAsksInPlay,
   previewReply,
   rowDraftStaleReason,
@@ -305,18 +304,20 @@ export function useCardReply({
     onScreen.current = { cardId: card.id, asks, since: before.cardId === card.id ? performance.now() : -Infinity, isOther: false };
   }, [open, card.id, asks]);
 
-  /** The message as the agent gets it. */
+  /** The message as the agent gets it, and the line above it that says what it is for, when it has one. */
   const messageWith = useCallback(
-    (selections: DecisionSelection[], words: string, attachments: string[]) => {
-      const first = selections.length > 0 ? Math.min(...selections.map(({ index }) => index)) : -1;
-      return withReplyContext(
-        selections.length > 0 ? decisionContextCard(card, decision.rows, selections) : card,
-        previewReply(decision.rows, selections, { note: words, lane, attachments }),
+    (selections: DecisionSelection[], note: string, attachments: string[]) => {
+      const places = selections.map(({ index }) => index);
+      const first = places.length > 0 ? Math.min(...places) : -1;
+      const words = previewReply(decision.rows, selections, { note, lane, attachments });
+      const outgoingText = withReplyContext(
+        askAnswered(shown, places), words,
         includeAskContext || (Boolean(card.threadId) && hasMultipleDecisionAsksInPlay(decision.rows, selections)),
-        [...siblingAskSummaries, ...(card.items ?? []).filter((_, index) => index !== first).map(askedWords)]
+        [...siblingAskSummaries, ...(shown.items ?? []).filter((_, index) => index !== first).map(quotedAsk)]
       );
+      return { outgoingText, line: lineAbove(outgoingText, words) };
     },
-    [card, decision.rows, lane, includeAskContext, siblingAskSummaries]
+    [shown, card.threadId, decision.rows, lane, includeAskContext, siblingAskSummaries]
   );
 
   /** What goes out if the person sends now, for the live preview. */
@@ -329,7 +330,7 @@ export function useCardReply({
           const state = uploads[fileKey(file)];
           return state?.status === 'ready' ? state.path : file.name;
         })
-      ),
+      ).outgoingText,
     [messageWith, decision.selections, note, files, uploads]
   );
 
@@ -427,7 +428,7 @@ export function useCardReply({
     pressed.current = true;
     send({
       text,
-      outgoingText: messageWith(selections, text || (selections.length === 0 ? FILES_ONLY_MESSAGE : ''), readyPaths),
+      ...messageWith(selections, text || (selections.length === 0 ? FILES_ONLY_MESSAGE : ''), readyPaths),
       decisions: selections,
       lane,
       attachments: readyPaths.map((path) => ({ path })),
