@@ -104,6 +104,11 @@ export async function callService(fetchImpl: typeof fetch, url: string, options:
 
 /** A service that asks for more is asked again after this. */
 export const MAX_WAIT_MS = 60 * 60_000;
+/** How long it is until the end of a pause, or 0 when it is over. An end further off than any pause comes from a clock that was set back. */
+export function pauseLeftMs(until: number, nowMs: number): number {
+  const left = until - nowMs;
+  return left > 0 && left <= MAX_WAIT_MS ? left : 0;
+}
 /** `X-RateLimit-Reset`, and what others call it, such as `RateLimit-ResetTime` and `X-RateLimit-Requests-Reset`. */
 const LIMIT_RESET = /^((?:x-)?ratelimit-(?:[a-z]+-)*)reset(?:time)?$/;
 
@@ -145,10 +150,10 @@ export function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
-/** A JSON object, or null for anything else. */
-export function parseRecord(body: string): Record<string, unknown> | null {
+/** A JSON object, or null for anything else. `revive` is what JSON.parse takes. */
+export function parseRecord(body: string, revive?: Parameters<typeof JSON.parse>[1]): Record<string, unknown> | null {
   try {
-    return asRecord(JSON.parse(body));
+    return asRecord(JSON.parse(body, revive));
   } catch {
     return null;
   }
