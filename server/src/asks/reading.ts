@@ -646,21 +646,24 @@ const TO_GET_IT = /\b(?:i|we) (?:\w+ )?(?:have|get|see|know)\b/i;
 export const asksForSecret = (ask: string): boolean => asksForPassword([{ ask }]) || (SECRET.test(ask) && (!ASKS_LEAVE.test(ask) || TO_GET_IT.test(ask)));
 
 // Naming a secret in a report and asking for one in the next sentence are different things.
-const GIVE = /(?:^|[:,;(]\s*|\b(?:please|then|and|or|just|now|you|bitte)\s+)(?:send|give|share|paste|enter|type|provide|tell|text|hand|gib|sende|schick|nenn|reply with|respond with|answer with)\b/i;
+const GIVE = /(?:^|[:,;(]\s*|\b(?:please|then|and|or|just|now|you|bitte)\s+)(?:send|get me|give|share|paste|enter|type|provide|tell|text|hand|gib|sende|schick|nenn|reply with|respond with|answer with)\b/i;
 const NEED = /^(?:needs operator|needs you|waiting on you|from you)\s*[:,-]|\b(?:i|we)(?:['’]ll)? (?:still |also |just |now |will |would )?(?:need|require|lack|(?:am|are) (?:missing|waiting for))\b/i;
 const QUESTION = /\b(?:what(?:['’]s)?|which|wie (?:lautet|sind)|was ist|(?:can|could|may) (?:i|we) (?:have|get|see|know)|do you (?:have|know|remember))\b/i;
-const ABOUT = /\b(?:not|never|without|don['’]t|no longer|rotate|revoke|reset|delete|change|replace|renew|count|store|remove|rename|expire)\b|\b(?:design|usage|input|output|context|cached|[\d.,]+[km]?) tokens?\b|\btokens? (?:limit|use|budget|cost)s?\b/i;
+const ABOUT = /\b(?:not|never|without|don['’]t|no longer|rotate|revoke|reset|delete|change|replace|renew|count|store(?= (?:the|your|my|a) )|remove|rename|expire)\b|\b(?:design|usage|input|output|context|cached|[\d.,]+[km]?) tokens?\b|\btokens? (?:limit|use|budget|cost)s?\b/i;
 const DIRECT = /\b(?:key|code)(?=$|[!?.,:]| (?:from|that|which|did|was|opens|unlocks|here|now|please|to|for|of|in|on|do you see)\b)/i;
 
 function requestsAccess(sentence: string): boolean {
   if (ABOUT.test(sentence)) return false;
-  const request = GIVE.exec(sentence) ?? NEED.exec(sentence);
-  const question = sentence.includes('?') && QUESTION.exec(sentence);
-  if (!request && !question) return false;
-  const subject = request ? sentence.slice(request.index + request[0].length).trim() : sentence;
-  if (request && /^(?:the |a |an )?(?:report|update|message|reply|email|note)\b/i.test(subject)) return false;
-  return asksForPassword([{ ask: subject }]) || SECRET.test(subject) || DIRECT.test(subject) ||
-    /\b(?:passkey|recovery phrase|last (?:four|4) digits|login)\b/i.test(subject);
+  const request = GIVE.exec(sentence) ?? NEED.exec(sentence) ?? (sentence.includes('?') ? QUESTION.exec(sentence) : null);
+  if (!request) return false;
+  if (/^which one\b/i.test(sentence.slice(request.index)) && SECRET.test(sentence.slice(0, request.index))) return true;
+  const after = sentence.slice(request.index + request[0].length).trim().replace(/^(?:me|us|is|are)\s+/i, '');
+  if (/^(?:the |a |an )?(?:report|update|message|reply|email|note)\b/i.test(after)) return false;
+  const subject = after.replace(/^(?:the|your|our|my|a|an)\s+/i, '');
+  const near = subject.split(/\s+/, 5).join(' ');
+  return asksForPassword([{ ask: near }]) || SECRET.test(near) || (DIRECT.exec(subject)?.index ?? Infinity) < near.length ||
+    /\b(?:passkey|recovery phrase|last (?:four|4) digits)\b/i.test(near) ||
+    (/^(?:the|your)\b/i.test(after) && /\blogin\b/i.test(near));
 }
 
 /** Only words of the agent in the same sentence or list item count. */
