@@ -629,7 +629,7 @@ const NOBODY = /^(?:(?:the|your|an?|ai)\s+)*(?:agent|assistant|person|user|opera
 
 /** A key, a token or a code, as far as an ask is about giving one. "5,000 tokens" and "design tokens" are none. */
 const SECRETS = [
-  '(?:api|access|secret|private|public|ssh|licen[cs]e|signing|encryption|recovery|deploy|account)[\\s-]*keys?', 'keys? (?:for|to|of)', '(?<![\\d.,]\\s?k?\\s|design\\s)tokens?',
+  '(?:api|access|secret|private|public|ssh|licen[cs]e|signing|encryption|recovery|deploy|account)[\\s-]*keys?', 'keys? (?:for|to|of)', '(?<![\\d.,]\\s?k?\\s|design\\s)tokens?(?!\\s+colou?rs?\\b)',
   '(?<=(?:paste|send|give|enter|type|share)\\b[^.?!\\n]{0,40})keys?(?=\\s*(?:$|[^\\p{L}\\s]|(?:here|in|into|below|to|for|from|of|again|now|please|once)\\b))', 'secrets?', 'codes?(?=[^.?!\\n]{0,40}\\b(?:text message|sms|your phone|from (?:the|your) (?:\\p{L}+ )?app|sent to you)\\b)',
   '(?<=\\b(?:text message|sms|your phone)\\b[^.?!\\n]{0,40})codes?', 'credentials?', '(?:one[\\s-]?time|verification|security|access|auth(?:entication|orization)?|login|sign-in|sms|2fa|pairing|six[\\s-]digit|6[\\s-]digit)[\\s-]*codes?',
   '2fa|mfa|otp|pin', 'zugangsdaten|anmeldedaten|schlüssel',
@@ -685,6 +685,12 @@ export function asksForAccess(text: string): boolean {
 }
 
 export const asksForAccessBefore = (messages: readonly string[]): boolean => messages.some(asksForAccess);
+
+// A card can name what to supply without a request verb. Do not apply this to general conversation.
+const NAMED_SECRET = /^(?:(?:the|a|an|your|my|our|its)\s+(?:[\p{L}\d-]+\s+){0,5}|(?:door|shop|till|entry|unlock|bank|office|device)\s+)?(?:codes?|pins?|passcodes?|passwords?|keys?|tokens?|credentials?)(?:\s+(?:for|to|of|from|on|in)\s+[^?!.\n]+)?[.:]?$/iu;
+export const asksForSecretItem = ({ ask }: { ask: string }): boolean =>
+  asksForAccess(ask) || asksForSecret(ask.replace(/^pin\s+(?=(?:the|this|that|a)\s+[^.?!\n]{1,50}\s+to\b)/i, '')) ||
+  NAMED_SECRET.test(ask.trim());
 
 const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault || rule.deadlineAt) || isDecisionItemSensitive(rule) ||
   asksForPassword([rule]) || ACCESS.test(rule.ask) || /\b(?:pay|refund)\b/i.test(rule.ask) || OBJECTION.test(rule.ask) || rule.reading?.default?.waits === false;

@@ -5,7 +5,7 @@ import { saysItNeedsYou } from '../collectors/t3.js';
 import { personOffsetMs, personTimeZone } from '../person-time.js';
 import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema, withoutLinksAndKeys } from '../services/automation-llm.js';
 import type { InboxCard, ThreadMessageItem } from '../types.js';
-import { asksForAccess, asksForAccessBefore } from './reading.js';
+import { asksForAccess, asksForSecretItem } from './reading.js';
 import { messagesForAsk } from './context.js';
 import { namedDay } from './needed.js';
 import { loose, SentText, short, type Span } from './words.js';
@@ -192,7 +192,7 @@ export function askQuestion(
   if (place < 0 || guesses.length > MOST.guesses) return null;
   // A password that the person gave the agent stays between the two, also when an older ask was about it, and when it stands in
   // what they wrote for a schedule. The card quotes these words too.
-  const secret = asksForPassword(guesses) || asksForAccessBefore(guesses.map(({ ask }) => ask));
+  const secret = guesses.some(asksForSecretItem);
   isAccess ||= secret;
   let isAsked = isAccess;
   // A word that this ask itself offers, such as "green", is none.

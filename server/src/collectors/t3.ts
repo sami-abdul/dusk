@@ -4036,10 +4036,37 @@ const HELD_BATCH_LIMIT = 250;
 const HELD_MAX_PAGES = 20;
 const HELD_MSG_CHUNK = 100;
 
+const NOT_AUTOMATED = `message_id NOT LIKE 'scheduled-task-message:%' AND COALESCE(json_extract(payload_json, '$.scheduledTaskId'),
+  json_extract(payload_json, '$.senderThreadId'), json_extract(payload_json, '$.linkedSender'),
+  json_extract(payload_json, '$.idleCompaction')) IS NULL`;
+
+/** Match before selecting a page. A receipt spent on an older reply cannot claim a later echo. */
+async function dispatchedForReading(config: RuntimeConfig, thread: string, receipts: DispatchedReplyRecord[]) {
+  const matched: (DispatchedReplyRecord & { at: string })[] = [];
+  let pending = receipts;
+  let after = '';
+  while (pending.length) {
+    const page = await runT3Sql<DispatchTurn>(config, `SELECT message_id, role, created_at,
+        json_extract(payload_json, '$.createdBy') AS created_by, json_extract(payload_json, '$.text') AS text
+      FROM orchestration_v2_projection_messages WHERE thread_id = ${thread} AND role = 'user' AND ${NOT_AUTOMATED}
+        AND json_extract(payload_json, '$.createdBy') = 'agent' ${after}
+      ORDER BY created_at, message_id LIMIT 200`, 200, ['message_id', 'role', 'created_at', 'created_by', 'text']);
+    if (page.error) throw new Error('Could not check the replies sent from Dusk.');
+    const found = matchDispatchedReplies(page.rows, pending, false);
+    for (const [i, receipt] of found) matched.push({ ...receipt, messageId: page.rows[i].message_id, at: page.rows[i].created_at });
+    if (page.rows.length < 200) break;
+    const spent = new Set(found.values());
+    pending = pending.filter((r) => !spent.has(r));
+    const last = page.rows.at(-1)!;
+    after = `AND (created_at, message_id) > (${sqlId(last.created_at)}, ${sqlId(last.message_id)})`;
+  }
+  return matched;
+}
+
 /** Page back to the ask, including the middle of a long run of scheduled checks. */
-export async function messagesForReading(config: RuntimeConfig, threadId: string, askId: string, recent: number) {
+export async function messagesForReading(config: RuntimeConfig, threadId: string, askId: string, recent: number, receipts: DispatchedReplyRecord[] = []) {
   if (!isValidThreadId(threadId) || !isMessageId(askId) || !Number.isSafeInteger(recent) || recent <= 0) return null;
-  const messages: ThreadMessageItem[] = [];
+  let messages: ThreadMessageItem[] = [];
   let cursor: RawTimelineMsgRow | undefined;
   let ask = -1;
   let activeRun: ActiveRunInfo | null = null;
@@ -4059,16 +4086,17 @@ export async function messagesForReading(config: RuntimeConfig, threadId: string
     if (page.next && (!page.next.created_at || !page.next.message_id || page.next.message_id === cursor?.message_id)) return null;
     cursor = page.next;
   } while (cursor);
-  messages.reverse();
-  const thread = sqlId(threadId);
-  const person = `role = 'user' AND json_extract(payload_json, '$.createdBy') = 'user'
-          AND message_id NOT LIKE 'scheduled-task-message:%' AND COALESCE(json_extract(payload_json, '$.scheduledTaskId'),
-            json_extract(payload_json, '$.senderThreadId'), json_extract(payload_json, '$.linkedSender'),
-            json_extract(payload_json, '$.idleCompaction')) IS NULL`;
+  const thread = sqlId(threadId)!;
+  const sent = await dispatchedForReading(config, thread, receipts);
+  messages = markOperatorMessages(messages.reverse(), sent);
+  // A password request outside the page matters for the first three replies, including command replies.
+  const cli = sent.filter(({ at }) => at < messages[0]?.createdAt).slice(-3).map((r) => sqlId(r.messageId!));
+  const person = `role = 'user' AND ${NOT_AUTOMATED} AND (json_extract(payload_json, '$.createdBy') = 'user'
+    ${cli.length ? `OR message_id IN (${cli.join(',')})` : ''})`;
   const earlier = new Map<string, string[]>();
   const unknownPrevious = new Set<string>();
   // Only the first replies can depend on a request outside the page.
-  const replies = messages.filter((m) => m.role === 'user' && !m.byProgram && m.createdBy === 'user' && isMessageId(m.id)).slice(0, 3).map(({ id }) => sqlId(id));
+  const replies = messages.filter((m) => m.role === 'user' && !m.byProgram && (m.createdBy === 'user' || m.sentByOperator) && isMessageId(m.id)).slice(0, 3).map(({ id }) => sqlId(id));
   if (replies.length) {
     const history = await runT3Sql<{ message_id: string; text: string | null }>(config, `SELECT message_id,
         CASE WHEN role = 'assistant' THEN COALESCE(json_extract(payload_json, '$.text'), '') END AS text

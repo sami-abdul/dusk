@@ -2,9 +2,11 @@ import { afterEach, expect, it } from 'vitest';
 import { asksForAccessBefore } from '../asks/reading.js';
 import { askQuestion } from '../asks/question.js';
 import { loadConfig } from '../config.js';
-import { getThreadTimelineMessagesWithMeta, messagesForReading } from '../collectors/t3.js';
+import { getThreadTimelineMessagesWithMeta, hashReplyText, messagesForReading } from '../collectors/t3.js';
 import { Conversation } from '../t3-host/conversation.js';
-import { at, cleanUp, listed, ownHistory, said } from './fixtures/linked-machine.js';
+import { askPlan } from './fixtures/asks.js';
+import { Store } from '../db.js';
+import { at, cleanUp, database, dusk, later, listed, NEEDS, ownHistory, said } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
 
@@ -112,3 +114,45 @@ it('uses the same evidence locally and over a link in 400 messages and 60,000 ch
     console.info(from, '400 messages', Math.round(performance.now() - start), 'ms', question.messages.length, 'selected', question.prompt.length, 'characters');
   }
 });
+
+it.each(['reply', null])('keeps a command reply and its run past checks with receipt ID %s', async (messageId) => {
+  const local = ownHistory();
+  const text = 'Use the green one.';
+  const cli = { ...said('reply', 'user', text, 2), createdBy: 'agent', runId: 'choice' };
+  local.hold(listed('price', 'Colour'), [
+    said('ask', 'assistant', 'Which colour?', 0),
+    { ...cli, id: 'another-thread', senderThreadId: 'other', createdAt: at(1) },
+    cli, { ...said('end', 'assistant', 'I used green.', 3), runId: 'choice' },
+    ...history().slice(4, 49),
+    { ...cli, id: 'echo', createdAt: at(50) },
+  ]);
+  const page = await messagesForReading({ ...loadConfig(), ...local.config }, 'price', 'ask', 24,
+    [{ messageId, messageHash: hashReplyText(text), createdAtMs: Date.parse(at(1)) }]);
+  expect(page?.messages.slice(0, 4).map(({ id }) => id)).toEqual(['ask', 'another-thread', 'reply', 'end']);
+  expect(page?.messages.at(-1)?.id).toBe('echo');
+  expect(page?.messages.filter((m) => m.sentByOperator).map(({ id }) => id)).toEqual(['reply']);
+});
+
+it.each(['reply', null])('hides a command reply to an earlier password request with receipt ID %s', async (messageId) => {
+  const local = ownHistory();
+  const path = database();
+  const store = new Store(path);
+  const text = 'It is cedar and clover.';
+  store.recordDispatchedReply('shop', null, hashReplyText(text), at(41), messageId, null);
+  store.close();
+  local.hold(listed('shop', 'Shop', { updatedAt: at(44), latestUserMessageAt: at(42) }), [
+    said('password', 'assistant', 'What is the password of the shop?', 0),
+    ...history().slice(3, 43),
+    { ...said('reply', 'user', text, 42), createdBy: 'agent' },
+    said('thanks', 'assistant', 'Thank you, I am in.', 43),
+    said('ask', 'assistant', NEEDS('Which colour gets the sign, red or blue?'), 44),
+  ]);
+  const plan = askPlan();
+  const d = await dusk(null, path, local.config, undefined, { readAsk: plan.readAsk });
+  await later();
+  await d.sync.syncNow(true);
+  for (let i = 0; i < 15 && !plan.asked.length; i++) await later();
+  const prompt = plan.asked.at(-1)?.question.prompt;
+  expect(prompt).toContain('Which colour');
+  expect(prompt).not.toContain('cedar');
+}, 30_000);
