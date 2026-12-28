@@ -15,6 +15,8 @@ export interface LookResult {
   at: string;
   /** Something came since that can hold it. The result shows until another look has ended. */
   isOld: boolean;
+  /** The IDs of the messages that can. The next look begins with them. */
+  news?: string[];
   end: LookEnd;
 }
 
@@ -33,6 +35,10 @@ export function isSameNeed(a: LookResult['need'], b: LookResult['need']): boolea
   return isPart && holdsMost(a.quote, b.quote) && holdsMost(b.quote, a.quote);
 }
 
+type Sought = LookResult['need'] & Pick<Need, 'besides'>;
+/** Whether a result is for this item. One with the very words of another item on the card is for that one. */
+const isFor = ({ need }: LookResult, sought: Sought): boolean => isSameNeed(need, sought) && (need.quote === sought.quote || !sought.besides?.includes(need.quote));
+
 /** What the looks found. No item is looked for twice while nothing new can hold it, also after a restart. */
 export class LookResults {
   private readonly kept = new Map<string, LookResult[]>();
@@ -48,8 +54,8 @@ export class LookResults {
     }
   }
 
-  of(threadId: string, askMessageId: string, need: LookResult['need']): LookResult | undefined {
-    const all = (this.kept.get(nameOf(threadId, askMessageId)) ?? []).filter((one) => isSameNeed(one.need, need));
+  of(threadId: string, askMessageId: string, need: Sought): LookResult | undefined {
+    const all = (this.kept.get(nameOf(threadId, askMessageId)) ?? []).filter((one) => isFor(one, need));
     return all.find((one) => one.need.quote === need.quote) ?? all[0];
   }
 
@@ -57,14 +63,21 @@ export class LookResults {
     return this.kept.get(nameOf(threadId, askMessageId)) ?? [];
   }
 
-  put(result: LookResult): void {
+  put(result: LookResult, besides: readonly string[] = []): void {
     const { threadId, askMessageId, need, at } = result;
     const name = nameOf(threadId, askMessageId);
     const before = this.kept.get(name) ?? [];
-    const others = before.filter((one) => !isSameNeed(one.need, need));
+    const others = before.filter((one) => !isFor(one, { ...need, besides }));
     for (const one of before) if (!others.includes(one)) this.db.prepare('DELETE FROM ask_looks WHERE thread_id = ? AND ask_message_id = ? AND quote = ?').run(threadId, askMessageId, one.need.quote);
     this.db.prepare('INSERT OR REPLACE INTO ask_looks VALUES (?, ?, ?, ?, ?)').run(threadId, askMessageId, need.quote, at, JSON.stringify(result));
     this.kept.set(name, [...others, result]);
+  }
+
+  /** Messages came that can hold what this result is about. It stays until another look has ended, and so do the ones of other items. */
+  outdate(result: LookResult, news: readonly string[]): void {
+    const { threadId, askMessageId, need: { quote } } = result;
+    Object.assign(result, { isOld: true, news: [...new Set([...result.news ?? [], ...news])] });
+    this.db.prepare('UPDATE ask_looks SET result_json = ? WHERE thread_id = ? AND ask_message_id = ? AND quote = ?').run(JSON.stringify(result), threadId, askMessageId, quote);
   }
 
   clear(): void {

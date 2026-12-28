@@ -40,8 +40,8 @@ interface Entry {
   /** Set once it has begun. It goes on from where it stood. */
   look?: Look; at?: string; places?: LookPlace[];
   isGoing: boolean; notBefore: number; waits: number; steps: number;
-  /** Something came since it began that can hold what it looks for. */
-  isOld?: boolean;
+  /** The messages that came since it began and can hold what it looks for. */
+  news?: string[];
 }
 
 const nameOf = ({ card: { threadId, askMessageId }, need: { what, to, quote } }: Wanted) => JSON.stringify([threadId, askMessageId, what, to, quote]);
@@ -88,12 +88,15 @@ export class Looker {
 
   /** A plan has just got these messages. One written since a look began, with a name of its item in it, makes another look worth it. */
   heard(card: LookCard, messages: readonly { id: string; text: string; at: string | null }[]): void {
-    const isNews = (need: Pick<Need, 'to' | 'quote'>, since: string) => messages.some(({ id, text, at }) =>
-      id !== card.askMessageId && at !== null && Date.parse(at) > Date.parse(since) && holdsName(text, need));
-    for (const one of this.results.all(card.threadId, card.askMessageId)) if (!one.isOld && isNews(one.need, one.at)) this.results.put({ ...one, isOld: true });
+    const newsOf = (need: Pick<Need, 'to' | 'quote'>, since: string, known: readonly string[] = []) => messages.filter(({ id, text, at }) =>
+      id !== card.askMessageId && at !== null && Date.parse(at) > Date.parse(since) && !known.includes(id) && holdsName(text, need)).map(({ id }) => id);
+    for (const one of this.results.all(card.threadId, card.askMessageId)) {
+      const news = newsOf(one.need, one.at, one.news);
+      if (news.length) this.results.outdate(one, news);
+    }
     for (const entry of this.entries.values()) {
       const { wanted: { card: { threadId, askMessageId }, need }, at } = entry;
-      if (at && threadId === card.threadId && askMessageId === card.askMessageId && isNews(need, at)) entry.isOld = true;
+      if (at && threadId === card.threadId && askMessageId === card.askMessageId) entry.news = [...entry.news ?? [], ...newsOf(need, at, entry.news)];
     }
   }
 
@@ -144,11 +147,9 @@ export class Looker {
       entry.look ??= this.begin(name, entry);
       const end = await entry.look.run(stop.signal);
       if (stop.signal.aborted || !entry.wanted.stillWanted()) return;
-      const before = this.results.of(card.threadId, card.askMessageId, need);
-      // What was found before is still there, also when this look did not come to it again.
-      const kept = end.is === 'not there' && before?.end.is === 'found' ? before.end : end;
+      // It began with what was found before and with what came since, so its end counts, also one without anything.
       this.results.put({ threadId: card.threadId, askMessageId: card.askMessageId, need: { what: need.what, to: need.to, quote: need.quote },
-        places: entry.places!.map(({ id }) => id), at: entry.at!, isOld: entry.isOld ?? false, end: kept });
+        places: entry.places!.map(({ id }) => id), at: entry.at!, isOld: Boolean(entry.news?.length), ...(entry.news?.length && { news: entry.news }), end }, need.besides);
       this.entries.delete(name);
       this.ended(card);
     } catch (error) {
@@ -173,6 +174,11 @@ export class Looker {
     const connected = this.deps.connected(card);
     entry.places = [this.deps.thread(card), ...connected];
     entry.at = new Date(this.now).toISOString();
+    entry.news = undefined;
+    const before = this.results.of(card.threadId, card.askMessageId, need);
+    const found = before?.end.is === 'found' ? before.end.pieces.flatMap(({ from, messageId }) => (from ? [] : [messageId])) : [];
+    // Of many the newest.
+    const first = [...new Set([...found, ...(before?.news ?? []).slice(-6)])];
     // What came from a connected tool goes out only as long as the person lets it.
     const isAgreed = () => !connected.length || this.deps.isAgreed();
     return new Look(need, { id: card.askMessageId, text: card.body, at: card.askCreatedAt }, entry.places, async (prompt) => {
@@ -181,7 +187,7 @@ export class Looker {
       const answer = await this.deps.ask(prompt, { key: `look\n${name}\n${workspace}\n${groupId ?? ''}`, workspace, groupId, signal, stillWanted: () => stillWanted() && isAgreed() });
       if ('none' in answer && !isAgreed()) throw new NoLongerAgreed();
       return answer;
-    });
+    }, undefined, first);
   }
 
   private takeTurn(): boolean {

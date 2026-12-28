@@ -38,37 +38,50 @@ export const formsOf = (word: string): string[] => {
 
 /** "Your code is 482 913", "verification code: 482913", "482913 is your login code". "2026-12-30" is a day and no code. */
 const CODE = String.raw`(?!20\d\d-\d\d-\d\d(?!\d))(?:[A-Z]{1,3}-)?\d(?:[\s-]?\d){3,7}`;
-const CODE_AFTER = new RegExp(String.raw`(\b(?:codes?|passcode|pin|otp|2fa|tan)\b[^\n\d]{0,40}?)(?<![\d.,])${CODE}(?![\d.,]?\d)`, 'gi');
-const CODE_BEFORE = new RegExp(String.raw`(?<![\d.,-])${CODE}(?![\d.,]?\d)(?=[^\n\d]{0,30}\b(?:code|passcode|pin|otp|tan)\b)`, 'gi');
+const CODE_NAME = '(?:(?:einmal|sicherheits|bestätigungs|zugangs|freigabe)-?)?codes?';
+const CODE_AFTER = new RegExp(String.raw`(\b(?:${CODE_NAME}|passcode|pin|otp|2fa|tan)\b[^\n\d]{0,40}?)(?<![\d.,])${CODE}(?![\d.,]?\d)`, 'gi');
+const CODE_BEFORE = new RegExp(String.raw`(?<![\d.,-])${CODE}(?![\d.,]?\d)(?=[^\n\d]{0,30}\b(?:${CODE_NAME}|passcode|pin|otp|tan)\b)`, 'gi');
 /** Whether a line speaks of a password, so that one can stand in it or below it. */
 export const NAMES_A_SECRET = /passwor[dt]|passphrase|passcode|kennwort|\b(?:pin|otp|token|secret)\b/i;
-const HIDDEN = '[redacted]';
+export const HIDDEN = '[redacted]';
+/** What stands behind such a name in an address opens something for whoever has it. */
+const KEY_IN_LINK = /([?&#](?:[\w-]{0,40}(?:token|key|secret|password|signature)|code|ticket|otp|pin|auth|sig)=)[^&#)\]>"']+/gi;
 
 /**
- * An entry as a plan may get it. Of the person's own words each password, key and code stays here, as in every reading. A
- * one-time code stays here whoever wrote it, and so does a password in what somebody else wrote.
+ * An entry as a plan may get it. The person's own words go as an earlier reply does in a reading: without each password, key and code
+ * that is known as one, and a single word not at all. The thread is stricter where nobody can say what the agent had asked. A
+ * one-time code stays here whoever wrote it, and so does a password, also one in a link, in what the agent did not write.
  */
 export function cleanOf(text: string, by: Writer): string {
-  if (by === 'person') return withoutSecrets(text, true);
-  const safe = text.replace(CODE_AFTER, `$1${HIDDEN}`).replace(CODE_BEFORE, HIDDEN);
-  return by === 'agent' ? safe : safe.split('\n').map((line) => (NAMES_A_SECRET.test(line) ? withoutSecrets(line, false) : line)).join('\n');
+  if (by === 'person' && !/\s/.test(text.trim())) return HIDDEN;
+  const codeless = text.replace(CODE_AFTER, `$1${HIDDEN}`).replace(CODE_BEFORE, HIDDEN);
+  if (by === 'agent') return codeless;
+  const safe = codeless.replace(/https?:\/\/\S+/gi, (link) => link.replace(KEY_IN_LINK, `$1${HIDDEN}`));
+  return by === 'person' ? withoutSecrets(safe, false, true) : safe.split('\n').map((line) => (NAMES_A_SECRET.test(line) ? withoutSecrets(line, false) : line)).join('\n');
 }
 
 /**
  * Where a part of `size` letters begins that holds the most of these words, without the parts in `seen`. Undefined as long as the start
- * and the end were not seen and hold as many.
+ * and the end were not seen and hold as many. Once they were seen and no other part holds one of the words, the first part that was not seen.
  */
 export function partWith(text: string, words: readonly string[], size: number, seen: readonly (number | undefined)[] = []): number | undefined {
   const held = (from: number, until: number) => words.filter((word) => holdsWord(text.slice(from, until), word)).length;
+  const startOf = (from: number) => {
+    const line = text.lastIndexOf('\n', from) + 1;
+    return from - line < size / 4 ? line : from;
+  };
   let best: { from: number; count: number } | undefined;
   const least = seen.includes(undefined) ? 0 : Math.max(held(0, size), held(text.length - Math.floor(size / 2), text.length));
   for (let from = Math.floor(size / 2); from < text.length - size / 2; from += Math.floor(size / 2)) {
-    const line = text.lastIndexOf('\n', from) + 1;
-    const start = from - line < size / 4 ? line : from;
+    const start = startOf(from);
     const count = seen.includes(start) ? 0 : held(start, start + size);
     if (count > (best?.count ?? least)) best = { from: start, count };
   }
-  return best?.from;
+  if (best || !seen.includes(undefined)) return best?.from;
+  // Of the start six fifths of one `size` were shown, and of the end four fifths. This is the first place that nobody has seen.
+  let next = Math.floor(size * 1.2);
+  for (const start of seen.flatMap((one) => one ?? []).sort((a, b) => a - b)) if (start <= next) next = Math.max(next, start + size);
+  return next < text.length - size * 0.8 ? startOf(next) : undefined;
 }
 
 /** Some words before and behind the first of `words` that an entry holds, on one line. Secrets go before the cut, since no part of one is known as such. */

@@ -13,7 +13,7 @@ import { allItems, asksOf } from './laid.js';
 import { lay } from './on-card.js';
 import { outcomeOf, type CardOutcome } from './outcome.js';
 import { askQuestion, givesAccess, MOST, QUESTION_VERSION, type AskQuestion, type PlanAnswer, type ThreadMessage } from './question.js';
-import { asksForAccess, needOf, readAnswer, readParts, withLooked, type ReadAsk } from './reading.js';
+import { asksForAccess, needsOf, readAnswer, readParts, withLooked, type ReadAsk } from './reading.js';
 import type { AskReadings, ReadingNote } from './readings.js';
 import { loose, short } from './words.js';
 import { Looker, type LookDeps, type Wanted } from '../look/looker.js';
@@ -265,7 +265,7 @@ export class AskReader {
     if (!readAt || card.kind === 'auth_grant') return [];
     let known = this.needs.get(name);
     if (known?.readAt !== readAt) {
-      known = { readAt, needs: this.readings.reading(card.threadId, card.askMessageId)?.items.flatMap((item) => needOf(item) ?? []) ?? [] };
+      known = { readAt, needs: needsOf(this.readings.reading(card.threadId, card.askMessageId)?.items ?? []).flatMap((need) => need ?? []) };
       this.needs.set(name, known);
     }
     if (!known.needs.length) return [];
@@ -313,8 +313,9 @@ export class AskReader {
   private withLooks({ threadId, askMessageId }: AskCard, reading: ReadAsk): ReadAsk {
     const { looks } = this.readings;
     if (!looks.all(threadId, askMessageId).length) return reading;
-    return { ...reading, items: reading.items.map((item) => {
-      const need = needOf(item);
+    const needs = needsOf(reading.items);
+    return { ...reading, items: reading.items.map((item, index) => {
+      const need = needs[index];
       const result = need && looks.of(threadId, askMessageId, need);
       return result ? withLooked(item, result.end) : item;
     }) };

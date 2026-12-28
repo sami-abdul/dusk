@@ -17,7 +17,7 @@ import { deadlineOf, firstMoment, neededBy, type GivenNeed } from './needed.js';
 import type { LookEnd } from '../look/look.js';
 import type { Need } from '../look/question.js';
 import type { AskQuestion, PlanAnswer, Sentence, SentMessage } from './question.js';
-import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, plainWords, sentencesOf, short, touches, type Span } from './words.js';
+import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, placeOf, plainWords, sentencesOf, short, touches, type Span } from './words.js';
 
 /**
  * Turns what a plan pointed at into the items of a card. Every word that a button says or sends is cut out of the thread
@@ -630,10 +630,10 @@ const NOBODY = /^(?:(?:the|your|an?|ai)\s+)*(?:agent|assistant|person|user|opera
 
 /** A key, a token or a code, as far as an ask is about giving one. "5,000 tokens" and "design tokens" are none. */
 const SECRETS = [
-  '(?:api|access|secret|private|public|ssh|licen[cs]e|signing|encryption|recovery|deploy|account)[\\s-]*keys?', 'keys? (?:for|to|of)', '(?<![\\d.,]\\s?k?\\s|design\\s)tokens?',
+  '(?:api|access|secret|private|public|ssh|licen[cs]e|signing|encryption|recovery|deploy|account)[\\s-]*keys?', 'keys? (?:for|to|of)', '(?<![\\d.,]\\s?k?\\s|design\\s)tokens?(?!\\s+colou?rs?\\b)',
   '(?<=(?:paste|send|give|enter|type|share)\\b[^.?!\\n]{0,40})keys?(?=\\s*(?:$|[^\\p{L}\\s]|(?:here|in|into|below|to|for|from|of|again|now|please|once)\\b))', 'secrets?', 'codes?(?=[^.?!\\n]{0,40}\\b(?:text message|sms|your phone|from (?:the|your) (?:\\p{L}+ )?app|sent to you)\\b)',
   '(?<=\\b(?:text message|sms|your phone)\\b[^.?!\\n]{0,40})codes?', 'credentials?', '(?:one[\\s-]?time|verification|security|access|auth(?:entication|orization)?|login|sign-in|sms|2fa|pairing|six[\\s-]digit|6[\\s-]digit)[\\s-]*codes?',
-  '2fa|mfa|otp|pin', 'zugangsdaten|anmeldedaten|schlüssel',
+  '2fa|mfa|otp|pin|tan', 'zugangsdaten|anmeldedaten|schlüssel', '(?:einmal|sicherheits|bestätigungs|zugangs|freigabe)-?codes?',
 ];
 /** The same for a sign-in. "The sign-in page" is none. */
 const SIGN_INS = [
@@ -684,6 +684,12 @@ export function asksForAccess(text: string): boolean {
 
 export const asksForAccessBefore = (messages: readonly string[]): boolean => messages.some(asksForAccess);
 
+// A card can name what to supply without a request verb. Do not apply this to general conversation.
+const NAMED_SECRET = /^(?:(?:the|a|an|your|my|our|its)\s+(?:[\p{L}\d-]+\s+){0,5}|(?:door|shop|till|entry|unlock|bank|office|device)\s+)?(?:codes?|pins?|passcodes?|passwords?|keys?|tokens?|credentials?)(?:\s+(?:for|to|of|from|on|in)\s+[^?!.\n]+)?[.:]?$/iu;
+export const asksForSecretItem = ({ ask }: { ask: string }): boolean =>
+  asksForAccess(ask) || asksForSecret(ask.replace(/^pin\s+(?=(?:the|this|that|a)\s+[^.?!\n]{1,50}\s+to\b)/i, '')) ||
+  NAMED_SECRET.test(ask.trim());
+
 const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault || rule.deadlineAt) || isDecisionItemSensitive(rule) ||
   asksForPassword([rule]) || ACCESS.test(rule.ask);
 
@@ -694,25 +700,56 @@ export function needOf({ ask, reading }: NeedsOperatorItem): Need | null {
   return { what, to, isOutbound: what === 'message' || (kind === 'do' && to !== null && (what === 'text' || what === 'question')), ask, quote };
 }
 
+/** The same for each item of a card, where each of them knows the others. */
+export function needsOf(items: readonly NeedsOperatorItem[]): (Need | null)[] {
+  const all = items.map(needOf);
+  return all.map((need) => need && { ...need, besides: all.flatMap((one) => (one && one !== need ? [one.quote] : [])) });
+}
+
+/**
+ * What a card shows already and what a look brought, without the lines that would stand there twice. Lines of the same message are the
+ * same ones. They stay where the card says for whom they are, else where more of them stand.
+ */
+function once(before: readonly Brought[], after: readonly Brought[]): { before: Brought[]; after: Brought[] } {
+  const [old, now]: (Brought | null)[][] = [[...before], [...after]];
+  for (const [i, one] of before.entries()) for (const [j, other] of after.entries()) {
+    const [a, b] = [old[i], now[j]];
+    if (!a || !b || one.messageId !== other.messageId || (one.from?.place ?? null) !== (other.from?.place ?? null)) continue;
+    if (a.to && b.to && loose(a.to).text !== loose(b.to).text) continue;
+    const isOld = b.what !== 'message' && (a.to && !b.to ? true : b.to && !a.to ? false : !without(b, a));
+    if (isOld) now[j] = without(b, a);
+    else old[i] = without(a, b);
+  }
+  const kept = (all: (Brought | null)[]) => all.flatMap((one) => one ?? []);
+  return { before: kept(old), after: kept(now) };
+}
+/** The one without the lines of the other, or null when none is left. What has to stay whole goes only as a whole. */
+function without(one: Brought, other: Brought): Brought | null {
+  const shown = loose(other.text).text;
+  const lines = one.text.split('\n');
+  const left = lines.filter((line) => { const words = loose(line).text; return words && !placeOf(shown, words); });
+  if (!left.length) return null;
+  return one.what !== 'text' || left.length === lines.filter((line) => line.trim()).length ? one : { ...one, text: left.join('\n') };
+}
+
 /** An item with what a look for its missing thing brought, in place of that or, where nobody wrote a finished text, beside it. */
 export function withLooked(item: NeedsOperatorItem, end: LookEnd): NeedsOperatorItem {
   const reading = item.reading!;
   const missing = reading.missing!;
+  if (end.is === 'unclear') return item;
   if (end.is === 'not there') {
     const { searched, unread, incomplete } = end;
     return { ...item, reading: { ...reading, missing: { ...missing, looked: { searched, unread, incomplete } } } };
   }
   const isOutbound = needOf(item)!.isOutbound;
-  const isNotes = isOutbound && !end.finished;
-  const found = end.pieces.map(({ what, text, messageId, at, by, who, from }): Brought => ({
-    what, to: missing.to, via: null, text, messageId, writtenAt: at, ...(by === 'other' && { who: who ?? 'somebody else' }),
+  // Words out of two messages are no text that goes out as one.
+  const isNotes = isOutbound && (!end.finished || end.pieces.length > 1);
+  const now = end.pieces.map(({ what, text, messageId, at, by, who, from }): Brought => ({
+    what: isNotes && what === 'message' ? 'text' : what, to: missing.to, via: null, text, messageId, writtenAt: at, ...(by === 'other' && { who: who ?? 'somebody else' }),
     ...(from && { from: { place: from.place, title: from.title, url: from.url } }), ...(isNotes && { isNotes }),
   }));
-  // One press tells the agent about one text, so the parts of it stand together.
-  const whole = found.map(({ text }) => text).join('\n\n');
-  const isOne = found.length > 1 && found[0].what === 'message' && whole.length <= LONGEST_BROUGHT;
-  const now = isOne ? [{ ...found[0], text: whole }] : found.map((one) => (found.length > 1 && one.what === 'message' ? { ...one, what: 'text' as const } : one));
-  const brings = [...reading.brings.slice(0, Math.max(0, MOST.brings - now.length)), ...now];
+  const { before, after } = once(reading.brings, now);
+  const brings = [...before.slice(0, Math.max(0, MOST.brings - after.length)), ...after];
   const message = now.find(({ what }) => what === 'message');
   const sent = message && sentWords(message.to, message.text);
   const looked = { ...item, reading: { ...reading, brings, missing: isNotes ? { ...missing, looked: { searched: [], unread: [], incomplete: [] } } : null } };

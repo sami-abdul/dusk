@@ -184,6 +184,24 @@ it('looks once more when a message with the name came in the middle of a look', 
   expect(box.readings().brings).toMatchObject([{ what: 'message', to: 'Kim', text: TEXT }]);
 });
 
+it('takes a text back when the person withdrew it and the new look finds no other', async () => {
+  const box = inbox([KIM], [['draft', 'agent', 'Hi Kim, please take the garden offer.']]);
+  await box.look();
+  await box.reads();
+  await box.step(finds('Hi Kim, please take', true));
+  await box.step(finds('Hi Kim, please take', true));
+  expect(box.readings().brings).toMatchObject([{ what: 'message' }]);
+  box.thread(['person', 'Never send Kim that old text about the garden. We need another one.']);
+  box.state.messages.at(-1)!.at = new Date(Date.now() + 1_000).toISOString();
+  await box.look();
+  await box.reads();
+  // The new look begins with both of them open.
+  expect(box.steps.at(-1)!.prompt).toMatch(/\d\| Hi Kim, please take the garden offer[^]*\d\| Never send Kim/);
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+  for (let step = 0; step < 6 && box.reader.isLookedFor(box.now(), box.readings().quote); step += 1) await box.step(({ answer }) => answer({ data: ABSENT, by: 'Haiku' }));
+  expect(box.readings()).toMatchObject({ brings: [], missing: { looked: { searched: [] } } });
+});
+
 it('looks for two missing things of one card, each by itself', async () => {
   const box = inbox([KIM, LEE], [...BEFORE, ['zebra', 'agent', 'The text for Lee:\n\n> Hi Lee, the zebra sign hangs on the left side now.']]);
   await box.look();
@@ -289,6 +307,42 @@ it('takes what was found for the item it was found for', () => {
   expect(isSameNeed(need(quote), need(`Tomorrow, ${quote}`))).toBe(true);
   expect(isSameNeed(need(quote), need(quote.replace('WEB-63', 'WEB-64')))).toBe(false);
   expect(isSameNeed(need(quote), need(quote.replace('WEB-63', 'WEB-6')))).toBe(false);
+});
+
+it('gives two items of one card a result each, also when one has all the words of the other', () => {
+  const store = new Store(':memory:');
+  open.push(store);
+  const { looks } = store.asksRead;
+  const [short, long] = ['Send Kim the questions', 'Send Kim the questions about WEB-64'];
+  const need = (quote: string, besides: string[]) => ({ what: 'message' as const, to: 'Kim', quote, besides });
+  const result = (quote: string) => ({ threadId: 'shop', askMessageId: 'ask', need: { what: 'message' as const, to: 'Kim', quote }, places: ['thread'], at: '2026-12-28T10:00:00Z', isOld: false, end: { is: 'not there' as const, searched: [], unread: [], incomplete: [] } });
+  looks.put(result(short), [long]);
+  expect(looks.of('shop', 'ask', need(long, [short]))).toBeUndefined();
+  looks.put(result(long), [short]);
+  expect([short, long].map((quote) => looks.of('shop', 'ask', need(quote, [quote === short ? long : short]))?.need.quote)).toEqual([short, long]);
+  // News about one of them leaves the other one alone.
+  const looker = new Looker(store, looks, {} as LookDeps, () => {});
+  open.push(looker);
+  looker.heard({ threadId: 'shop', askMessageId: 'ask' } as never, [{ id: 'news', text: 'WEB-64 is done.', at: '2026-12-28T11:00:00Z' }]);
+  expect(looks.all('shop', 'ask').map(({ isOld, news }) => [isOld, news])).toEqual([[false, undefined], [true, ['news']]]);
+  // The next reading can point at a word more.
+  expect(looks.of('shop', 'ask', need(`Tomorrow, ${long}`, [short]))?.need.quote).toBe(long);
+});
+
+it('shows no line twice, and leaves an item alone when its look came to no end', () => {
+  const account = 'WEB-63 also asks Kim which account the key belongs to.';
+  const brought = (text: string, to: string | null) => ({ what: 'text' as const, to, text, messageId: 'order', by: 'person' as const });
+  const box = (...brings: object[]) => ({ ask: KIM, reading: { quote: KIM, kind: 'do', brings, missing: { what: 'message', to: 'Kim', says: 'x' }, answers: [] } }) as never;
+  const end = (text: string, messageId = 'order') => ({ is: 'found' as const, finished: false, pieces: [{ what: 'text' as const, text, messageId, by: 'person' as const, who: null, at: null, from: null }] });
+  const shown = (item: never, one: Parameters<typeof withLooked>[1]) => withLooked(item, one).reading!.brings.map(({ text, to }) => [text, to]);
+  expect(shown(box(brought(account, null)), end(account))).toEqual([[account, 'Kim']]);
+  expect(shown(box(brought(account, 'Kim')), end(account))).toEqual([[account, 'Kim']]);
+  expect(shown(box(brought(account, null)), end(`${ORDER}\n${account}`))).toEqual([[`${ORDER}\n${account}`, 'Kim']]);
+  expect(shown(box(brought(`Pack the shop.\n${account}`, null)), end(account))).toEqual([['Pack the shop.', null], [account, 'Kim']]);
+  // The same words in another message are another matter.
+  expect(shown(box(brought(account, null)), end(account, 'later'))).toEqual([[account, null], [account, 'Kim']]);
+  const item = box(brought(account, null));
+  expect(withLooked(item, { is: 'unclear' })).toEqual(item);
 });
 
 it('keeps what was found when the card has three texts already', () => {

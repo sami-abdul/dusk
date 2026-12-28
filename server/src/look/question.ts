@@ -15,6 +15,8 @@ export interface Need {
   ask: string;
   /** The agent's own words for it. */
   quote: string;
+  /** Those of the other things that the same card misses. */
+  besides?: readonly string[];
 }
 
 const INSTRUCTION = `An AI agent works for a person. In the message "request" it wants something from them, and what they need for that stands somewhere else. "needs" says what it is. Find it.

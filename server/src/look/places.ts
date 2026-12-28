@@ -17,6 +17,8 @@ export interface LookHits {
   more: boolean;
   /** The place cannot search by itself and is still being read back. After this time the same search brings more. */
   againMs?: number;
+  /** What of this search the place could not read, in words for the person. Then "nothing there" is not sure. */
+  incomplete?: string;
 }
 
 export interface LookMessage {

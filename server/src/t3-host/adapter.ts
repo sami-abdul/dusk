@@ -898,7 +898,10 @@ export class T3HostAdapter {
       },
       part: async (cursor: string | null, ms?: number) => client().part(id, cursor, ms),
       find: async (query: string, at: Parameters<RpcClient['find']>[2]) => client().find(id, query, at),
-      said: async (messageId: string) => partLines(await client().said(id, messageId))[0] ?? null,
+      said: async (messageId: string) => {
+        const part = await client().said(id, messageId);
+        return partLines(part)[0] ?? (part.entries.length ? 'gone' as const : null);
+      },
     };
   }
 

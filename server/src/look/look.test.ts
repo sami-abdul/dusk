@@ -4,7 +4,7 @@ import { SentText } from '../asks/words.js';
 import type { InboxCard } from '../types.js';
 import { agreedPlaces, NoLongerAgreed, PlaceUnread, type LookMessage, type LookPlace, type PlacesFor, type Writer } from './places.js';
 import type { Need, StepAnswer } from './question.js';
-import { cleanOf, holdsWord, searchWords, wordsAround } from './words.js';
+import { cleanOf, holdsWord, partWith, searchWords, wordsAround } from './words.js';
 
 const ASK = 'Send Kim the WEB-63 and WEB-64 questions';
 const NEED: Need = { what: 'message', to: 'Kim', isOutbound: true, ask: ASK, quote: 'Tomorrow, the WEB-63 and WEB-64 questions to Kim.' };
@@ -71,13 +71,92 @@ it('leaves out a one-time code, and no day', () => {
   expect(cleanOf('The code freeze begins on 2026-12-30, and on 2026-12-31 the code is ready.', 'agent')).toBe('The code freeze begins on 2026-12-30, and on 2026-12-31 the code is ready.');
 });
 
+it('leaves out German codes, codes in two parts and the key in a link, also in the words of the person', () => {
+  for (const by of ['person', 'agent', 'other'] as const) {
+    expect(cleanOf('Kim, dein Einmalcode ist 629341.', by)).toBe('Kim, dein Einmalcode ist [redacted].');
+    expect(cleanOf('Kim, my verification code is 648 913.', by)).toBe('Kim, my verification code is [redacted].');
+  }
+  const link = 'Kim, look at https://northwind.example/door?page=2&token=orchidplum now.';
+  expect(cleanOf(link, 'person')).toBe('Kim, look at https://northwind.example/door?page=2&token=[redacted] now.');
+  // The agent gives the person such a link to open it.
+  expect(cleanOf(link, 'agent')).toBe(link);
+});
+
 it('ends the searched part of a long entry where the entry ends', () => {
   const text = 'One more word. '.repeat(500).trim();
   const sent = new SentText(text, [], 6_000, 5_900);
   expect(sent.text).toBe(`${text.slice(0, 1_500)}\n[...]\n${text.slice(5_900)}`);
 });
 
+it('comes to each part of a long entry in the end, also when none of them holds the words', () => {
+  const text = 'One more word.\n'.repeat(1_000);
+  const seen: (number | undefined)[] = [undefined];
+  for (let next = partWith(text, ['zebra'], 3_000, seen); next !== undefined && seen.length < 20; next = partWith(text, ['zebra'], 3_000, seen)) seen.push(next);
+  const places = seen.slice(1) as number[];
+  expect(places.length).toBeLessThan(10);
+  expect(places[0]).toBeLessThanOrEqual(3_600);
+  expect(places.slice(1).every((one, at) => one - places[at] <= 3_000)).toBe(true);
+  expect(places.at(-1)! + 3_000).toBeGreaterThanOrEqual(text.length - 2_400);
+  expect(partWith(text, ['zebra'], 3_000)).toBeUndefined();
+});
+
+it('leaves no letter of a long entry unseen, whatever the length of its lines', () => {
+  const text = `${'garden '.repeat(41)}!\n`.repeat(59);
+  const seen: (number | undefined)[] = [undefined];
+  for (let next = partWith(text, [], 3_000, seen); next !== undefined && seen.length < 20; next = partWith(text, [], 3_000, seen)) seen.push(next);
+  const views = seen.map((middle) => new SentText(text, [], 6_000, middle));
+  expect(Array.from(text, (_, at) => at).filter((at) => views.every(({ gaps }) => gaps.some(({ start, end }) => start <= at && at < end)))).toEqual([]);
+});
+
 describe('a look', () => {
+  const found = (...lines: number[]): StepAnswer => ({ ...NOTHING, found: lines.map((line) => ({ first: line, last: line })), finished: true, state: 'found' });
+
+  it('hides a link and a code of the request in each question', async () => {
+    const ask = 'Send Kim the text for https://northwind.example/sso?ticket=orchardkey, the code is 482913';
+    const { run, prompts } = lookOf([placeOf(THREAD, 'This conversation', [says('a', 'agent', 'Kim has the text.')])], () => ABSENT, { ...NEED, ask, quote: ask });
+    await run();
+    expect(prompts.join('\n')).not.toMatch(/orchardkey|482913/);
+  });
+
+  it('makes no text for Kim out of two messages', async () => {
+    const thread = placeOf(THREAD, 'This conversation', [says('a', 'agent', 'Hi Kim, please take the WEB-63 offer.'), says('b', 'agent', 'Please look at the WEB-64 door on Monday.')]);
+    const { run } = lookOf([thread], (sent, step) => (step === 1 ? open(...sent.hits.map(({ n }) => n)) : found(sent.line('Hi Kim'), sent.line('look at the WEB-64'))));
+    expect(await run()).toMatchObject({ is: 'found', finished: false, pieces: [{ what: 'text' }, { what: 'text' }] });
+  });
+
+  it.each([
+    ['greets somebody else', 'The text about WEB-63:\n> Hi Kimberley, please take the offer.'],
+    ['stands in a mail that was passed on', 'Passed on\nFrom: Lena <lena@northwind.example>\nSubject: WEB-63\n\n> Hi Kim, please take the offer.'],
+    ['came from another agent', '[T3 Code: the agent in T3 thread "Shop" sent this message, not the user.]\nThe text for Kim about WEB-63:\n> Hi Kim, please take the offer.'],
+  ])('takes no text for Kim that %s', async (_, text) => {
+    const { run } = lookOf([placeOf(THREAD, 'This conversation', [says('a', 'agent', text)])], (sent, step) => (step === 1 ? open(sent.hits[0].n) : step === 2 ? found(sent.line('take the offer')) : ABSENT));
+    expect((await run()).is).not.toBe('found');
+  });
+
+  it('gives no Copy to lines below a greeting of somebody else, and takes a greeting of all', async () => {
+    const lines = (text: string) => lookOf([placeOf(THREAD, 'This conversation', [says('a', 'agent', text)])], (sent, step) => (step === 1 ? open(sent.hits[0].n) : found(sent.line('take the offer')))).run();
+    expect(await lines('Kim and WEB-63.\n\nHi Lee,\n\nplease take the offer.')).toMatchObject({ is: 'found', finished: false });
+    expect(await lines('For Lee:\n\nHi Lee,\n\nthe door is blue.\n\nFor Kim about WEB-63:\n\nplease take the offer.')).toMatchObject({ is: 'found', finished: true });
+    expect(await lines('For Kim about WEB-63:\n\nHi all, please take the offer.')).toMatchObject({ is: 'found', finished: true });
+  });
+
+  it('waits when the thread goes away while a later version is looked for, and looks for it then', async () => {
+    const thread = placeOf(THREAD, 'This conversation', [says('old', 'agent', 'Hi Kim, please take the WEB-63 offer on Friday.'), says('new', 'agent', 'Hi Kim, please take the WEB-63 offer on Monday.', { at: '2026-12-24T09:00:00Z' })]);
+    let searches = 0;
+    const { look, run } = lookOf([{ ...thread, search: (find, signal) => { if ((searches += 1) === 2) throw new Error('offline'); return thread.search(find, signal); } }],
+      (sent) => (sent.line('on Monday') < 9999 ? found(sent.line('on Monday')) : sent.line('on Friday') < 9999 ? found(sent.line('on Friday')) : open(sent.n('on Friday'))));
+    await expect(run()).rejects.toThrow(LookWaits);
+    expect(await look.run(new AbortController().signal)).toMatchObject({ is: 'found', pieces: [{ messageId: 'new' }] });
+  });
+
+  it('says what a search could not read, and searches twice also when the request has one word', async () => {
+    const thread = placeOf(THREAD, 'This conversation', [says('a', 'agent', 'Kim has seen the door.')]);
+    const partly: LookPlace = { ...thread, search: async (find, signal) => ({ ...await thread.search(find, signal), incomplete: 'all messages with words like these' }) };
+    const { run } = lookOf([partly], () => ABSENT, { ...NEED, ask: 'Send Kim the text', quote: 'Send Kim the text' });
+    expect(await run()).toMatchObject({ is: 'not there', incomplete: [{ entry: 'this conversation', what: 'all messages with words like these' }] });
+    expect(new Set(thread.reads.filter((one) => one.startsWith('search')).map((one) => one.toLowerCase())).size).toBeGreaterThan(1);
+  });
+
   it('finds a finished text and copies it as it stands', async () => {
     const { run } = lookOf([placeOf(THREAD, 'This conversation', [says('a', 'agent', `Here is the text for Kim about WEB-63:\n\n> ${TEXT}`), says('b', 'agent', 'I moved WEB-63 and WEB-64 to Tuesday.')])], holds('what runs in production', true));
     expect(await run()).toEqual({ is: 'found', finished: true, pieces: [expect.objectContaining({ what: 'message', text: TEXT, messageId: 'a', by: 'agent', from: null })] });
@@ -149,6 +228,17 @@ describe('a look', () => {
     ]);
     const newer = lookOf([thread], (sent, step) => (step === 1 ? open(sent.n('goes live on Friday')) : holds(sent.line('on Thursday') < 9999 ? 'on Thursday' : 'on Friday', true)(sent, step)), { ...NEED, ask: 'Send Kim the note on the price list.', quote: 'Send Kim the note' });
     expect(await newer.run()).toMatchObject({ is: 'found', pieces: [{ messageId: 'new' }] });
+  });
+
+  it('takes no passage over a part that it has not read, and takes it once all of that was opened', async () => {
+    const text = `Hi Kim, here is all that you asked for.\n${Array.from({ length: 100 }, (_, at) => `Room ${at} has a key and a lamp, and the door is blue.`).join('\n')}\nPlease say if that is right.`;
+    const long = says('long', 'agent', `The report.\nFor Kim:\n${text}\n${Array.from({ length: 40 }, (_, at) => `Window ${at} closes well.`).join('\n')}`);
+    const { run, prompts } = lookOf([placeOf(THREAD, 'This conversation', [long])], (sent, step) => {
+      const found = [{ first: sent.line('Hi Kim, here'), last: sent.line('Please say if') }];
+      return step === 1 ? open(sent.hits[0].n) : step === 2 || step > 4 ? { ...NOTHING, found, finished: true, state: 'found' } : open(sent.hits[0].n);
+    }, { ...NEED, ask: 'Send Kim the list.', quote: 'Send Kim the list' });
+    expect(await run()).toMatchObject({ is: 'found', finished: true, pieces: [{ messageId: 'long', text }] });
+    expect(read(prompts[2]).note).toContain('nobody has read that part');
   });
 
   it('lets the plan ask again for an entry that had no room', async () => {
@@ -303,7 +393,7 @@ describe('a look', () => {
     isGone = true;
     let end;
     for (let at = 0; !end && at < 5; at++) end = await run().catch((error: unknown) => { expect(error).toBeInstanceOf(LookWaits); });
-    expect(read(prompts.at(-1)!).looked.some(({ hits }) => hits?.some(({ around }) => around.includes('what runs')))).toBe(true);
+    expect(prompts.at(-1)).toContain('what runs in production');
     // Nobody can open the message any more, so the card says which place could not be read.
     expect(end).toMatchObject({ is: 'not there', unread: ['Slack'] });
   });
@@ -344,6 +434,56 @@ describe('a look', () => {
     const endless = await until(1_000);
     expect(endless).toMatchObject({ end: { is: 'not there', searched: ['Slack'], incomplete: [{ entry: 'Slack', what: 'the older messages' }] }, waits: 60 });
     expect(endless.asked).toBe(whole.asked);
+  });
+
+  const SHOP = '1. Order texts go to the global print service.\n- The shop sends them to press-2.5-fast (PRESS_MODEL, config line 88).\n- Ask Kim what runs in the shop and on what terms.\n2. shop-desk-v2 has no check in its own code.\n- Ask Kim to confirm today that the desk requires a key.';
+
+  it('shows ordinary names in the words of the person', async () => {
+    const { run, prompts } = lookOf([placeOf(THREAD, 'This conversation', [says('order', 'person', SHOP)])], (sent, step) => (step === 1 ? open(sent.hits[0].n)
+      : { ...NOTHING, found: [{ first: sent.line('Order texts'), last: sent.line('Ask Kim to confirm') }], finished: false, state: 'found' }));
+    expect(await run()).toMatchObject({ is: 'found', finished: false, pieces: [{ text: SHOP, messageId: 'order' }] });
+    expect(prompts[1]).toContain('press-2.5-fast');
+    expect(cleanOf('harbour7lamp', 'person')).toBe('[redacted]');
+    expect(cleanOf('bluebird', 'person')).toBe('[redacted]');
+    expect(cleanOf('Take it. The password is bluebird.', 'person')).not.toContain('bluebird');
+  });
+
+  it('cuts the lines off that nobody can use, and says which when none is left', async () => {
+    const text = 'For Kim:\nThe door code is 482 913.\nAsk Kim what runs in the shop.\nThe other login code is 482 914.\nAsk Kim on what terms it runs.\nYour new code is 482 915.';
+    const thread = placeOf(THREAD, 'This conversation', [says('order', 'agent', text)]);
+    const lines = (from: string, to: string, finished = true): Plan => (sent, step) => (step === 1 ? open(sent.hits[0].n) : step > 6 ? ABSENT : { ...NOTHING, found: [{ first: sent.line(from), last: sent.line(to) }], finished, state: 'found' });
+    // A text with a hole is no text to send.
+    expect(await lookOf([thread], lines('For Kim:', 'Your new code')).run()).toMatchObject({ is: 'found', finished: false, pieces: [{ what: 'text', text: 'Ask Kim what runs in the shop.\nAsk Kim on what terms it runs.' }] });
+    const none = lookOf([thread], lines('For Kim:', 'The door code'));
+    expect(await none.run()).toEqual({ is: 'unclear' });
+    const { note, line } = read(none.prompts[2]);
+    expect(note).toContain(String(line('The door code')));
+    expect(note).not.toContain('not there');
+  });
+
+  it('takes what is good of several passages', async () => {
+    const thread = placeOf(THREAD, 'This conversation', [says('b', 'agent', 'Tomorrow: send Kim the WEB-63 and WEB-64 questions.'), says('order', 'person', ORDER)]);
+    const { run } = lookOf([thread], (sent, step) => (step === 1 ? open(...sent.hits.map(({ n }) => n)) : { ...NOTHING, finished: false, state: 'found',
+      found: [{ first: sent.line('Tomorrow: send Kim'), last: sent.line('Tomorrow: send Kim') }, { first: sent.line('ask Kim what runs'), last: sent.line('ask Kim to confirm') }] }));
+    expect(await run()).toMatchObject({ is: 'found', pieces: [{ text: ORDER, messageId: 'order' }] });
+  });
+
+  it('does not say "not there" because finds were refused', async () => {
+    const text = 'The login code is 482 913 for Kim and WEB-63.';
+    const order = says('order', 'person', ORDER);
+    const thread = placeOf(THREAD, 'This conversation', [says('code', 'agent', text), says('other', 'agent', 'The second login code is 482 914 for Kim.'), order]);
+    const refused = (sent: ReturnType<typeof read>, words: string): StepAnswer => ({ ...NOTHING, found: [{ first: sent.line(words), last: sent.line(words) }], finished: false, state: 'found' });
+    // Two different ones in a row, and then the right one.
+    const third = lookOf([thread], (sent, step) => (step === 1 ? open(...sent.hits.map(({ n }) => n)) : refused(sent, ['The login code', 'The second login', 'ask Kim what runs'][step - 2])));
+    expect(await third.run()).toMatchObject({ is: 'found', pieces: [{ messageId: 'order' }] });
+    // The same again and again ends, and nothing is claimed.
+    const same = lookOf([thread], (sent, step) => (step === 1 ? open(...sent.hits.map(({ n }) => n)) : refused(sent, 'The login code')));
+    expect(await same.run()).toEqual({ is: 'unclear' });
+    expect(same.prompts.length).toBeLessThan(7);
+    // What passed before is what the card gets.
+    const passed = lookOf([thread], (sent, step) => (step === 1 ? open(...sent.hits.map(({ n }) => n))
+      : step === 2 ? { ...refused(sent, 'ask Kim what runs'), look: [{ find: 'terms', in: '', open: [] }], state: 'looking' } : refused(sent, 'The login code')));
+    expect(await passed.run()).toMatchObject({ is: 'found', pieces: [{ messageId: 'order' }] });
   });
 
   it('keeps the question of a long look small', async () => {

@@ -135,7 +135,7 @@ describe('Slack in a look', () => {
     expect(await placeOf(placesOf(account)).search('lunch', never)).toMatchObject({ againMs: 2_000, more: true });
   });
 
-  it('forgets a channel that Dusk was taken out of, and finds one that it was added to', async () => {
+  it('forgets a channel that the app was taken out of, and finds one that it was added to', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const channels: Channel[] = [{ id: 'C1', name: 'shop', said: [{ user: 'U1', text: TEXT }] }, { id: 'C2', name: 'launch', isMember: false, said: [{ user: 'U2', text: 'Production is up.' }] }];
     const place = placeOf(placesOf(slack(channels)));
