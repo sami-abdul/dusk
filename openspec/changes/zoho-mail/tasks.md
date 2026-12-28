@@ -20,5 +20,5 @@
 ## 4. Checks
 
 - [x] 4.1 A stand-in as strict as Zoho's pages, and the tests on it
-- [ ] 4.2 The steps in a browser at three sizes, light and dark, by keyboard
+- [x] 4.2 The steps in a browser at three sizes, light and dark, by keyboard
 - [x] 4.3 README, `docs/features.md` and the note of the plan
