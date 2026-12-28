@@ -4042,7 +4042,7 @@ const NOT_AUTOMATED = `message_id NOT LIKE 'scheduled-task-message:%' AND COALES
 
 /** Match before selecting a page. A receipt spent on an older reply cannot claim a later echo. */
 async function dispatchedForReading(config: RuntimeConfig, thread: string, receipts: DispatchedReplyRecord[]) {
-  const matched: DispatchedReplyRecord[] = [];
+  const matched: (DispatchedReplyRecord & { at: string })[] = [];
   let pending = receipts;
   let after = '';
   while (pending.length) {
@@ -4053,7 +4053,7 @@ async function dispatchedForReading(config: RuntimeConfig, thread: string, recei
       ORDER BY created_at, message_id LIMIT 200`, 200, ['message_id', 'role', 'created_at', 'created_by', 'text']);
     if (page.error) throw new Error('Could not check the replies sent from the Inbox.');
     const found = matchDispatchedReplies(page.rows, pending, false);
-    for (const [i, receipt] of found) matched.push({ ...receipt, messageId: page.rows[i].message_id });
+    for (const [i, receipt] of found) matched.push({ ...receipt, messageId: page.rows[i].message_id, at: page.rows[i].created_at });
     if (page.rows.length < 200) break;
     const spent = new Set(found.values());
     pending = pending.filter((r) => !spent.has(r));
@@ -4063,42 +4063,41 @@ async function dispatchedForReading(config: RuntimeConfig, thread: string, recei
   return matched;
 }
 
-/** Read the recent conversation plus the person's replies to this ask. Keep the last message
- * of each reply's run, even after many scheduled checks. */
+/** Page back to the ask, including the middle of a long run of scheduled checks. */
 export async function messagesForReading(config: RuntimeConfig, threadId: string, askId: string, recent: number, receipts: DispatchedReplyRecord[] = []) {
   if (!isValidThreadId(threadId) || !isMessageId(askId) || !Number.isSafeInteger(recent) || recent <= 0) return null;
+  let messages: ThreadMessageItem[] = [];
+  let cursor: RawTimelineMsgRow | undefined;
+  let ask = -1;
+  let activeRun: ActiveRunInfo | null = null;
+  let partial = false;
+  do {
+    // Messages, two run lists, turn items and eleven fixed rows fit in one 1,000-row read.
+    const page = await readTimelineBatch(config, threadId, 247, cursor?.created_at, cursor?.message_id, false, { wholePage: true });
+    if (!page) return null;
+    if (!cursor) activeRun = page.activeRun;
+    partial ||= page.partial;
+    const at = page.messages.findIndex(({ id }) => id === askId);
+    if (at >= 0) ask = messages.length + at;
+    messages.push(...page.messages);
+    if (ask >= 0 && messages.length >= recent) {
+      messages.length = Math.max(ask + 1, recent);
+      break;
+    }
+    if (page.next && (!page.next.created_at || !page.next.message_id || page.next.message_id === cursor?.message_id)) return null;
+    cursor = page.next;
+  } while (cursor);
   const thread = sqlId(threadId)!;
-  const ask = sqlId(askId);
   const sent = await dispatchedForReading(config, thread, receipts);
-  // Keep the twenty replies and enough earlier replies for the access check, as well as the recent page.
-  const cli = sent.slice(-Math.max(recent, 23)).map(({ messageId }) => sqlId(messageId!));
+  messages = markOperatorMessages(messages.reverse(), sent);
+  // A password request outside the page matters for the first three replies, including command replies.
+  const cli = sent.filter(({ at }) => at < messages[0]?.createdAt).slice(-3).map((r) => sqlId(r.messageId!));
   const person = `role = 'user' AND ${NOT_AUTOMATED} AND (json_extract(payload_json, '$.createdBy') = 'user'
     ${cli.length ? `OR message_id IN (${cli.join(',')})` : ''})`;
-  const rows = await runT3Sql<{ message_id: string; person: number }>(config, `WITH words AS (
-      SELECT message_id, created_at, role, json_extract(payload_json, '$.runId') AS run,
-        ${person} AS person
-      FROM orchestration_v2_projection_messages WHERE thread_id = ${thread}
-    ), replies AS (
-      SELECT * FROM words WHERE person AND created_at >= (SELECT created_at FROM words WHERE message_id = ${ask})
-      ORDER BY created_at DESC, message_id DESC LIMIT 20
-    ), chosen AS (
-      SELECT message_id FROM (SELECT message_id FROM words ORDER BY created_at DESC, message_id DESC LIMIT ${recent})
-      UNION SELECT message_id FROM replies
-      UNION SELECT (SELECT message_id FROM words WHERE role = 'assistant' AND run = r.run
-        ORDER BY created_at DESC, message_id DESC LIMIT 1) FROM replies r
-      UNION SELECT ${ask} AS message_id
-    )
-    SELECT message_id, person FROM words WHERE message_id IN (SELECT message_id FROM chosen)
-    ORDER BY created_at, message_id`, recent + 41, ['message_id', 'person']);
   const earlier = new Map<string, string[]>();
   const unknownPrevious = new Set<string>();
-  const ids = rows.rows.flatMap(({ message_id }) => message_id && isMessageId(message_id) ? [sqlId(message_id)] : []);
-  if (!ids.length) {
-    const page = await getThreadTimelineMessagesWithMeta(config, threadId, recent);
-    return page && { ...page, messages: markOperatorMessages(page.messages, sent), earlier, unknownPrevious: new Set(page.messages.filter(({ role }) => role === 'user').map(({ id }) => id)) };
-  }
-  // Earlier agent words are only for checking access requests. They need neither runs nor turn items.
-  const replies = rows.rows.filter(({ person }) => Number(person)).map(({ message_id }) => sqlId(message_id));
+  // Only the first replies can depend on a request outside the page.
+  const replies = messages.filter((m) => m.role === 'user' && !m.byProgram && (m.createdBy === 'user' || m.sentByOperator) && isMessageId(m.id)).slice(0, 3).map(({ id }) => sqlId(id));
   if (replies.length) {
     const history = await runT3Sql<{ message_id: string; text: string | null }>(config, `SELECT message_id,
         CASE WHEN role = 'assistant' THEN COALESCE(json_extract(payload_json, '$.text'), '') END AS text
@@ -4116,26 +4115,26 @@ export async function messagesForReading(config: RuntimeConfig, threadId: string
       if (text == null) earlier.set(message_id, before = []);
       else before?.push(text);
     }
-    for (const { message_id, person } of rows.rows) {
-      if (Number(person) && (!earlier.has(message_id) || (history.rows.length === 256 && earlier.get(message_id) === before))) unknownPrevious.add(message_id);
+    for (const { id } of messages) {
+      if (replies.includes(sqlId(id)) && (!earlier.has(id) || (history.rows.length === 256 && earlier.get(id) === before))) unknownPrevious.add(id);
     }
   }
-  const batch = await readTimelineBatch(config, threadId, ids.length, undefined, undefined, false, ids.join(','));
-  return batch && { messages: markOperatorMessages(batch.messages.reverse(), sent), activeRun: batch.activeRun, partial: batch.partial, earlier, unknownPrevious };
+  return { messages, activeRun, partial, earlier, unknownPrevious };
 }
 
 /** Those of these messages that the timeline of a thread shows, however old they are. Null when that cannot be read. */
 export async function messagesOfThread(config: RuntimeConfig, threadId: string, ids: readonly string[]): Promise<ThreadMessageItem[] | null> {
   const only = ids.flatMap((id) => (isMessageId(id) ? [sqlId(id)] : []));
   if (!isValidThreadId(threadId) || !only.length) return [];
-  const batch = await readTimelineBatch(config, threadId, only.length, undefined, undefined, false, only.join(','));
+  const batch = await readTimelineBatch(config, threadId, only.length, undefined, undefined, false, { only: only.join(',') });
   return batch && !batch.partial ? batch.messages : null;
 }
 
 async function readTimelineBatch(
-  config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string, includeHeld = false, only?: string
+  config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string, includeHeld = false,
+  { only, wholePage }: { only?: string; wholePage?: boolean } = {}
 ) {
-  const fetchLimit = safeLimit + 16;
+  const fetchLimit = wholePage ? safeLimit : safeLimit + 16;
   const metadataLimit = Math.max(120, fetchLimit);
   const escaped = threadId.replace(/'/g, "''");
   const time = beforeIso && Number.isFinite(Date.parse(beforeIso)) ? beforeIso.replaceAll("'", "''") : null;

@@ -104,7 +104,6 @@ describe('what goes to the plan', () => {
       conversation: [
         { by: 'person', at: 'Thu 2026-12-24 19:00', text: '1| Use [redacted] for the test.' },
         { by: 'agent', at: 'Thu 2026-12-24 19:10', text: '2| See [link 1], or [link 2].\n3| Shall I go on?', card: true },
-        { by: 'other', at: 'Thu 2026-12-24 19:20', text: '4| The build is done.' },
       ],
       guesses: [{ guess: 1, ask: 'Look at [link] and [redacted]' }],
     });
@@ -273,7 +272,7 @@ describe('what the rules found in the message', () => {
     ['the words stand in the message that asks', [`${text} All of it is settled.`, ['person', 'Later.']], (at) => ({ line: at('All of it')[0] })],
     ['they stand in an older one', [['person', 'Do it later.'], text], (at) => ({ line: at('Do it later.')[0] }), { card: 1 }],
     ['the agent only cites them', [text, 'A mail came:\n\n> Lena knows it.'], (at) => ({ line: at('Lena knows')[0] })],
-    ['another agent wrote them', [text, ['other', 'All is settled.']], (at) => ({ line: at('All is')[0] })],
+    ['another agent wrote them', [text, ['other', 'All is settled with Lena.']], (at) => ({ line: at('All is')[0] })],
     ['the plan speaks of a guess that is none', [text, ['person', 'Later.']], (at) => ({ guess: 7, line: at('Later.')[0] })],
     // What the agent does when nobody answers has to be seen.
     ['the plan calls something no ask, and the agent acts by itself', [text], () => ({ is: 'no ask' }), { rules: [rules[0]] }],
@@ -604,7 +603,7 @@ describe('when the person is needed', () => {
     const later = (thread: ThreadMessage[], words: string, card: number) => needed(thread, (at) => when(at(words), '2027-11-20'), { card }).needed;
     expect(later(conversation(`${asked}\n\n> It can wait until 20 November 2027.`), 'It can wait', 0)).toBeUndefined();
     expect(later(conversation(`${asked}\n\nThe mail says:\n\nIt can wait until 20 November 2027.`), 'It can wait', 0)).toBeUndefined();
-    expect(later(conversation(asked, ['other', 'It can wait until 20 November 2027.']), 'It can wait', 0)).toBeUndefined();
+    expect(later(conversation(asked, ['other', 'It can wait until 20 November 2027 for Nora.']), 'It can wait', 0)).toBeUndefined();
     expect(later(conversation(['person', 'The fair is on 20 November 2027.'], asked), 'The fair', 1)).toBeUndefined();
     expect(later(conversation(asked, ['person', 'Do it on 20 November 2027.']), 'Do it on', 0)).toMatchObject({ day: '2027-11-20', saidBy: 'person' });
   });
@@ -1081,9 +1080,9 @@ describe('what an older message contributes to the card', () => {
       'I will check.', 'Recorded.', ...Array.from({ length: 45 }, (_, i): Said => i % 2 ? 'No change.' : ['other', 'Scheduled check. '.repeat(100)]));
     for (const i of [4, 5, 6]) inputs[i].runId = 'reply';
     const { messages } = askAbout(inputs, { card: 3 });
-    expect(messages.map(({ id }) => id)).toEqual(expect.arrayContaining([3, 4, 6, 47, 49].map((i) => 'message-' + i)));
-    expect(messages.map(({ id }) => id)).not.toContain('message-5');
-    expect(messages.filter(({ by }) => by === 'other').every(({ sent }) => sent.text.length <= 200)).toBe(true);
+    expect(messages.map(({ id }) => id)).toEqual(expect.arrayContaining([3, 4, 6, 48, 50].map((i) => 'message-' + i)));
+    expect(messages.map(({ id }) => id)).toContain('message-5');
+    expect(messages.filter(({ by }) => by === 'other')).toEqual([]);
     expect(messages.reduce((n, { sent }) => n + sent.text.length, 0)).toBeLessThanOrEqual(20_000);
   });
   it('requires the person for a dated action and a default', () => {
@@ -1220,4 +1219,14 @@ it('leaves a binding row open on the agent’s word and accepts a plain purchase
     () => ({ guesses: [{ guess: 1, is: 'settled', line: 2 }] }), { card: 0, rules: [rule(ask, more)] }).gone;
   expect(gone('Send the price to Dana.', 'Nobody has sent Dana the price.', { deadlineAt: oldTime })).toHaveLength(0);
   expect(gone('Shall I buy the domain for the shop?', 'I bought the domain for the shop.')).toHaveLength(1);
+});
+
+it('gives the rare subject room and admits only short, related program notes', () => {
+  const thread = conversation('Send Dana the yearly price.', 'First. '.repeat(1000) + 'Dana got it.' + ' Last.'.repeat(1000),
+    ['other', 'Routine check.'], ['other', 'Dana account. '.repeat(30)], ...Array(150).fill('The price is unchanged. '.repeat(20)));
+  const q = askAbout(thread, { card: 0 });
+  expect(q.prompt).toContain('Dana got it');
+  expect(q.messages.find(({ id }) => id === 'message-1')!.sent.text.length).toBeLessThanOrEqual(1500);
+  expect(q.messages.filter(({ by }) => by === 'other').map(({ id }) => id)).toEqual(['message-3']);
+  expect(q.messages.find(({ id }) => id === 'message-3')!.sent.text.length).toBeLessThanOrEqual(80);
 });

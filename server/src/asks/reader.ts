@@ -6,6 +6,7 @@ import { draftIdsOf } from '@dusk/shared/drafts';
 import { itemsOf } from '../answers/question.js';
 import type { AnswerReader } from '../answers/reader.js';
 import { BACK_AT, type Store } from '../db.js';
+import { withoutLinksAndKeys } from '../services/automation-llm.js';
 import type { AtOnceAnswer } from '../services/ask-at-once.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import { Endings, type EndingDeps } from './endings.js';
@@ -13,8 +14,9 @@ import { allItems, asksOf } from './laid.js';
 import { lay } from './on-card.js';
 import { outcomeOf, type CardOutcome } from './outcome.js';
 import { askQuestion, givesAccess, MOST, QUESTION_VERSION, type AskQuestion, type PlanAnswer, type ThreadMessage } from './question.js';
-import { asksForAccess, needsOf, readAnswer, readParts, withLooked, type ReadAsk } from './reading.js';
-import type { AskReadings, ReadingNote } from './readings.js';
+import { asksForAccess, checkAgentLine, needsOf, readAnswer, readParts, withLooked, type ReadAsk } from './reading.js';
+import { decisions, settlementQuestion } from './settlement.js';
+import { endingHash, type AskReadings, type ReadingNote } from './readings.js';
 import { loose, short } from './words.js';
 import { Looker, type LookDeps, type Wanted } from '../look/looker.js';
 import type { Need } from '../look/question.js';
@@ -41,6 +43,7 @@ export interface AskReaderDeps {
   /** Which cards a plan may read about now. None of a group that the person hid. */
   mayRead: () => (card: InboxCard) => boolean;
   read: ReadAskWithPlan;
+  verify?: (prompt: string, about: AboutAsk) => Promise<AtOnceAnswer<unknown>>;
   /** The newest messages of a thread, together with the one that asks, the oldest first. `isCut`: without the one that the agent writes now. */
   conversation: (threadId: string, askMessageId: string) => Promise<{ messages: ThreadMessage[]; isRunning: boolean; isCut?: boolean }>;
   /** By the thread as a card names it, as far as anybody knows it. */
@@ -370,10 +373,11 @@ export class AskReader {
       (now.groupId ?? null) === (card.groupId ?? null) && !this.deps.isBusy(now) && this.deps.mayRead()(now);
   }
 
-  private takeTurn(threadId: string): boolean {
+  private takeTurn(threadId: string, checkOnly = false): boolean {
     const key = createHash('sha256').update(threadId).digest('hex');
     const lately = (this.askedAt.get(key) ?? []).filter((at) => Date.now() - at < 60 * MINUTE_MS);
     if (lately.length >= MOST_IN_HOUR) return false;
+    if (checkOnly) return true;
     this.askedAt.set(key, [...lately, Date.now()]);
     this.deps.store.setMeta('plan_ask_turns', JSON.stringify([...this.askedAt]));
     return true;
@@ -384,6 +388,7 @@ export class AskReader {
     if (!card || !isReadable(card)) return 'done';
     if (!this.isWanted(card)) return 'soon';
     const { threadId, askMessageId } = card;
+    if (!this.takeTurn(threadId, true)) return 'later';
     // What the agent asks from now on is news, also when it uses the same words.
     const readAt = new Date().toISOString();
     // A machine can be away, and T3 busy.
@@ -432,18 +437,79 @@ export class AskReader {
     if (!question) return 'later';
     if (!this.takeTurn(threadId)) return 'later';
     const { workspace, groupId = null } = card;
-    const answer = await this.deps.read(question, { key: `ask\n${nameOf(card)}`, workspace, groupId, signal: this.stop.signal, stillWanted: () => this.isWanted(card) });
+    const about = { key: `ask\n${nameOf(card)}`, workspace, groupId, signal: this.stop.signal, stillWanted: () => this.isWanted(card) };
+    const answer = await this.deps.read(question, about);
     if (this.stop.signal.aborted || ('none' in answer && answer.none === 'stopped')) return 'soon';
     if ('none' in answer && answer.none !== 'unusable') return 'later';
     if (!this.isWanted(card)) return 'soon';
-    const reading = !('data' in answer) ? null : isInParts ? readParts(answer.data, question, guesses, own) : readAnswer(answer.data, question, guesses);
-    const read = reading && 'items' in reading ? { marks: marksOf(found), ...(isAccess ? withoutPersonsWords(reading, question) : reading) } : null;
+    const later = thread.messages.slice(thread.messages.findIndex((m) => m.id === askMessageId) + 1);
+    const lastReply = later.findLastIndex((m) => m.by === 'person');
+    question.past = ({ id, text }) => {
+      if (later.findIndex((m) => m.id === id) < lastReply) return true;
+      const check = this.readings.discovery(threadId, id, endingHash(text));
+      return check?.quote === '' && !check.unusable;
+    };
+    const refused = this.readings.refused(threadId, askMessageId);
+    if ('data' in answer && this.deps.verify) {
+      const pairs = guesses.flatMap((rule, index) => {
+        const said = answer.data.guesses.find(({ guess }) => guess === index + 1);
+        if (said?.is !== 'settled' || question.answered.has(index)) return [];
+        const evidence = checkAgentLine(question, rule, said.line);
+        if (!evidence) return [];
+        const request = short(withoutLinksAndKeys(parts[index].ask), MOST.guess);
+        const key = endingHash(JSON.stringify([hashDecisionItem(rule), request, evidence.line, evidence.around]));
+        return refused.has(key) ? [] : [{ index, key, request, ...evidence, number: said.line }];
+      });
+      if (pairs.length) {
+        const prompt = settlementQuestion(question.messages[question.asked].sent.text, pairs);
+        const result = await this.deps.verify(prompt, { ...about, key: 'settle\n' + nameOf(card) }).catch(() => null);
+        if (this.stop.signal.aborted || !this.isWanted(card)) return 'soon';
+        const verdicts = decisions(result && 'data' in result ? result.data : null, pairs.length);
+        const verified = new Map<number, number>();
+        pairs.forEach(({ index, number, key }, i) => {
+          if (verdicts[i] === 'over') verified.set(index, number);
+          if (verdicts[i] === 'open') refused.add(key);
+        });
+        question.verified = verified;
+      }
+    }
+    const interpret = () => {
+      const reading = !('data' in answer) ? null : isInParts ? readParts(answer.data, question, guesses, own) : readAnswer(answer.data, question, guesses);
+      return reading && 'items' in reading ? { marks: marksOf(found), ...(isAccess ? withoutPersonsWords(reading, question) : reading) } : null;
+    };
+    let read = interpret();
+    let retry = false;
+    if (read && this.endings && this.deps.endings?.canRead()) {
+      const { askedIn, ofRules } = read;
+      const ids = new Set(askedIn.filter((_, i) => !ofRules.some((places) => places.includes(i))));
+      let checks = 0;
+      for (const message of later.toReversed()) {
+        const { id, text } = message;
+        if (message.by !== 'agent' || !ids.has(id) || this.deps.store.getCardByAsk(threadId, id)) continue;
+        const digest = endingHash(text);
+        if (!this.readings.discovery(threadId, id, digest) && checks++ < 2) {
+          await this.endings.check({ threadId, id, digest, workspace, groupId, at: Date.parse(message.at ?? ''),
+            current: about.stillWanted, contains: (quote) => text.includes(quote), found: () => {},
+            conversation: async () => thread.messages.slice(0, thread.messages.indexOf(message) + 1) }, true);
+          if (this.stop.signal.aborted || !this.isWanted(card)) return 'soon';
+          if (this.deps.store.getCardByAsk(threadId, id)) continue;
+        }
+        const known = this.readings.discovery(threadId, id, digest);
+        if (!known) retry = this.deps.endings.canRead();
+        else if (known.quote && !known.handed && this.deps.endings.canRead()) {
+          this.readings.remember(threadId, id, digest, known.quote, true);
+          this.deps.endings.found?.(threadId, id, text);
+        }
+      }
+      // An empty quote now excludes the point through question.past.
+      if (checks) read = interpret();
+    }
     const by = 'data' in answer ? answer.by : '';
-    // What the agent writes now is read once it stops, also when T3 then names no later time.
-    this.readings.put({ threadId, askMessageId, asks, upTo, activity: thread.isCut ? null : activity?.at ?? '', readAt, by }, read);
+    // Keep the buttons even when a check failed. An empty cursor lets the same conversation be read after the pause.
+    this.readings.put({ threadId, askMessageId, asks, upTo: retry ? '' : upTo, activity: thread.isCut || retry ? null : activity?.at ?? '', readAt, by }, read, refused);
     // What the agent writes just now can ask the same once more, or take back what it wrote before.
     if (read) this.write(card, read, { by, readAt }, !thread.isCut);
-    return 'done';
+    return retry ? 'later' : 'done';
   }
 
   // ---- What it does to the card ----
@@ -529,5 +595,5 @@ function withoutPersonsWords(reading: ReadAsk, { messages }: AskQuestion): ReadA
 /** Why it closed, for the list of what is closed. */
 function noteOf({ by, isAskedAgain, isAnswered }: NonNullable<CardOutcome['closes']>): string {
   if (!by) return isAnswered ? 'all_decisions_answered' : isAskedAgain ? 'asked_again_later' : 'no_operator_action_needed';
-  return by.quote ? `${by.by === 'agent' ? 'agent_wrote: ' : ''}${short(by.quote, 140)}` : 'operator_confirmed';
+  return by.quote ? `${by.by === 'agent' ? 'agent_wrote: ' : ''}${by.quote}` : 'operator_confirmed';
 }

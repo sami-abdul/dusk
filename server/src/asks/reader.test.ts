@@ -15,7 +15,7 @@ import { readAnswer } from './reading.js';
 import { lay, withReading } from './on-card.js';
 import type { ThreadMessage } from './question.js';
 import { AskReader, type AskReaderDeps } from './reader.js';
-import { AskReadings } from './readings.js';
+import { AskReadings, endingHash } from './readings.js';
 
 /** When a plan reads what an agent asks, and what a card gets of it. All conversations are made up. */
 
@@ -1413,4 +1413,297 @@ describe('what stays with a row when a reading changes', () => {
     await box.says((at) => [item(at(S), { guesses: [2], kind: 'do', part: 'send the message to Dana', ask: 'Send Dana the message.' })]);
     expect(allItems(box.now(card)).map(({ reading }) => reading!.answers.length)).toEqual(had);
   });
+});
+
+describe('when another message settles a dated request', () => {
+  const price = 'Confirm the yearly price.';
+  const send = 'Send the message to Dana.';
+  const credit = 'Top up the phone credit.';
+  const proof = 'The new message was your offer of 900 a year to Dana.';
+  const later = 'Should I order the blue covers?';
+  const dated = { deadlineAt: '2026-12-24T15:00:00.000Z' };
+  const checks = (hasProof: boolean): Said[] => Array.from({ length: 45 }, (_, n): Said[] =>
+    [['other', 'Check the status.'], n === 17 && hasProof ? proof : 'No news.']).flat();
+  const testCard = (box: Inbox, hasProof: boolean) => shop(box, [['person', 'Lee owns it.'], ...checks(hasProof), later], {
+    summary: price, body: [price, send, credit].join('\n'), items: [rule(price, dated), rule(send, dated), rule(credit)],
+    metadata: { answeredDecisions: { askMessageId: 'message-0', items: { 2: { choice: 'override', text: 'Lee owns it.',
+      answeredAt: '2026-12-24T14:10:00Z', itemHash: hashDecisionItem(rule(credit)) } }, revisions: {} } },
+  });
+  it.each([true, false])('keeps the answer with 45 scheduled checks and evidence %s', async (hasProof) => {
+    const verify = vi.fn(async (_prompt: string) => ({ data: { pairs: [{ pair: 1, is: 'over' }, { pair: 2, is: 'over' }] }, by: 'plan' }));
+    const box = inbox({ verify });
+    const card = await testCard(box, hasProof);
+    expect(box.asked[0].question.prompt.includes(proof)).toBe(hasProof);
+    await box.says((at) => ({ guesses: hasProof ? [settled(1, at(proof)), settled(2, at(proof))] : [],
+      items: [item(at(later), { ask: later })] }));
+    expect(progress(box.now(card))!.items[2].text).toBe('Lee owns it.');
+    expect(box.now(card).status).toBe('open');
+    expect(verify).toHaveBeenCalledTimes(hasProof ? 1 : 0);
+    if (hasProof) expect(JSON.parse(verify.mock.calls[0][0].split('\n').at(-1)!).pairs).toHaveLength(2);
+    expect(Object.keys(progress(box.now(card))!.items)).toEqual(['2']);
+    const own = box.file({ askMessageId: 'message-92', summary: later, body: later, items: [rule(later)] });
+    await box.look();
+    expect(box.now(own).status).toBe('open');
+    expect(box.now(card).status).toBe(hasProof ? 'done' : 'open');
+    if (hasProof) expect(box.now(card).resolutionNote).toBe('agent_wrote: ' + proof);
+    else expect(Object.keys(progress(box.now(card))!.items)).toEqual(['2']);
+  });
+
+  it.each(['open', 'wrong', 'none', 'missing'])('keeps a payment open on %s and never retries a refusal', async (answer) => {
+    const verify = vi.fn(async () => answer === 'none' ? { none: 'failed' as const, why: 'busy' } :
+      { data: { pairs: answer === 'missing' ? [] : [{ pair: 1, is: answer }] }, by: 'plan' });
+    const box = inbox({ verify });
+    const ask = 'Pay Dana the 900 for the year.';
+    const line = 'Dana has not got the 900 yet.';
+    const card = await shop(box, [line], { summary: ask, body: ask, items: [rule(ask)] });
+    await box.says((at) => ({ guesses: [settled(1, at(line))] }));
+    expect(box.now(card).status).toBe('open');
+    expect(verify).toHaveBeenCalledTimes(1);
+    if (answer === 'open') {
+      box.thread('shop', [ask, line, 'Still trying.']);
+      await box.look();
+      await box.says({ none: 'unusable', why: 'Not JSON.' });
+      const restarted = new AskReader(box.deps);
+      open.push(restarted);
+      box.thread('shop', [ask, line, 'Still trying.', 'All quiet.']);
+      await box.look(restarted);
+      expect(box.asked).toHaveLength(3);
+      await box.says((at) => ({ guesses: [settled(1, at(line))] }));
+      expect(verify).toHaveBeenCalledTimes(1);
+      expect(box.now(card).status).toBe('open');
+    }
+  });
+});
+
+it.each(['person', 'none', 'disabled', 'schedule', 'offer', 'restart', 'failed', 'reopened'])('keeps a later point until accounted for, %s', async (kind) => {
+  const found = vi.fn();
+  const text = 'Dark or light green?';
+  const box = inbox({ endings: { canRead: () => kind !== 'disabled', mayRead: () => () => true, candidates: () => [], read: async () => ({ data: { quote: text }, by: 'plan' }), found } });
+  const key = ['shop', 'message-2', endingHash(text)] as const;
+  if (kind === 'none') box.store.asksRead.remember(...key, '');
+  const card = await shop(box, [['person', 'Both are done.'], text, [kind === 'person' ? 'person' : 'other', 'Check it.']],
+    kind === 'failed' ? { kind: 'failed_run' } : kind === 'reopened' ? { reopenedAt: '2026-12-24T14:05:00Z' } : {});
+  await box.says((at) => ({ ...BOTH(at), items: [item(at(text), { ask: text, kind: kind === 'offer' ? 'offer' : 'ask' })] }));
+  const holds = !['person', 'none', 'offer'].includes(kind);
+  expect(box.now(card).status).toBe(holds ? 'open' : 'done');
+  expect(found).toHaveBeenCalledTimes(holds && kind !== 'disabled' ? 1 : 0);
+  if (!holds || kind === 'disabled') return;
+  expect(box.store.asksRead.ending(...key)).toBe(text);
+  expect(progress(box.now(card))?.items[0]).toBeUndefined();
+  if (kind === 'restart') {
+    box.asks.close();
+    const again = new AskReader({ ...box.deps, activity: () => new Map() });
+    open.push(again);
+    await box.look(again);
+    expect(box.now(card).status).toBe('open');
+  } else {
+    box.file(laterCard(text));
+    await box.look();
+    expect(box.now(card).status).toBe('done');
+  }
+});
+
+it.each(['names it', 'says it waits'])('keeps the original row if the plan %s', async (which) => {
+  const ask = 'Which colour?';
+  const later = 'Which colour, dark or light green?';
+  const box = inbox();
+  const card = await shop(box, [['person', 'Green.'], later], { body: ask, summary: ask, items: [rule(ask)] });
+  await box.says((at) => ({ guesses: [which === 'names it' ? settled(1, at('Green.')) : { guess: 1, is: 'waits', line: 0 }],
+    items: [item(at(later), { ask: later, guesses: which === 'names it' ? [1] : [] })] }));
+  expect(box.now(card).status).toBe('open');
+  expect(progress(box.now(card))?.items[0]).toBeUndefined();
+});
+
+it.each(['sign-in', 'pending default', 'moved default', 'early default', 'elapsed default', 'program'])('does not verify an agent line for %s', async (kind) => {
+  const verify = vi.fn(async () => ({ data: { pairs: [{ pair: 1, is: 'over' }] }, by: 'plan' }));
+  const box = inbox({ verify });
+  const ask = kind === 'sign-in' ? 'Sign in to the shop.' : 'Publish the shop page.';
+  const extra = kind.endsWith('default') ? { defaultAction: 'Publish the page.', hasDefault: true, deadlineAt: kind === 'pending default' ? '2099-10-01T00:00:00Z' : kind === 'early default' ? '2026-12-24T14:15:00Z' : '2026-12-24T13:00:00Z' } : {};
+  const line = 'The shop is ready.';
+  const card = await shop(box, [kind === 'program' ? ['other', line] : kind === 'moved default' ? 'I publish it on 20 December 2030 at 18:00 instead. ' + line : line], { summary: ask, body: ask, items: [rule(ask, extra)] });
+  await box.says((at) => ({ guesses: [settled(1, at(line))] }));
+  expect(verify).not.toHaveBeenCalled();
+  expect(box.now(card).status).toBe('open');
+});
+
+it('counts six readings with a ten minute schedule and checks a refused pair just once', async () => {
+  const verify = vi.fn(async () => ({ data: { pairs: [{ pair: 1, is: 'open' }] }, by: 'plan' }));
+  const box = inbox({ verify });
+  const ask = 'Pay Dana.';
+  const line = 'The covers are ready.';
+  const card = box.file({ summary: ask, body: ask, items: [rule(ask)] });
+  const messages: Said[] = [ask, line];
+  const start = Date.now();
+  const clock = vi.spyOn(Date, 'now');
+  try {
+    for (let i = 0; i < 6; i++) {
+      clock.mockReturnValue(start + i * 600_000);
+      messages.push(['other', 'Check the shop.'], 'Routine check ' + i);
+      box.thread('shop', messages);
+      await box.look();
+      expect(box.asked).toHaveLength(i + 1);
+      await box.says((at) => ({ guesses: [settled(1, at(line))] }));
+      expect(box.now(card).status).toBe('open');
+    }
+    box.thread('shop', [...messages, 'Another check.']);
+    await box.look();
+    expect(box.asked).toHaveLength(6);
+    expect(box.conversations).toHaveBeenCalledTimes(6);
+    expect(verify).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it.each(['The door code.', 'The PIN of the till.', 'The six-digit code from your phone.', 'Which colour?'])(
+  'checks what reaches the second plan call on a card that also asks for %s', async (ask) => {
+    const verify = vi.fn(async (_prompt: string) => ({ data: { pairs: [{ pair: 1, is: 'over' }] }, by: 'plan' }));
+    const box = inbox({ verify });
+    const payment = 'Pay for the sign.';
+    const evidence = 'Lee paid for the sign.';
+    const isPrivate = ask !== 'Which colour?';
+    const body = 'Needs operator:\n1. ' + ask + '\n2. ' + payment;
+    await shop(box, [['person', isPrivate ? 'cedar and clover' : 'green'], evidence], {
+      body, summary: ask, items: [rule(ask), rule(payment)],
+    });
+    await box.says((at) => ({ guesses: [settled(2, at(evidence))] }));
+    expect(verify).toHaveBeenCalledTimes(isPrivate ? 0 : 1);
+    expect(box.asked[0].question.prompt + JSON.stringify(verify.mock.calls)).not.toContain('cedar');
+  });
+
+it.each(['failed', 'invalid', 'full', 'off'])('keeps the buttons and backs off when the ending check is %s', async (kind) => {
+  const text = 'Only the owner can unlock the shelf.';
+  let ready = false;
+  const read = vi.fn(async () => ready ? { data: { quote: '' }, by: 'plan' } : kind === 'invalid'
+    ? { data: { quote: 'Not in that message.' }, by: 'plan' } : { none: 'failed' as const, why: 'busy' });
+  const box = inbox({ endings: { canRead: () => kind !== 'off', mayRead: () => () => true, candidates: () => [], read } });
+  const start = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  try {
+    if (kind === 'full') box.store.setMeta('plan_checked_endings', JSON.stringify(Array(12).fill(start)));
+    const card = await shop(box, [text]);
+    await box.says((at) => [
+      item(at('Which colour'), { guesses: [1], ask: 'Which colour?', answers: [{ says: 'green', effect: 'here' }, { says: 'blue', effect: 'here' }] }),
+      item(at(text), { kind: 'do', ask: 'Unlock the shelf.' }),
+    ]);
+    expect(withReading(box.now(card)).items[0].reading?.answers.map((a) => a.says)).toEqual(['green', 'blue']);
+    expect(box.store.asksRead.ending('shop', 'message-1', endingHash(text))).toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(['off', 'full'].includes(kind) ? 0 : 1);
+    ready = true;
+    box.store.setMeta('plan_checked_endings', '[]');
+    clock.mockReturnValue(start + 119_999);
+    await box.look();
+    expect(box.asked).toHaveLength(1);
+    clock.mockReturnValue(start + 120_000);
+    await box.look();
+    expect(box.asked).toHaveLength(kind === 'off' ? 1 : 2);
+    if (kind === 'off') return;
+    await box.says((at) => [item(at(text), { kind: 'do' })]);
+    expect(box.store.asksRead.ending('shop', 'message-1', endingHash(text))).toBe('');
+  } finally { clock.mockRestore(); }
+});
+
+it('checks at most two later messages, newest first, stopping each conversation there', async () => {
+  const rows = ['The owner must call.', 'The gate is locked.', 'The order needs a clerk.'];
+  const read = vi.fn(async (_prompt: string) => ({ data: { quote: '' }, by: 'plan' }));
+  const box = inbox({ endings: { canRead: () => true, mayRead: () => () => true, candidates: () => [], read } });
+  const card = await shop(box, ['Both are done.', ...rows]);
+  await box.says((at) => ({ ...BOTH(at), items: rows.map((row) => item(at(row), { ask: row })) }));
+  expect(read.mock.calls.map(([prompt]) => JSON.parse(prompt.split('\n').at(-1)!).at(-1).text)).toEqual(rows.slice(1).reverse());
+  expect(box.now(card).status).toBe('open');
+});
+
+it('does not retry a later question whose quoted text exceeds the limit', async () => {
+  const list = '{"size": "small", "count": "42"}\n'.repeat(210);
+  const text = 'Only the owner can unlock the shelf.';
+  const read = vi.fn(async () => ({ data: { quote: '' }, by: 'plan' }));
+  const box = inbox({ endings: { canRead: () => true, mayRead: () => () => true, candidates: () => [], read } });
+  const start = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  try {
+    const card = await shop(box, [['person', 'Both are done.'], list, list, list, list, text]);
+    await box.says((at) => ({ ...BOTH(at), items: [item(at(text), { kind: 'do' })] }));
+    expect(new AskReadings(box.store.db).discovery('shop', 'message-6', endingHash(text))).toMatchObject({ unusable: true });
+    clock.mockReturnValue(start + 3_600_000);
+    await box.look();
+    expect(box.asked).toHaveLength(1);
+    expect(read).not.toHaveBeenCalled();
+    expect(box.now(card).status).toBe('open');
+  } finally { clock.mockRestore(); }
+});
+
+it('keeps the row open when a forwarded email says someone took over', async () => {
+  const box = inbox();
+  const ask = 'Which cover should we use?';
+  const mail = 'From: Kim <kim@example.org>\nSubject: Covers\n\nSam took this over.';
+  const card = await shop(box, [mail], { summary: ask, body: ask, items: [rule(ask)] });
+  await box.says((at) => ({ guesses: [settled(1, at('Sam took this over.'))] }));
+  expect(box.now(card).status).toBe('open');
+});
+
+it('keeps a scheduled action open when the agent reports a decision', async () => {
+  const verify = vi.fn(async () => ({ data: { pairs: [{ pair: 1, is: 'over' }] }, by: 'plan' }));
+  const box = inbox({ verify });
+  const ask = 'I will publish the new menu at 16:00 unless you object.';
+  const line = 'The menu is ready.';
+  const card = await shop(box, [line], { summary: ask, body: ask, items: [rule(ask, { deadlineAt: '2026-12-24T11:00:00Z' })] });
+  await box.says((at) => ({ guesses: [settled(1, at(line))] }));
+  expect(verify).not.toHaveBeenCalled();
+  expect(box.now(card).status).toBe('open');
+});
+
+it('keeps a later request after two unusable checks until a person answers', async () => {
+  const text = 'Only the owner can unlock the shelf.';
+  const read = vi.fn(async () => ({ data: { quote: 'Words from another message.' }, by: 'plan' }));
+  const found = vi.fn();
+  const box = inbox({ endings: { canRead: () => true, mayRead: () => () => true, candidates: () => [], read, found } });
+  const start = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  const answer = () => box.says((at) => ({ ...BOTH(at), items: [item(at(text), { kind: 'do' })] }));
+  try {
+    const card = await shop(box, [['person', 'Both are done.'], text]);
+    await answer();
+    clock.mockReturnValue(start + 120_000);
+    await box.look();
+    await answer();
+    expect(new AskReadings(box.store.db).discovery('shop', 'message-2', endingHash(text))).toMatchObject({ unusable: true });
+    clock.mockReturnValue(start + 3_600_000);
+    await box.look();
+    expect(box.asked).toHaveLength(2);
+    expect(box.now(card).status).toBe('open');
+    expect(box.store.listCards('open')).toHaveLength(1);
+    expect(found).not.toHaveBeenCalled();
+    box.thread('shop', [ASK, ['person', 'Both are done.'], text, ['person', 'Unlocked.']]);
+    await box.look();
+    await answer();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(box.now(card).status).toBe('done');
+  } finally { clock.mockRestore(); }
+});
+
+it.each([
+  ['I paid the bill', '\n', 'in the test shop only.', 'at the bank.'],
+  ['I paid bill no.', ' ', '12 in a test only.', '12 at the bank.'],
+  ['I paid approx.', ' ', '20 in a test only.', '20 at the bank.'],
+  ['I paid the bill, i.e.', ' ', '20 in a test only.', '20 at the bank.'],
+])('checks the context of the cited occurrence of "%s" and revisits a refusal if it changes', async (line, gap, first, second) => {
+  const ask = 'Pay the bill.';
+  const key = 'k'.repeat(48);
+  const report = (suffix: string) => [line, 'Earlier attempt.', 'Old news. '.repeat(50), key, 'Next attempt.',
+    line + gap + suffix, 'More news. '.repeat(23), key, 'More news. '.repeat(25)].join('\n');
+  const verify = vi.fn(async (_prompt: string) => ({ data: { pairs: [{ pair: 1, is: 'open' }] }, by: 'plan' }));
+  const box = inbox({ verify });
+  const card = await shop(box, [report(first)], { summary: ask, body: ask, items: [rule(ask)] });
+  const answer = () => box.says((at) => ({ guesses: [settled(1, at('Next attempt.', line).slice(-1))] }));
+  await answer();
+  const { around } = JSON.parse(verify.mock.calls[0][0].split('\n').at(-1)!).pairs[0];
+  expect(around).toContain('[redacted]\nNext attempt.\n' + line + gap + first);
+  expect(around).not.toContain(key.slice(0, 8));
+  expect(around).not.toContain('Earlier attempt.');
+  expect(around).toHaveLength(600 + line.length);
+  expect(box.now(card).status).toBe('open');
+  box.thread('shop', [ask, report(second), 'All quiet.']);
+  await box.look();
+  await answer();
+  expect(verify).toHaveBeenCalledTimes(2);
 });
