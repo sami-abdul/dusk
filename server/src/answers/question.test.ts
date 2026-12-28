@@ -193,7 +193,7 @@ describe('The answer of a plan', () => {
     // An item asking for a password, code or secret itself never settles from a sentence with a word left out,
     // while another item on the same card can settle with an explicit answer beside an independent password statement.
     const mixed = itemsOf({ items: [item('Which colour?'), item('Send me the shop password so I can go on'), item('Give me the code from your phone')], summary: '', recommendedDefault: null });
-    const askMixed = (words: string) => answerQuestion(mixed.map((one) => ({ ...one, settledBy: null })), 'Ready.', [], words)!;
+    const askMixed = (words: string) => answerQuestion(mixed.map((one) => ({ ...one, settledBy: null })), 'Ready.', [], words, [], '2026-12-24T12:00:00.000Z')!;
     const settleMixed = (words: string, quotes: Record<number, string>) => {
       const reading: AnswerReading = { asksBack: false, items: Object.entries(quotes).map(([number, quote]) => ({ number: Number(number), settled: 'yes', words: quote })) };
       return Object.fromEntries([...checked(askMixed(words), reading)].filter(([, { settled }]) => settled === 'yes').map(([number, { words }]) => [number, words]));

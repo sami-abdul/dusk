@@ -194,7 +194,7 @@ export class Conversation {
    * waiting notes cannot push an unfinished assistant line out of the window, and names user messages
    * that came only from older parts whose true written time T3 did not give.
    */
-  forReading(limit: number): Promise<ConversationPage & { unknownWritten: ReadonlySet<string> }> {
+  forReading(limit: number, askId?: string): Promise<ConversationPage & { unknownWritten: ReadonlySet<string> }> {
     return this.next(async (asked) => {
       await this.readNewest(asked);
       const writtenPlace = (line: ThreadMessageItem): Place => ({ createdAt: line.writtenAt ?? line.createdAt, id: line.id });
@@ -203,12 +203,15 @@ export class Conversation {
         .sort((a, b) => inOrder(writtenPlace(a), writtenPlace(b)));
       let more = false;
       try {
-        await this.readBack(asked, () => there().length >= limit, () => there().length > 0);
+        await this.readBack(asked, () => there().length >= limit && (!askId || this.lines.some((one) => one.id === askId)),
+          () => there().length > 0);
       } catch (error) {
         if (!there().length) throw error;
         more = true;
       }
-      const chosen = there().slice(-limit);
+      const known = there();
+      const at = askId ? known.findIndex((one) => one.id === askId) : -1;
+      const chosen = known.slice(at < 0 ? -limit : Math.max(0, Math.min(at, known.length - limit)));
       const unknownWritten = new Set(
         chosen.filter((line) => line.role === 'user' && !this.knownWritten.has(line.id)).map((line) => line.id)
       );
@@ -250,15 +253,19 @@ export class Conversation {
    */
   messagesByIds(
     ids: readonly string[],
-    budgetMs: number
+    budgetMs: number,
+    forReading = false
   ): Promise<{ texts: Map<string, { role: ThreadMessageItem['role']; text: string }>; timedOut: boolean }> {
     const wanted = new Set(ids);
+    // The reading has just refreshed the projection. A queued note is not a reply to the agent.
+    if (forReading) for (const line of this.waiting) wanted.delete(line.id);
     if (wanted.size === 0) return Promise.resolve({ texts: new Map(), timedOut: false });
     const deadline = now() + Math.max(1, budgetMs);
     return this.next(async (asked) => {
       const collect = () => {
         const found = new Map<string, { role: ThreadMessageItem['role']; text: string }>();
-        for (const l of [...this.lines, ...this.waiting]) {
+        for (const l of forReading ? this.lines : [...this.lines, ...this.waiting]) {
+          if (forReading && (l.deliveryState === 'queued' || this.waiting.some((one) => one.id === l.id))) continue;
           if (wanted.has(l.id)) found.set(l.id, { role: l.role, text: asWholeText(l.text) });
         }
         return found;
@@ -267,7 +274,7 @@ export class Conversation {
       if (now() >= deadline) return { texts: collect(), timedOut: true };
       let timedOut = false;
       try {
-        await this.readNewest(asked);
+        if (!forReading) await this.readNewest(asked);
         if (collect().size < wanted.size) {
           if (now() >= deadline) {
             timedOut = true;

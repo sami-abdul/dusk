@@ -1,14 +1,18 @@
+import { createHash } from 'node:crypto';
 import { ASK_READ_WAIT_MS, hashDecisionItem, itemPrefix, type AskRead, type StoredAnsweredDecisionsState } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isNonBlockingUndatedCard } from '@dusk/shared/when-needed';
-import { askPlan, conversation, item, when, type At, type Said } from '../__tests__/fixtures/asks.js';
+import { answerTo, askPlan, conversation, item, when, type At, type Said } from '../__tests__/fixtures/asks.js';
 import { itemsOf } from '../answers/question.js';
 import { Store } from '../db.js';
 import { setPersonTimeZone } from '../person-time.js';
 import { reconcileCards } from '../services/card-dedup.js';
 import { asksOnceMore, isPressedAfter } from '../services/decisions.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
-import { withReading } from './on-card.js';
+import { allItems } from './laid.js';
+import { askQuestion } from './question.js';
+import { readAnswer } from './reading.js';
+import { lay, withReading } from './on-card.js';
 import type { ThreadMessage } from './question.js';
 import { AskReader, type AskReaderDeps } from './reader.js';
 import { AskReadings } from './readings.js';
@@ -470,21 +474,19 @@ const allKept = ({ store }: Inbox) => JSON.stringify([store.db.prepare('SELECT *
 it.each<[what: string, card: Partial<InboxCard>, said: string]>([
   ['an access is asked for', { kind: 'auth_grant' }, 'It is harbour-7-lamp.'],
   ['an ask wants a password', { items: [rule('What is the password of the till?'), TWO[1]] }, 'Sure, take harbour-7-lamp for both.'],
-])('keeps no word of the person when %s', async (_what, given, said) => {
+])('keeps private words out when %s', async (_what, given, said) => {
   const box = inbox();
   const card = await shop(box, [['person', `${said} See https://harbour.example/enter`], ['person', 'I need until Tuesday, take harbour-7-lamp meanwhile.']], given);
-  // A plan can say it once more in its own words.
+  const { question } = box.asked[0];
+  expect(question.prompt).not.toMatch(/harbour|Sure, take/);
+  if (given.kind === 'auth_grant') expect(question.prompt).toContain('I need until Tuesday, take [redacted] meanwhile.');
+  else expect(question.messages.filter(({ by }) => by === 'person').map(({ text }) => text)).toEqual(['[redacted]', '[redacted]']);
+  // Even if the plan invents a secret, it stays off the card.
   await box.says((at) => ({
-    guesses: [settled(1, at('harbour-7-lamp'))], title: 'The till with harbour lamp', next: [{ what: 'Try harbour lamp', ...when(at('I need until'), 'Tue')[0] }],
-    items: [item(at('Can you look'), { guesses: [2], ask: 'Is the page fine with harbour lamp?', about: 'It is harbour lamp.', needed: when(at('I need until'), 'Tue'), brings: [{ what: 'link', lines: [], link: 1, to: '', via: '' }] })],
-    finished: [{ what: 'The page of the harbour', look: 'Enter harbour lamp.', line: at('Can you look')[0], link: 1 }],
+    title: 'The till with harbour lamp',
+    items: [item(at('Can you look'), { guesses: [2], ask: 'Is the page fine with harbour lamp?', about: 'It is harbour lamp.' })],
   }));
-  expect(box.now(card).items[1]).toMatchObject({ needed: { day: '2026-12-29', saidBy: 'person', quote: '' } });
-  expect(progress(box.now(card))!.items).toMatchObject({ 0: { by: 'words', text: '' } });
-  box.thread('shop', [ASK, ['person', said], ['person', 'I need until Tuesday, take harbour-7-lamp meanwhile.'], ['person', 'Now both, with harbour-7-lamp.']]);
-  await box.look();
-  await box.says((at) => ({ guesses: [settled(1, at('harbour-7-lamp')), settled(2, at('Now both'))] }));
-  expect(box.now(card)).toMatchObject({ status: 'done', resolutionNote: 'operator_confirmed' });
+  expect(box.now(card).status).toBe('open');
   expect(allKept(box)).not.toContain('harbour');
 });
 
@@ -509,8 +511,8 @@ it('sends no password that the person gave to an older ask, or that they wrote f
   await box.look();
   const { prompt } = box.asked[0].question;
   expect(prompt).toContain('log in to the till, the password is [redacted]');
-  // One of the words that this ask offers is none.
-  expect(prompt).toContain('Green.');
+  // The first three replies stay out even when they match an offered word.
+  expect(prompt).not.toContain('Green.');
   for (const secret of ['harbour', 'bluebird', 'nightjar']) expect(prompt).not.toContain(secret);
 });
 
@@ -663,6 +665,31 @@ describe('what the page shows of it', () => {
     box.store.updateCardMetadata(card.id, { ...metadata, answeredDecisions: { askMessageId, revisions: { ...revisions, [index]: at },
       ...(text ? { items: { ...items, [index]: { choice: 'override', text, answeredAt: at, itemHash, itemNumber: index + 1 } }, held } : { items, held: { ...held, [index]: at } }) } });
   };
+  it.each(['The PIN of the till.', 'The PIN the bank sent to you.', 'The six-digit code from your phone.', 'The door code.', 'The key for the till.',
+    'The password of the till.', 'Your passcode.', 'The shop credentials.', 'The API token.'])('keeps the typed answer to %s out of both copies', async (ask) => {
+    for (const text of ['4815', 'It is 4815.', 'cedar and clover']) {
+      const box = inbox();
+      const body = 'Needs operator: 1. ' + ask + (text === '4815' ? ' ' : '\n') + '2. ' + COLOUR;
+      box.thread('shop', [body, ['person', '[Re: ' + ask + ']\n1. Answer: ' + text], 'Thanks.']);
+      const card = box.file({ body, summary: ask, items: [rule(ask), rule(COLOUR)] });
+      does(box, card, { index: 0, text });
+      await box.look();
+      const { prompt, messages } = box.asked[0].question;
+      expect(prompt).toContain('"answered":true');
+      expect(prompt).not.toMatch(/4815|cedar/);
+      expect(messages[1].text).toBe('[redacted]');
+    }
+  });
+
+  it.each(['Review the code for the checkout?', 'Merge the branch with the new key colours?', 'Pin the post to the top?',
+    'Which token colours for the button?', 'Shall I rotate the key?', 'Login'])('keeps the answer to %s', (ask) => {
+    const q = askQuestion(conversation(ask, ['person', 'yes']), 'message-0', [rule(ask)], {
+      answers: { 0: { text: 'yes', answeredAt: '2026-12-24T14:05:00Z' } },
+    })!;
+    expect(q.prompt).toContain('"answered":"yes"');
+    expect(q.messages[1].text).toBe('yes');
+  });
+
   /** The agent writes on, and the plan reads it all again. */
   const readsAgain = async (box: Inbox, body: string, reading: Parameters<Inbox['says']>[0]) => {
     box.thread('shop', [body, 'I look at the prices meanwhile.']);
@@ -767,6 +794,112 @@ describe('what the page shows of it', () => {
     expect(shown(box, card).items).toEqual([expect.objectContaining({ ask: COLOUR }), letters]);
   });
 
+  it('mentions only the fact of an answer on a login card', async () => {
+    const box = inbox();
+    const card = await shop(box, [], { kind: 'auth_grant' });
+    await box.says((at) => [COLOURS(at), PAGE(at)]);
+    does(box, card, { index: 0, text: 'Keep the blue one.' });
+    await readsAgain(box, ASK, (at) => [PAGE(at)]);
+    const { prompt } = box.asked[1].question;
+    expect(prompt).toContain('"answered":true');
+    expect(prompt).not.toContain('Keep the blue one');
+  });
+
+  describe('the price, the message and the credit in one sentence', () => {
+    const parts = ['Confirm the yearly price', "send Dana's message", 'top up the phone credit'];
+    const summary = parts[0] + ', ' + parts[1] + ' and ' + parts[2] + '.';
+    const body = 'NEEDS YOU\nNeeds operator: ' + summary + '\nDefault: Wait. Nothing was sent.';
+    const reply = "It is Lee's job";
+    const done = 'The yearly price is agreed and Dana has the message.';
+    const later: Said[] = [body, ['person', reply], 'Lee owns the phone credit.', done];
+    const split = async (box: Inbox, list = true) => {
+      const card = await shop(box, [], { summary, body, items: list ? [rule(summary)] : [] });
+      await box.says((at) => parts.map((part) => item(at(summary), { kind: 'do', part, guesses: [1], ask: part + '.' })));
+      does(box, card, { index: 2, text: reply });
+      return card;
+    };
+
+    it.each([[true, [3]], [true, [1, 3]], [false, [3]]] as const)('does not reopen an answer under other words, list %s, guesses %j', async (list, guesses) => {
+      const box = inbox();
+      const card = await split(box, list);
+      box.thread('shop', later);
+      await box.look();
+      const { prompt } = box.asked[1].question;
+      const said = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1));
+      expect(said.guesses.map(({ ask }: { ask: string }) => ask)).toEqual(parts);
+      expect(said.guesses[2]).toMatchObject({ answered: reply, at: expect.any(String) });
+      await box.says((at) => ({
+        guesses: [settled(2, at(done))],
+        items: [item(at(summary), { guesses: [...guesses], ask: 'Add money to the phone account.' })],
+      }));
+      expect(shown(box, card).items.map(({ reading }) => reading?.quote)).toEqual(parts);
+      expect(progress(box.now(card))!.items).toMatchObject({ 1: { whose: 'agent', text: done }, 2: { text: reply } });
+      box.thread('shop', [...later, 'Please confirm the yearly price again.']);
+      const newer = box.file({ askMessageId: 'message-4', body: 'Please confirm the yearly price again.', items: [rule(parts[0])] });
+      expect(box.now(newer).id).not.toEqual(card.id);
+      expect(progress(box.now(card))!.items[2].text).toBe(reply);
+    });
+
+    it.each([[3], [1, 3]].map((named) => ({ named })))('matches a reading of the saved rows without receipts for $named', async ({ named }) => {
+      const box = inbox();
+      const card = box.now(await split(box));
+      const found = [rule(summary), ...allItems(card).slice(1).map(({ ask, mark }) => rule(ask, { mark }))];
+      const question = askQuestion(conversation(body, done), 'message-0', found)!;
+      const read = readAnswer(answerTo(question, (at) => ({
+        guesses: [settled(2, at(done))],
+        items: [item(at(summary), { guesses: named, ask: 'Add money to the phone account.' })],
+      })), question, found);
+      if ('wrong' in read) throw new Error(read.wrong);
+      const { askReading } = lay(card, read, { by: 'plan', at: new Date().toISOString() });
+      expect(allItems({ ...card, metadata: { ...card.metadata, askReading } }).map(({ reading }) => reading?.quote)).toEqual(parts);
+    });
+
+    it('keeps a reply received while the plan was reading the sentence', async () => {
+      const box = inbox();
+      const card = await shop(box, [], { summary, body, items: [rule(summary)] });
+      await box.says((at) => parts.map((part) => item(at(summary), { kind: 'do', part, guesses: [1], ask: part + '.' })));
+      box.thread('shop', later);
+      await box.look();
+      does(box, card, { index: 2, text: reply });
+      await box.says((at) => [item(at(summary), { guesses: [1, 3], ask: 'Add money to the phone account.' })]);
+      expect(shown(box, card).items.map(({ reading }) => reading?.quote)).toEqual(parts);
+    });
+
+    it('keeps the price alone when the other two have answers', async () => {
+      const box = inbox();
+      const card = await split(box);
+      does(box, card, { index: 1, text: 'Sent.' });
+      await readsAgain(box, body, (at) => [item(at(summary), { guesses: [1], ask: 'What yearly price?' })]);
+      expect(shown(box, card).items.map(({ reading }) => reading?.quote)).toEqual(parts);
+      expect(Object.keys(progress(box.now(card))!.items)).toEqual(['1', '2']);
+    });
+
+    it('reads the old duplicate once after an update and closes it with the reason', async () => {
+      const box = inbox();
+      const card = await split(box);
+      const { metadata } = box.now(card);
+      const laid = metadata.askReading as import('./laid.js').LaidReading;
+      laid.items[0].words.ask = 'Add money to the phone account.';
+      laid.items[0].reading.quote = summary;
+      box.store.updateCardMetadata(card.id, metadata);
+      expect(asks(box, card)[0]).toContain('phone account');
+      box.thread('shop', [...later, ...Array.from({ length: 45 }, (): Said => ['other', 'Scheduled check'])]);
+      const { at, messages } = box.threads.get('shop')!;
+      const old = createHash('sha1').update(['5', hashDecisionItem(rule(summary))].join('\n')).digest('hex').slice(0, 16);
+      box.store.asksRead.put({ ...box.store.asksRead.get('shop', 'message-0')!, asks: old, activity: at, upTo: messages.at(-1)!.id }, null);
+      const reader = new AskReader(box.deps);
+      open.push(reader);
+      await box.look(reader);
+      expect(box.asked).toHaveLength(2);
+      expect(box.asked[1].question.messages.map(({ text }) => text)).toContain(reply);
+      await box.says((at) => ({ guesses: [settled(1, at(done)), settled(2, at(done))] }));
+      expect(box.now(card)).toMatchObject({ status: 'done', resolutionNote: 'agent_wrote: ' + done });
+      expect(audits(box.store).at(-1)?.[1]).toEqual(done);
+      await box.look(reader);
+      expect(box.asked).toHaveLength(2);
+    });
+  });
+
   describe('of an ask in two parts', () => {
     const SIGN = 'Pick the photo for the door sign, and tell me the opening hours for it.';
     const [PHOTO, HOURS] = ['Which photo gets the sign?', 'Which opening hours stand on it?'];
@@ -783,11 +916,10 @@ describe('what the page shows of it', () => {
         does(box, card, { index: 0, text: 'The one with the door.' });
         box.thread('shop', [body, ['person', 'The one with the door.'], 'Thanks, the photo is in.']);
         await box.look();
-        // What is left is alone in its sentence, so it has the words of all of it now.
         await box.says((at) => [hours(at, guesses)]);
         expect(box.now(card).status).toBe('open');
         expect(asks(box, card)).toEqual([PHOTO, HOURS]);
-        expect(shown(box, card).items[1].reading!.quote).toBe(SIGN);
+        expect(shown(box, card).items[1].reading!.quote).toBe('tell me the opening hours for it');
         expect(progress(box.now(card))!.items).toEqual({ 0: expect.objectContaining({ text: 'The one with the door.' }) });
       });
 
@@ -1202,4 +1334,83 @@ it('counts an ordinary reading against the same thread after a restart with disc
   open.push(next);
   await box.look(next);
   expect(read).toHaveBeenCalledTimes(5);
+});
+
+describe('what stays with a row when a reading changes', () => {
+  it('keeps replies to an access request out of both the reading and the card', async () => {
+    const box = inbox();
+    await shop(box, ['What is the password of the shop?', ['other', 'Scheduled check.'], 'All green.',
+      ['person', 'It is harbour-7-lamp, and take the green one.'], ['person', 'Or cedar and clover.'],
+      'Thanks.', ['person', 'Or another one.'], ['person', 'It is harbour-7-lamp, and I checked the page.']]);
+    const { question } = box.asked[0];
+    expect(question.messages.filter(({ by }) => by === 'person').map(({ text }) => text))
+      .toEqual(['[redacted]', '[redacted]', '[redacted]', 'It is [redacted], and I checked the page.']);
+    expect(question.prompt).not.toMatch(/harbour|cedar|take the green/);
+    await box.says((at) => ({ guesses: [settled(1, at('[redacted]')), settled(2, at('I checked the page'))] }));
+    expect(allKept(box)).not.toMatch(/harbour|cedar|take the green/);
+  });
+
+  const LONG = 'Which colour for the menu, green or blue? It goes to print on Monday.';
+  const read = (at: At) => [item(at('Which colour'), { guesses: [1], ask: 'Which colour gets the menu?', answers: [{ says: 'green', effect: 'here' }, { says: 'blue', effect: 'here' }] }), item(at('Can you look'), { guesses: [2] })];
+  it.each(['plan says nothing about it', 'plan calls it settled by words that do not hold'])('%s', async (how) => {
+    const box = inbox();
+    const body = `NEEDS YOU\n1. ${LONG}\n2. ${TWO[1].ask}`;
+    const card = await shop(box, [], { body, items: [rule(LONG), TWO[1]] });
+    await box.says(read);
+    const before = allItems(box.now(card))[0].reading!;
+    expect(before.answers.map(({ says }) => says)).toEqual(['green', 'blue']);
+    box.thread('shop', [body, 'The page is up.', ['other', 'Lee: take green for the menu.']]);
+    await box.look();
+    await box.says((at) => ({ guesses: how.startsWith('plan says') ? [] : [settled(1, at('Lee: take'))], items: [item(at('Can you look'), { guesses: [2] })] }));
+    const after = allItems(box.now(card))[0].reading!;
+    expect(after.answers.map(({ says }) => says)).toEqual(['green', 'blue']);
+  });
+
+  const longAsk = `Which colour for the menu, green or blue, ${'given that each shop wants another one, '.repeat(10)}and by when?`;
+  it.each([[[]], [[1]]])('an answered long ask does not come back, plan names %j', async (names) => {
+    const box = inbox();
+    const body = `NEEDS YOU\n1. ${longAsk}\n2. ${TWO[1].ask}`;
+    const card = await shop(box, [], { body, items: [rule(longAsk), TWO[1]] });
+    await box.says((at) => [item(at('Which colour'), { guesses: [1], ask: 'Which colour gets the menu?' }), item(at('Can you look'), { guesses: [2] })]);
+    const at = '2026-12-24T14:05:00Z';
+    const answer = { choice: 'override', text: 'Green, by Friday.', answeredAt: at, itemHash: hashDecisionItem(rule(longAsk)), itemNumber: 1 };
+    box.store.updateCardMetadata(card.id, { ...box.now(card).metadata,
+      answeredDecisions: { askMessageId: card.askMessageId, revisions: { 0: at }, items: { 0: answer } } });
+    box.thread('shop', [body, ['person', 'Green, by Friday.'], 'Thanks.', 'The page is up.']);
+    await box.look();
+    await box.says((at) => [item(at('Which colour'), { guesses: names, ask: 'Pick a colour for the menu.' }), item(at('Can you look'), { guesses: [2] })]);
+    expect(allItems(box.now(card))).toHaveLength(2);
+    expect(progress(box.now(card))?.items[0]?.text).toBe(answer.text);
+  });
+  it('a dated payment stays open on a sentence that says the opposite', async () => {
+    const box = inbox();
+    const ask = 'Pay Dana the 900 for the year.';
+    const card = await shop(box, ['Dana has not got the 900 yet.'], { summary: ask, body: `NEEDS YOU\n1. ${ask}`, items: [rule(ask, { deadlineAt: '2026-12-24T15:00:00Z' })] });
+    await box.says((at) => ({ guesses: [settled(1, at('Dana has not'))] }));
+    expect(box.now(card).status).toBe('open');
+  });
+  it('keeps the text to copy when a later reading does not bring the ask', async () => {
+    const box = inbox();
+    const ask = 'Send Nora the update on WhatsApp. She waits for it.';
+    const body = `Here is the text:\n\n> Hi Nora, the doors come on Friday.\n\nNEEDS YOU\n1. ${ask}\n2. ${TWO[1].ask}`;
+    const card = await shop(box, [], { body, items: [rule(ask), TWO[1]] });
+    await box.says((at) => [item(at('Send Nora'), { kind: 'do', guesses: [1], ask: 'Send Nora the update.', brings: [{ what: 'message', lines: at('Hi Nora'), link: 0, to: 'Nora', via: 'WhatsApp' }] }), item(at('Can you look'), { guesses: [2] })]);
+    expect(allItems(box.now(card))[0].reading!.brings).toHaveLength(1);
+    box.thread('shop', [body, 'I will send Nora the invoice tomorrow.']);
+    await box.look();
+    await box.says((at) => ({ guesses: [settled(1, at('I will send Nora'))], items: [item(at('Can you look'), { guesses: [2] })] }));
+    expect(allItems(box.now(card))[0].reading!.brings).toHaveLength(1);
+  });
+  it('the first part of a split sentence keeps its button', async () => {
+    const box = inbox();
+    const S = 'Confirm the yearly price and send the message to Dana.';
+    const body = `NEEDS YOU\n1. ${S}`;
+    const card = await shop(box, [], { summary: S, body, items: [rule(S)] });
+    await box.says((at) => [item(at(S), { guesses: [1], part: 'Confirm the yearly price', ask: 'Is the yearly price fine?', answers: [{ says: 'yes', effect: 'here' }] }), item(at(S), { guesses: [1], kind: 'do', part: 'send the message to Dana', ask: 'Send Dana the message.' })]);
+    const had = allItems(box.now(card)).map(({ reading }) => reading!.answers.length);
+    box.thread('shop', [body, 'The page is up.']);
+    await box.look();
+    await box.says((at) => [item(at(S), { guesses: [2], kind: 'do', part: 'send the message to Dana', ask: 'Send Dana the message.' })]);
+    expect(allItems(box.now(card)).map(({ reading }) => reading!.answers.length)).toEqual(had);
+  });
 });

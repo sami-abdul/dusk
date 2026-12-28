@@ -426,18 +426,27 @@ function trimWithinMatch(slice: string): Span | null {
 /** Whether one of these asks wants a password. */
 export const asksForPassword = (items: readonly { ask: string }[]) => items.some(({ ask }) => PASSWORD.test(ask));
 
+/** Everyday combinations of numbers and letters that appear in answers about work. */
+const ORDINARY = /^(?:[A-Z][A-Z0-9_]{0,20}-\d+|#\d+|[Pp]\d{1,2}|[vV]?\d+(?:\.\d+){1,5}|\d{1,2}(?::\d{2})?(?:am|pm|AM|PM)|\d+(?:\.\d+)?(?:[kKmMgGtT]i?[bB]|[bB]|px|ms|[smhd])|\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z?)?)$/;
+const ordinary = (word: string) => ORDINARY.test(word.replace(/^[("'\[]+|[)"'\].,:;!?]+$/g, ''));
+
 /** The person's words with `[redacted]` for each password, code and key in them. All else stays letter by letter, the links too. */
-export function withoutSecrets(text: string, isPasswordAsked: boolean): string {
+export function withoutSecrets(text: string, isPasswordAsked: boolean, hideBare = false): string {
   const mark = '[redacted]';
-  const safe = safeWords(text, isPasswordAsked).replaceAll(LEFT_OUT, mark).replaceAll('[code]', mark);
+  const safe = safeWords(text, isPasswordAsked || hideBare).replaceAll(LEFT_OUT, mark).replaceAll('[code]', mark);
   // Each word of the text has one there.
   const words = safe.split(/\s+/);
   let at = 0;
   const kept = text.replace(/\S+/g, (word) => {
     const now = words[at++] ?? mark;
-    return now.includes(mark) ? now : word;
+    return now.includes(mark) && !(isPasswordAsked && ordinary(word) && !/\b(?:password|pin|code|otp|token|key|secret)\b/i.test(text)) ? now : word;
   });
-  return at === words.length || !text.trim() ? kept : safe;
+  const result = at === words.length || !text.trim() ? kept : safe;
+  if (!isPasswordAsked) return result;
+  return result.replace(/[^\s,;!?]+/gu, (word) => {
+    if (ordinary(word) || !/\p{L}/u.test(word) || !/\d/u.test(word)) return word;
+    return mark + (word.endsWith('.') ? '.' : '');
+  });
 }
 
 /**
