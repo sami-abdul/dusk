@@ -18,6 +18,11 @@ With permission Dusk SHALL let the reader search and open work of any age throug
 - **THEN** Dusk reports that the service could not be read and respects any wait
 - **AND** the Inbox goes first and an opened entry can serve another look for ten minutes
 
+#### Scenario: Before contacting a tracker
+- **WHEN** a card names a Linear or Plane ticket or asks for a search
+- **THEN** Dusk may contact that tracker only if the card's group has a workspace that lists it, Workstreams places a task or project from it in that group, or no workspace lists it
+- **AND** otherwise Dusk omits the tracker from the places searched and sends it neither ticket IDs nor search words
+
 #### Scenario: An entry changes groups or writers
 - **WHEN** the settings or Workstreams assign an entry to a different client
 - **THEN** Dusk omits it from searches and opened entries, including saved copies

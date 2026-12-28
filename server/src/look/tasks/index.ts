@@ -54,7 +54,10 @@ function allowed(deps: Deps, service: Service, card: InboxCard, entry: Entry): b
     }) : null;
   if (group === undefined || (group && (group !== own || !visible(group)))) return false;
   const { config } = deps;
-  if (entry.groups && (service === 'linear' || service === 'plane')) {
+  if (!entry.key && (service === 'linear' || service === 'plane')) {
+    const owners = trackerOwners(config.workspaces, service);
+    if (owners.length && !owners.some((ws) => groupOf(ws.id) === own) && !list.hasTracker?.(own, service)) return false;
+  } else if (entry.groups && (service === 'linear' || service === 'plane')) {
     const { explicit } = resolveTrackerOwners(config.workspaces, service, entry.groups);
     const owners = trackerOwners(config.workspaces, service);
     if (explicit || (!group && owners.length)) {
@@ -198,6 +201,7 @@ export function taskPlaces(deps: Deps): PlacesFor {
       id: service, name, holds: service === 'plane' ? 'tasks with comments, search by titles and identifiers only'
         : service === 'github' || service === 'gitlab' ? 'issues and pull requests with comments and reviews' : 'tasks with their text and comments',
       named(words: string) {
+        if (!mayRead()) return [];
         const fromCard = /^linked:github:([\w.-]+\/[\w.-]+)\//.exec(card.sourceRef ?? '')?.[1];
         const repo = deps.repository(card) || (fromCard ? 'github.com/' + fromCard : null);
         try { return source(new AbortController().signal).named(words, repo).map((key) => service + ':' + key); } catch { return []; }
@@ -222,6 +226,7 @@ export function taskPlaces(deps: Deps): PlacesFor {
       },
       async open(key: string, signal: AbortSignal) {
         signal.throwIfAborted();
+        if (!mayRead()) return [];
         if (!current() || refused.get(service) === account) throw fail();
         if (key.startsWith(service + ':')) key = key.slice(service.length + 1);
         const ref = account + ':' + key;

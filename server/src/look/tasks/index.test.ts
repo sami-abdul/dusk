@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { workspace } from '../../__tests__/made-up-work.js';
+import { STARTING_WORKSPACES } from '../../config.js';
+import { Store } from '../../db.js';
+import { FoundWorkstreams } from '../../workstreams/found/service.js';
+import { row, source, workspace } from '../../__tests__/made-up-work.js';
 import { SignInsClosedError } from '../../connectors/closed.js';
 import { ServiceError } from '../../connectors/sign-in/http.js';
 import { isReadingCall, SIGN_IN_SERVICES } from '../../connectors/sign-in/services.js';
@@ -21,11 +24,11 @@ const fromJo = 'The text for Kim is mine. Send it.';
 const ok = (body: unknown) => ({ status: 200, body });
 const page = (...nodes: unknown[]) => ({ nodes, pageInfo: { hasNextPage: false } });
 
-function setup(service: Service, via: LinkedCredential['via'] = 'api_key') {
+function setup(service: Service, via: LinkedCredential['via'] = 'api_key', filing?: () => ReturnType<FoundWorkstreams['filing']>) {
   const credential: LinkedCredential = { via, connectorId: service, token: via === 'api_key' ? 'example' : null, account: 'mine', generation: 3,
     settings: { workspace: 'shop', site: 'shop.atlassian.net', email: 'pat@example.com' } };
   const state = { connected: true, locked: false, busy: false, agreed: true, now: Date.parse(old), route: [] as string[],
-    group: null as string | null | undefined, hidden: new Set<string>(), repository: service + '.com/shop/web' };
+    group: null as string | null | undefined, hasProject: false, hidden: new Set<string>(), repository: service + '.com/shop/web' };
   const http = vi.fn<LinkedHttp>();
   const ghApi = vi.fn<NonNullable<Parameters<typeof taskPlaces>[0]['ghApi']>>();
   const tool = vi.fn<(name: string, args: Row) => Promise<unknown>>();
@@ -43,7 +46,7 @@ function setup(service: Service, via: LinkedCredential['via'] = 'api_key') {
       return state.connected && service === id ? [credential] : [];
     } },
     repository: () => state.repository, busy: () => state.busy, hidden: () => state.hidden,
-    filing: () => ({ groups: [], groupOfPlace } as never),
+    filing: filing ?? (() => ({ groups: [], groupOfPlace, hasTracker: (group: string) => state.hasProject || state.group === group } as never)),
     http, ghApi, refused, now: () => state.now, paceMs: 0,
   });
   const forCard = agreedPlaces([places], () => state.agreed);
@@ -366,7 +369,8 @@ describe('which tasks a look may use', () => {
   });
 
   it('checks the Linear team even after its last task closes', async () => {
-    const { config, place, http } = setup('linear');
+    const { config, place, http, state } = setup('linear');
+    state.hasProject = true;
     config.workspaces = [workspace('other', 'Other', { trackerSources: ['linear'], linearTeams: ['WEB'] })];
     http.mockResolvedValue(ok({ data: { viewer: me, issue, searchIssues: page(issue) } }));
     expect((await place.search('Price', signal)).hits).toEqual([]);
@@ -472,6 +476,7 @@ it.each(['linear', 'plane'] as const)('respects a whole %s account unless Workst
     workspace('other', 'Other', { trackerSources: [service] })];
   http.mockImplementation(async ({ url }) => ok(service === 'linear' ? { data: { viewer: me, issue, searchIssues: page(issue) } } :
     url.endsWith('/me/') ? me : url.includes('/comments/') ? [] : url.includes('search/?') ? { issues: [work] } : work));
+  state.hasProject = true; // A different project makes this a place to search. The task itself still needs a check.
   const read = () => place.open('WEB-63', signal);
   expect((await place.search('Price', signal)).hits).toEqual([]);
   expect(await read()).toEqual([]);
@@ -507,4 +512,56 @@ it('asks Plane who is reading once per account for ten minutes', async () => {
   credential.generation = 4;
   await forCard(card)[0].search('sales', signal);
   expect(calls()).toBe(3);
+});
+
+it.each(['linear', 'plane'] as const)('never sends personal search words or named tickets to %s on a fresh install', async (service) => {
+  const { config, forCard, http } = setup(service);
+  config.workspaces = STARTING_WORKSPACES;
+  const personal = forCard({ ...card, groupId: 'personal', workspace: 'personal', body: 'Read WEB-63.' });
+  expect(personal).toEqual([]);
+  expect(http).not.toHaveBeenCalled();
+  expect(forCard({ ...card, groupId: 'work', workspace: 'work' })).toHaveLength(1);
+});
+
+it('asks Linear only after a project moves to the group and stops when it moves back', async () => {
+  const store = new Store(':memory:');
+  const workspaces = [workspace('shop', 'Shop', { trackerSources: ['plane'] }), workspace('other', 'Other', { trackerSources: ['linear'] })];
+  const tools = { held: () => ({ configured: [], unavailable: [], workstreams: [], syncedAt: null }), read: async () => undefined };
+  const found = new FoundWorkstreams({ store, config: { workspaces }, machines: () => [], tools,
+    source: source({ workspaces, ownWorkspaces: true, board: [
+      row('linear:linearProjects', 'Catalog', null, [['WEB-1', 'Set prices']], 'other'),
+      row('linear:linearProjects', 'Billing', null, [['BIL-1', 'Set rates']], 'other'),
+    ] }) });
+  try {
+    found.find();
+    await vi.waitFor(() => expect(found.answer().finding.state).toBe('done'));
+    const { config, http, forCard } = setup('linear', 'api_key', () => found.filing());
+    config.workspaces = workspaces;
+    const here = () => forCard({ ...card, workspace: 'shop', body: 'Read WEB-63.' });
+    const project = found.answer().workstreams.find(({ name }) => name === 'Catalog')!;
+    expect(project).toMatchObject({ groupId: 'other' });
+    const task = { ...issue, project: { name: 'Catalog' } };
+    const elsewhere = { ...issue, identifier: 'BIL-9', project: { name: 'Billing' } };
+    http.mockImplementation(async ({ body }) => ok({ data: { viewer: me, searchIssues: page(task, elsewhere),
+      issue: JSON.parse(body!).variables.id === 'BIL-9' ? elsewhere : task } }));
+    for (const place of here()) {
+      for (const key of place.named!('Read WEB-63.')) await place.open(key, signal);
+      await place.search('price', signal);
+    }
+    expect(http).not.toHaveBeenCalled();
+    expect(here()).toEqual([]);
+    found.change(project.id, { groupId: 'shop' });
+    const [linear] = here();
+    expect((await linear.search('price', signal)).hits.map(({ title }) => title)).toEqual(['WEB-63']);
+    expect(await linear.open('linear:WEB-63', signal)).toHaveLength(2);
+    expect(await linear.open('linear:BIL-9', signal)).toEqual([]);
+    const calls = http.mock.calls.length;
+    expect(calls).toBeGreaterThan(0);
+    found.change(project.id, { groupId: 'other' });
+    expect(here()).toEqual([]);
+    expect(linear.named!('Read WEB-63.')).toEqual([]);
+    await expect(linear.search('price', signal)).rejects.toThrow('Linear could not be read.');
+    expect(await linear.open('linear:WEB-63', signal)).toEqual([]);
+    expect(http).toHaveBeenCalledTimes(calls);
+  } finally { found.stop(); store.close(); }
 });
