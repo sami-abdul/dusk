@@ -2,7 +2,9 @@
 
 For work on the repository itself. The scripts in this folder run there, called by the files in `.github/workflows`. An archive that people install from holds neither.
 
-Each push runs `pnpm typecheck`, `pnpm build`, `pnpm start`, every test and `pnpm test:ui` on GitHub's machines. The answer comes in about three minutes as the commit status `dusk/tests`. The page of the run lists the failing tests by name, and its files hold a picture of the screen where `pnpm test:ui` failed. A test file that fails runs once more, alone, before it counts, and so does `pnpm test:ui`. A pull request from a fork starts nothing.
+Each push runs `pnpm typecheck`, `pnpm build`, `pnpm start`, every test and `pnpm test:ui` on GitHub's machines. The answer comes in about six minutes as the commit status `dusk/tests`. The page of the run lists the failing tests by name, and its files hold a picture of the screen where `pnpm test:ui` failed. A test file that fails runs once more, alone, before it counts, and so does `pnpm test:ui`. A pull request from a fork starts nothing.
+
+The server's tests run in three shares, each on a machine of its own. `SLOW_FILES` in `answer.mjs` keeps the slowest test files apart. When a share comes near its limit of seven minutes, its log names the five slowest files: add one that takes over 40 seconds there.
 
 A push that would only repeat tests runs nothing. `main` takes its answer from the commit that has passed with the same files, and names it. While the repository variable `MERGE_LINE` is `true`, a push that only merges `main` into a branch that has passed answers `Not run`. Set it only when something tests every branch together with `main` before it lands: `gh variable set MERGE_LINE --body true`. `gh run rerun <run>` runs everything all the same.
 
