@@ -493,6 +493,8 @@ describe('Notices', () => {
     [front, FakeNotice.permission] = [false, 'denied'];
     notice();
     expect([shown.length, onSystem.length]).toEqual([1, 0]);
+    shown[0].open();
+    expect(revealed).toBe(1);
   });
 
   it('shows none while the page is on the screen in front, and one of the system when T3 is behind', async () => {

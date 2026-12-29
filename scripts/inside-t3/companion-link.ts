@@ -549,6 +549,11 @@ function hearNotice(data: Record<string, unknown>) {
   const question = typeof data.question === "number" && Number.isSafeInteger(data.question) ? data.question : undefined;
   const open = () => {
     notices.get(id)?.take();
+    // It can stand in a window that T3 gave a thread of its own.
+    if (!inFront()) {
+      window.focus();
+      void bridge()?.revealWindow?.().catch(() => {});
+    }
     toOpen = question === undefined ? { card } : { card, question };
     openCompanion();
     openCard();
@@ -594,11 +599,7 @@ function showOnSystem({ id, title, text: body }: Notice, open: () => void): bool
       if (!isWindows()) forget(id, one);
     });
     if (!isMac()) lookForReturn();
-    notice.addEventListener("click", () => {
-      window.focus();
-      void bridge()?.revealWindow?.().catch(() => {});
-      open();
-    });
+    notice.addEventListener("click", open);
     return true;
   } catch {
     return false;
