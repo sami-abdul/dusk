@@ -84,13 +84,13 @@ beforeEach(async () => {
   FakeNotice.permission = 'granted';
   active = null;
   page = Object.assign(new EventTarget(), {
-    location, setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args), clearTimeout: (id: number) => clearTimeout(id), focus: () => {},
+    location, setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args), clearTimeout: (id: number) => clearTimeout(id), focus: () => { page.dispatchEvent(new Event('focus')); },
     desktopBridge: { getClientPlatform: () => platform, revealWindow: async () => void revealed++ },
   });
   vi.stubGlobal('window', page);
   const body = new FakeElement('body');
   vi.stubGlobal('document', {
-    visibilityState: 'visible', hasFocus: () => front, body, get activeElement() { return active ?? body; }, createElement: (name: string) => new FakeElement(name),
+    visibilityState: 'visible', hasFocus: () => front, body, get activeElement() { return active ?? body; }, querySelectorAll: () => frames, createElement: (name: string) => new FakeElement(name),
     documentElement: { classList: { contains: (name: string) => classes.has(name) } },
   });
   vi.stubGlobal('MutationObserver', class { constructor(callback: () => void) { classChanged = callback; } observe() {} });
@@ -410,6 +410,18 @@ describe('The keyboard', () => {
     await wait(0);
     frame().focus();
     expect(active).toBe(null);
+  });
+
+  it('is taken back also when T3\'s document does not see that the page took it', async () => {
+    await start();
+    here();
+    const field = new FakeElement('input');
+    field.focus();
+    page.dispatchEvent(new Event('blur'));
+    expect(field.focused).toBe(2);
+    front = false;
+    page.dispatchEvent(new Event('blur'));
+    expect(field.focused).toBe(2);
   });
 
   it('is left to the page after a press in it, with a finger too, and after the Tab key', async () => {

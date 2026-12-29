@@ -308,6 +308,13 @@ let given = false;
 let over = false;
 let touched = false;
 let hadIt: HTMLElement | null = null;
+/** T3's window lost the keyboard, to another window or to a page in it. */
+let lost = false;
+
+/** With its own `window.focus()` the page takes it while T3's document goes on naming the field that had it. */
+const pageHasKeyboard = () =>
+  !!frame && (document.activeElement === frame
+    || (lost && document.hasFocus() && document.querySelectorAll("iframe, webview").length === 1));
 
 const takesText = (one: Element | null) =>
   !!one?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])") && !one.closest("[data-companion-form]");
@@ -322,11 +329,10 @@ function giveKeyboard() {
 /** Back to where it was in T3, or to none of its fields. */
 function takeKeyboard() {
   given = false;
-  if (document.activeElement !== frame) return;
-  if (hadIt?.isConnected) hadIt.focus({ preventScroll: true });
-  if (document.activeElement !== frame) return;
-  frame!.blur();
+  if (!pageHasKeyboard()) return;
   window.focus();
+  if (hadIt?.isConnected) hadIt.focus({ preventScroll: true });
+  if (document.activeElement === frame) frame!.blur();
 }
 
 /** Opens what is held back, too. */
@@ -362,12 +368,14 @@ function watchKeyboard(page: HTMLIFrameElement) {
   page.addEventListener("pointerenter", () => void (over = true));
   page.addEventListener("pointerleave", () => void (over = false));
   const look = () => {
-    if (document.activeElement !== page) return;
+    if (!pageHasKeyboard()) return;
     // T3 hears of no finger on the page.
     given ||= inSight() && (over || touched);
     if (!given || !inSight()) takeKeyboard();
   };
+  window.addEventListener("focus", () => void (lost = false));
   window.addEventListener("blur", () => {
+    lost = true;
     look();
     window.setTimeout(look);
   });
