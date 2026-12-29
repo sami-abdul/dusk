@@ -366,6 +366,12 @@ describe.skipIf(!fs.existsSync(workflowFolder))('the workflows of a public repos
 
   const jobsIn = (name: string) => new Map(jobsOf(workflows.find(([file]) => file === name)?.[1] ?? '').map((job) => [job.slice(0, job.indexOf(':')), job]));
 
+  it('t3-builds.yml looks with every push to main, since GitHub can leave out what the clock should start', () => {
+    const text = workflows.find(([name]) => name === 't3-builds.yml')?.[1] ?? '';
+    // No filter by paths or anything else under the push.
+    expect(text).toMatch(/^on:\n\s+schedule:\n\s+- cron: .+\n {2}push:\n {4}branches: \[main\]\n {2}workflow_dispatch:$/m);
+  });
+
   it('t3-builds.yml only looks and starts runs, by itself only when it was switched on', () => {
     const jobs = jobsIn('t3-builds.yml');
     expect([...jobs.keys()]).toEqual(['look']);
