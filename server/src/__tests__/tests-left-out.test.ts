@@ -21,7 +21,7 @@ const OWN = 50; // the number of the run that looks
 let home: string;
 let repository: string;
 let server: http.Server;
-let github: { down: boolean; statuses: Record<string, Status[]>; runs: Record<string, Run[]>; stores: string[]; published: Array<Status & { commit: string }> };
+let github: { down: boolean; statuses: Record<string, Status[]>; runs: Record<string, Run[]>; published: Array<Status & { commit: string }> };
 
 const env = () => ({
   PATH: process.env.PATH,
@@ -50,7 +50,7 @@ const ran = (id: number, commit: string, name = 'tests') =>
   github.runs[name].unshift({ id, head_sha: commit, head_branch: 'feat/x', head_commit: { tree_id: filesOf(commit) } });
 
 /** What the script decides about a push: nothing when everything runs. */
-async function leftOut(commit: string, { branch = 'feat/x', name = 'tests', store = '' } = {}) {
+async function leftOut(commit: string, { branch = 'feat/x', name = 'tests' } = {}) {
   const folder = fs.mkdtempSync(path.join(home, 'run-'));
   const [output, answer] = ['output', 'answer.json'].map((file) => path.join(folder, file));
   const { port } = server.address() as AddressInfo;
@@ -58,7 +58,7 @@ async function leftOut(commit: string, { branch = 'feat/x', name = 'tests', stor
     cwd: repository,
     env: {
       ...env(), GITHUB_API_URL: `http://127.0.0.1:${port}`, GITHUB_REPOSITORY: 'made/up', GITHUB_SERVER_URL: 'https://example.invalid', GITHUB_TOKEN: 'none', GITHUB_OUTPUT: output,
-      GITHUB_RUN_ID: String(OWN), GITHUB_REF_NAME: branch, GITHUB_SHA: commit, STATUS_NAME: `dusk/${name}`, STORE: store,
+      GITHUB_RUN_ID: String(OWN), GITHUB_REF_NAME: branch, GITHUB_SHA: commit, STATUS_NAME: `dusk/${name}`,
     },
   });
   if (fs.existsSync(output)) {
@@ -102,7 +102,6 @@ describe.skipIf(major * 100 + minor < 238)('a push that would only repeat tests'
       const at = pathname.replace('/repos/made/up/', '').split('/');
       if (github.down) return answer(503, {});
       if (at[0] === 'commits') return answer(200, { statuses: github.statuses[at[1]] ?? [] });
-      if (at[1] === 'caches') return answer(200, { actions_caches: github.stores.filter((key) => key === `${searchParams.get('ref')} ${searchParams.get('key')}`) });
       if (at[1] === 'workflows') return answer(200, { workflow_runs: github.runs[at[2].replace('.yml', '')].filter((run) => [null, run.head_branch].includes(searchParams.get('branch'))) });
       let sent = '';
       request.on('data', (part) => (sent += part)).on('end', () => {
@@ -117,7 +116,7 @@ describe.skipIf(major * 100 + minor < 238)('a push that would only repeat tests'
     fs.rmSync(home, { recursive: true, force: true });
   });
   beforeEach(() => {
-    github = { down: false, statuses: {}, runs: { tests: [], commands: [] }, stores: [], published: [] };
+    github = { down: false, statuses: {}, runs: { tests: [], commands: [] }, published: [] };
   });
 
   describe('to a branch', () => {
@@ -231,13 +230,6 @@ describe.skipIf(major * 100 + minor < 238)('a push that would only repeat tests'
       says(commits.landed, 'success', NOT_RUN);
       ran(7, commits[what]);
       expect(await leftOut(commits.landed, main)).toEqual({ because: 'no commit with these files has passed' });
-    });
-
-    it('is none when the packages are new, because every branch takes them from a run on main', async () => {
-      says(commits.landed, 'success', 'The same files as the tested abc1234');
-      github.stores = ['refs/heads/main store-1', 'refs/heads/feat/x store-2'];
-      expect(await leftOut(commits.landed, { ...main, store: 'store-2' })).toEqual({ because: 'no run on main has put these packages aside' });
-      expect(await leftOut(commits.landed, { ...main, store: 'store-1' })).toMatchObject({ ok: true });
     });
   });
 });

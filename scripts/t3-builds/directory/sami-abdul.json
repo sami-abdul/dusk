@@ -1,0 +1,7 @@
+{
+  "$schema": "https://t3extensions.com/schema/namespace.json",
+  "namespace": "@sami-abdul",
+  "url": "https://github.com/sami-abdul/dusk/releases/download/t3-interface/{name}.json",
+  "homepage": "https://github.com/sami-abdul/dusk",
+  "items": ["dusk"]
+}

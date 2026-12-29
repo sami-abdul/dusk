@@ -55,6 +55,34 @@ describe('What goes into T3\'s interface', () => {
     expect(written.filter((file) => !OWN.includes(file))).toEqual([]);
   });
 
+  /** T3's device view, with one of its models. */
+  const withModels = (text = 'import {\n  resolveDeviceModelId,\n} from "x";\nimport duo from "./models/iphone-duo.glb?url";\nexport const deviceModel = (platform, name) => resolveDeviceModelId(platform, name) && { url: duo };\n') => {
+    const folder = 'apps/web/src/components/device/';
+    fs.mkdirSync(at(`${folder}models`), { recursive: true });
+    fs.writeFileSync(at(`${folder}deviceModels.ts`), text);
+    for (const name of ['iphone-duo.glb', 'sources.json']) fs.writeFileSync(at(`${folder}models/${name}`), name);
+    return `${folder}deviceModels.ts`;
+  };
+
+  it('takes out the 3D models that nobody may hand on, and T3 then finds none for any device', () => {
+    const file = withModels();
+    expect(putIn(dir, WORDS)).toBeNull();
+    expect(fs.readdirSync(path.dirname(at(`${file.replace('deviceModels.ts', 'models/x')}`)))).toEqual(['sources.json']);
+    expect(read(file)).not.toMatch(/\.glb|resolveDeviceModelId\(/);
+    expect(read(file)).toContain('=> noModel() && { url: duo }');
+    expect(OWN).toContain(file);
+  });
+
+  it('changes nothing when T3 has a model where they cannot be taken out', () => {
+    const file = withModels('export const models = import.meta.glob("./models/*.glb");\n');
+    const before = all();
+    expect(putIn(dir, WORDS)).toBe(`${file} no longer has the place where the 3D models are left out`);
+    expect(all()).toEqual(before);
+    withModels();
+    fs.writeFileSync(at('apps/web/public/watch.usdz'), 'x');
+    expect(putIn(dir, WORDS)).toBe('T3 Code has a 3D model at apps/web/public/watch.usdz now');
+  });
+
   it('changes nothing and says in one line which place is gone, or there twice', () => {
     for (const { file, at: place } of pieces.filter((one) => !one.extra)) {
       for (const other of ['moved', place + place]) {

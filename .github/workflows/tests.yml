@@ -15,6 +15,9 @@
 # `for the merge line` in the message, and always run in full. The rules are in scripts/ci/look.mjs.
 #
 # Nothing here starts for a fork's pull request, or while the repository is private.
+#
+# No workflow of this repository keeps a cache. Any job can write one, also a job without rights that runs other
+# people's code, and every branch would then install from it.
 name: tests
 
 on:
@@ -55,8 +58,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           STATUS_NAME: dusk/tests
-          # What a run on main puts aside for every branch.
-          STORE: pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
         run: node scripts/ci/look.mjs answer.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.look.outputs.needed == 'no'
@@ -94,11 +95,7 @@ jobs:
         run: |
           npm install --global --prefix "$HOME/.local" pnpm@10.34.7
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.local/share/pnpm/store
-          key: pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
-      - run: pnpm install --frozen-lockfile --prefer-offline
+      - run: pnpm install --frozen-lockfile
       # A limit of its own, shorter than the job's: what finished before it is still uploaded.
       - name: Run
         timeout-minutes: 7

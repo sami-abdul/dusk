@@ -18,9 +18,11 @@ scripts/lib/version.txt export-subst
 /scripts/lib/github.mjs export-ignore
 /scripts/lib/plan-try.mjs export-ignore
 /scripts/mac-check export-ignore
+/scripts/t3-builds export-ignore
 /scripts/t3-check export-ignore
 /server/src/__tests__/checks-on-github.test.ts export-ignore
 /server/src/__tests__/handed-out-files.test.ts export-ignore
 /server/src/__tests__/mac-check.test.ts export-ignore
+/server/src/__tests__/t3-builds.test.ts export-ignore
 /server/src/__tests__/t3-check.test.ts export-ignore
 /server/src/__tests__/tests-left-out.test.ts export-ignore
