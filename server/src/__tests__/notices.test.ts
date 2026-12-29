@@ -45,7 +45,9 @@ function writtenOut(name: string): string[] {
 
 describe.skipIf(!isCheckout)('NOTICES.md', () => {
   const files = isCheckout ? execFileSync('git', ['-C', REPO, 'ls-files'], { encoding: 'utf8' }).split('\n').filter(Boolean) : [];
-  const notices = read('NOTICES.md');
+  // What people do not get can have a page of its own beside it.
+  const pages = ['NOTICES.md', ...files.filter((file) => file.endsWith('/NOTICES.md'))];
+  const notices = pages.map(read).join('\n');
   const named = [...notices.matchAll(/^- (?:Files|Part of): (.+)$/gm)]
     .flatMap(([, names]) => [...names!.matchAll(/`([^`]+)`/g)].flatMap(([, name]) => writtenOut(name!)));
   const entries = notices.split(/^### /m).slice(1);
