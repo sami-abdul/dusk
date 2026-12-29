@@ -1,4 +1,4 @@
-import { BRAND, getActionableHealthSummary, inGroup, isPutAway, OFFERED_TOOLS, sortOpenCards, THREAD_STATES, type Grouped } from '@dusk/shared';
+import { BRAND, getActionableHealthSummary, inGroup, isPhone, isPutAway, OFFERED_TOOLS, sortOpenCards, THREAD_STATES, type Grouped } from '@dusk/shared';
 import { plainWords } from '@dusk/shared/markdown';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -45,6 +45,7 @@ import { groupNamer } from '@/lib/groups';
 import type { SettingsPlace } from '@/lib/location-links';
 import { spring } from '@/lib/springs';
 import { themeWords } from '@/lib/theme';
+import { thisDevice } from '@/lib/this-device';
 import type { CardStatus, DashboardSnapshot, InboxCard, Workstream, WorkstreamsAnswer } from '@/lib/types';
 import { getUrgencyLevel, getUrgencyStyle, type UrgencyLevel } from '@/lib/urgency';
 import { listWork, shownWork, type WorkHit } from '@/lib/workstreams-list';
@@ -85,6 +86,7 @@ const SCREENS: (Place<'inbox' | 'workstreams' | 'comms' | 'health'> & { icon: ty
 const SETTINGS_PLACES: Place<SettingsPlace>[] = [
   { to: 'alerts', label: 'Alerts', line: 'Where and when you are alerted, and the quiet hours', names: ['notifications', 'quiet hours'], about: 'push' },
   { to: 'signed-in', label: 'Phones and browsers', line: 'Add a phone, or sign one out', names: ['browsers', 'devices'], about: 'signed in out' },
+  { to: 'inside-t3', label: `${BRAND.name} in T3`, line: "Have it in the sidebar of T3's own window", names: [], about: 'extension frontend desktop app' },
   { to: 'groups', label: 'Groups', line: 'Which ones you see', names: ['workspaces', 'contexts'], about: 'show hide' },
   {
     to: 'tidying', label: 'Tidying', line: 'What clears your inbox by itself, how often and with which plan', names: ['automation'],
@@ -353,6 +355,8 @@ export function CommandPalette({
 
     if (q) {
       for (const { to, label, line, names, about } of SETTINGS_PLACES) {
+        // T3's desktop app runs on no phone, and Settings leaves it out there.
+        if (to === 'inside-t3' && isPhone(thisDevice().device)) continue;
         command(names, about, { id: `settings:${to}`, group: 'Settings', label, sublabel: line, icon: Settings, onSelect: pick(() => onOpenSettings(to)) });
       }
       if (onToggleTheme) {

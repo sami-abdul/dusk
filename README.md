@@ -48,6 +48,8 @@ Dusk begins with a sample inbox to try. Then choose **Set up mine**:
 
 Dusk shows your own threads and not those that agents open for each other. To T3, a script or an agent that types `t3 thread start` looks like you, so what it asks shows up too. [Which threads show up](docs/t3.md#which-threads-show-up) has the whole rule.
 
+Dusk can also stand [in the window of T3's desktop app](docs/t3.md#dusk-in-t3s-window). Open **Settings**, go to **Dusk in T3** and press **Set it up**. This is unofficial, and T3 Tools, Inc. has no part in it.
+
 [What Dusk can do](docs/features.md) goes through the screens.
 
 ## Access from another machine
@@ -88,6 +90,7 @@ Dusk has no server of its own and counts nothing about you. Something leaves you
 | T3 Code links other computers | Their threads come to Dusk and your replies go to them, directly or through T3 Connect. |
 | You connect a tool such as GitHub, Slack or Missive | Dusk asks that tool once or twice a minute what waits on you, and marks nothing as read. While you have Dusk open, it also asks GitHub how the pull requests on your threads stand. A message to a person leaves only after you confirm it. |
 | You open a thread on `app.t3.codes`, T3's page on the web | Its address holds the IDs of the computer and the thread, nothing from inside it. Dusk uses that page on a phone, where T3's app takes the thread from it, on a computer that does not reach your T3, or when you choose it. |
+| You set Dusk up in T3's window | It fetches the part for your version of T3 Code from GitHub, and looks there a few times a day whether there is a newer one. |
 | You pick a plan for tidying | Open questions, failed checks and conversations that wait on you go to that plan, with sender, channel, subject and day, and for a mail whether you ever wrote to its sender. With your agreement, the plan also reads the last message of a finished run and a few earlier messages to find questions that would be missed. When it cannot run, they go to another of your plans. To sort your work, the plan you picked also gets the titles of threads, tasks and pull requests, the names of groups (each a client or a venture), workstreams (each one piece of work with its threads, tasks and pull requests), projects and repositories, the account, team or initiative behind them, how much is open in each, and any context you add. What you write to the maintenance agent (the chat beside Tidy now) goes there too, with the recent turns of that chat, the sentences you asked it to remember, and the titles and state of your cards (plus the text of the open one or one it looks into, without links or keys). |
 | You turn on alerts | The title and the first words go to your phone or browser, encrypted, through the service its maker runs for alerts. |
 | You set dictation up | It fetches packages from PyPI and a speech model from Hugging Face. What you say stays here. |

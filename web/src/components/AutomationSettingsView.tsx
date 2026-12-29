@@ -25,6 +25,7 @@ import { InlineMarkdown } from '@/components/MarkdownText';
 import { SectionLabel } from '@/components/SectionLabel';
 import { AlertsSection } from '@/components/settings/AlertsSection';
 import { ContextsSection } from '@/components/settings/ContextsSection';
+import { InsideT3Section } from '@/components/settings/InsideT3Section';
 import { RememberedSection } from '@/components/settings/RememberedSection';
 import { RulesSection } from '@/components/settings/RulesSection';
 import { SignedInSection } from '@/components/settings/SignedInSection';
@@ -700,6 +701,8 @@ export function AutomationSettingsView({
         <AlertsSection pushStatus={snapshot.pushStatus} alerts={alerts} onSnapshot={onSnapshot} />
 
         <SignedInSection />
+
+        <InsideT3Section />
 
         <ContextsSection visibility={snapshot.contextVisibility} onSnapshot={onSnapshot} />
 
