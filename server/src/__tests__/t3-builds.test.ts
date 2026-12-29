@@ -329,3 +329,13 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     expect(state.issues).toMatchObject([{ state: 'open' }]);
   });
 });
+
+describe('the part of the repository that the look downloads', () => {
+  it('has all that our pieces are made of', () => {
+    const workflow = fs.readFileSync(path.join(REPO, '.github/workflows/t3-builds.yml'), 'utf8');
+    const folders = /sparse-checkout: \|\n((?: {12}\S+\n)+)/.exec(workflow)![1].trim().split(/\s+/);
+    for (const name of ['package.json', ...folders]) fs.cpSync(path.join(REPO, name), path.join(dir, name), { recursive: true, filter: (from) => !from.includes('node_modules') });
+    const said = execFileSync(process.execPath, ['--input-type=module', '-e', "const { fingerprint } = await import(process.argv[1]); process.stdout.write(fingerprint())", path.join(dir, 'scripts/lib/inside-t3-pieces.mjs')], { encoding: 'utf8' });
+    expect(said).toMatch(/^[0-9a-f]{64}$/);
+  });
+});

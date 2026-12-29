@@ -25,6 +25,7 @@ on:
       - scripts/lib/inside-t3-build.mjs
       - scripts/lib/inside-t3-pieces.mjs
       - scripts/t3-builds/**
+      - web/public/icon-*.png
   workflow_dispatch:
     inputs:
       versions:
@@ -58,6 +59,7 @@ jobs:
           sparse-checkout: |
             packages/shared/src
             scripts
+            web/public
       - id: look
         env:
           GITHUB_TOKEN: ${{ github.token }}
