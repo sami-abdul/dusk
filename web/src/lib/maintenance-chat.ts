@@ -448,25 +448,26 @@ async function opened(request: Promise<MaintenanceChat>): Promise<MaintenanceCha
 /**
  * The person went to this chat themselves, and what stands in the box comes along. A yes or a no does not: it was for a question
  * of the chat before. Another chat can be open again by now, so this one is named by the press and not by what is open. What was
- * typed somewhere else after the press stays as it is. `then` is where the box stood at the press.
+ * typed in a third chat after the press stays as it is. `then` is how things stood at the press.
  */
-function arrive(chat: string, then: Place | undefined): void {
+function arrive(chat: string, then: Pick<ChatState, 'chat' | 'wrote'>): void {
   const { text, wrote } = now();
-  const isMoved = text !== '' && wrote?.chat !== chat && wrote?.chat === then?.chat && wrote?.saw === then?.saw;
+  const isAsThen = wrote?.chat === then.wrote?.chat && wrote?.saw === then.wrote?.saw;
+  const isMoved = text !== '' && wrote?.chat !== chat && (wrote?.chat === then.chat?.id || isAsThen);
   set({ listing: false, ...(isMoved && (yesOrNoIn(text) ? { text: '', wrote: undefined, held: undefined } : { wrote: { chat } })) });
 }
 
 export async function startOver(): Promise<void> {
-  const { chat, wrote } = now();
-  const { id, messages } = await opened(maintenanceApi.startOver(chat?.id ?? ''));
+  const then = now();
+  const { id, messages } = await opened(maintenanceApi.startOver(then.chat?.id ?? ''));
   // Another device was quicker and opened one with a talk in it. The person did not ask for that one, so their words stay where they were.
   if (messages.length) set({ listing: false });
-  else arrive(id, wrote);
+  else arrive(id, then);
 }
 
 /** Opens a chat, here and on every device. */
 export async function goTo(chat: string): Promise<void> {
-  const { wrote } = now();
+  const then = now();
   try {
     if (now().chat?.id !== chat) await opened(maintenanceApi.open(chat));
   } catch (err) {
@@ -474,7 +475,7 @@ export async function goTo(chat: string): Promise<void> {
     if (err instanceof ApiError && err.status === 410) set({ unsent: now().unsent.map((one) => (one.chat === chat ? { ...one, gone: true, stopped: true, reason: err.message } : one)) });
     throw err;
   }
-  arrive(chat, wrote);
+  arrive(chat, then);
 }
 
 /** Deletes a chat with what was not sent in it, or is on its way. Resolves with how to take that back. */

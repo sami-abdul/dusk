@@ -419,6 +419,24 @@ describe('words and the chat that they were written in', () => {
     expect(stateForTest()).toMatchObject({ chat: { id: 'three' }, text: words, wrote: { chat: 'three', saw: 'a-w3' } });
   });
 
+  it.each([
+    ['New chat', 'Move it to Lumen.', () => startOver()], ['New chat', 'no', () => startOver()], ['a row', 'Move it to Lumen.', () => goTo('two')], ['a row', 'no', () => goTo('two')],
+  ])('typed into an empty box right after a press on %s belong to the chat that it opens: %s', async (_what, words, press) => {
+    gives(asks('one', 'w1', 2));
+    openChat();
+    await settled();
+    let through = () => {};
+    http.mockImplementationOnce(() => new Promise((resolve) => { through = () => resolve(Response.json(chat([], { id: 'two', revision: 3 }))); }));
+    const pressed = press();
+    write(words);
+    expect(stateForTest().wrote).toEqual({ chat: 'one', saw: 'a-w1' });
+    through();
+    await pressed;
+    // A bare no was for the question of the chat before, and does not come along.
+    expect(stateForTest()).toMatchObject(words === 'no' ? { text: '', wrote: undefined } : { text: words, wrote: { chat: 'two' } });
+    expect(stateForTest().wrote?.saw).toBeUndefined();
+  });
+
   it('keep their place when "New chat" finds that another device opened a talk', async () => {
     gives(asks('one', 'w1', 2));
     openChat();
