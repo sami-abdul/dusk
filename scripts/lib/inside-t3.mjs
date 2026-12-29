@@ -184,7 +184,11 @@ async function takeReady(p, version, url, { again: anyway, saved }) {
     return;
   }
   if (!one) throw noneFor(list ?? { unfit: [] }, version);
-  if (saved && !isHere(p, one)) throw stopFor('none', `The build for T3 Code ${version} is not here yet.`);
+  if (saved && !isHere(p, one)) {
+    // One with the right size and other bytes would count as fetched for ever.
+    fs.rmSync(path.join(p.archives, one.file), { force: true });
+    throw stopFor('none', `The build for T3 Code ${version} is not here yet.`);
+  }
   checkBuilds(p);
   await mayChange(p);
   const fetching = () => fetchBuild(p, one, progress(version));
@@ -204,7 +208,7 @@ async function fetchAhead(p, versions) {
   const builds = versions.map((version) => newestFor(list, version));
   for (const one of builds) if (one) await fetchBuild(p, one, progress(one.t3));
   const inPlace = buildIn(p);
-  keepOnly(p, [...builds, inPlace && newestFor(list, inPlace.version)]);
+  keepOnly(p, [...builds, inPlace && newestFor(list, inPlace.version)], 1);
 }
 
 /** All that the server wants to know of this computer, without the network. */

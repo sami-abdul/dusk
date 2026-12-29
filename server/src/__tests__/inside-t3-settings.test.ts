@@ -134,6 +134,9 @@ describe('What Settings says', () => {
     await inside.setUp();
     expect(await inside.state()).toMatchObject({ phase: 'none', problem: 'This computer does not reach GitHub.' });
     fail = null;
+    asked = [];
+    await inside.lookAgain();
+    expect(asked).toEqual([]);
     await inside.setUp();
     expect(await inside.state()).toMatchObject({ phase: 'ready', problem: null });
   });
@@ -236,6 +239,43 @@ describe('In step with T3', () => {
     expect(look.inPlace!.version).toBe('0.1.18');
   });
 
+  it('gives up on a window that has been open for a while when another run ends', async () => {
+    const inside = await inUse();
+    offered.push({ version: '0.1.19', n: 1 });
+    await inside.heard(says({ app: '0.1.19', opened: null }));
+    asked = [];
+    fail = { why: 'busy', words: 'Another run works there.' };
+    const heard = inside.heard(says({ app: '0.1.19' }));
+    await vi.waitFor(() => expect(asked.length).toBeGreaterThan(2));
+    now += FRESH_MS;
+    fail = null;
+    await heard;
+    expect(look.inPlace!.version).toBe('0.1.18');
+    expect(await inside.state()).toMatchObject({ problem: null, better: { is: 'here' } });
+  });
+
+  it('says that a press is at work, also while T3 shows the one before', async () => {
+    const inside = await inUse();
+    offered.push({ version: '0.1.19', n: 1 });
+    await inside.heard(says({ app: '0.1.19', opened: null }));
+    let go = () => {};
+    hold = new Promise((resolve) => { go = resolve; });
+    const press = inside.setUp();
+    expect(await inside.state()).toMatchObject({ phase: 'used', busy: true });
+    go();
+    await press;
+    expect(await inside.state()).toMatchObject({ version: '0.1.19', busy: false });
+  });
+
+  it('goes by the version on this computer once the window stopped telling Dusk', async () => {
+    const inside = await inUse();
+    look.runs = '0.1.19';
+    now += 60_000;
+    offered.push({ version: '0.1.19', n: 1 });
+    await inside.lookAgain();
+    expect((await inside.state()).better).toEqual({ version: '0.1.19', is: 'here', why: null });
+  });
+
   it('fetches the next one also where T3\'s window cannot tell Dusk', async () => {
     t3Uses(look.path);
     const inside = make();
@@ -255,6 +295,11 @@ describe('In step with T3', () => {
     await inside.setUp();
     await inside.nameAddress();
     expect(asked.at(-1)).toBe('--address');
+    // Another Dusk on this computer, with a database of its own.
+    asked = [];
+    meta = new Map();
+    await inside.nameAddress();
+    expect(asked).toEqual([]);
   });
 
   it('puts a newer build for the same version in at the next start of T3', async () => {

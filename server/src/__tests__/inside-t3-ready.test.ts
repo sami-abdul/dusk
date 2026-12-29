@@ -153,6 +153,17 @@ describe('A ready build', () => {
     expect(asked).toEqual([]);
   });
 
+  it('removes a fetched one that was damaged since, so that it is fetched again', async () => {
+    offer([{ t3: '0.1.18' }, { t3: '0.1.19' }]);
+    await run(['--version', '0.1.18']);
+    await run(['--for-page', '--ahead', '0.1.18,0.1.19']);
+    const file = at('archives', 'dusk-for-t3-0.1.19-1.tar.gz');
+    fs.writeFileSync(file, Buffer.alloc(fs.statSync(file).size));
+    expect((await last('--saved', '--version', '0.1.19')).stop.why).toBe('none');
+    expect(fs.existsSync(file)).toBe(false);
+    expect(read('interface/index.html')).toBe('0.1.18 1');
+  });
+
   it('names another address of this Dusk without a new build', async () => {
     offer([{ t3: '0.1.18' }]);
     await run(['--version', '0.1.18']);

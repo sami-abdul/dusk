@@ -29,6 +29,8 @@ export interface InsideT3Here {
   getting: { version: string; done: number; of: number } | null;
   /** A better build than the one in place: it is here and goes in when T3 opens again, or there is none yet, or it does not fit. */
   better: { version: string; is: 'here' | 'coming' | 'unfit'; why: string | null } | null;
+  /** A press is still at work. */
+  busy: boolean;
   /** Why the last try did not work, in words for the person. */
   problem: string | null;
   /** Whether T3 says which interface it uses. Without that only the person can say that it no longer uses this one. */

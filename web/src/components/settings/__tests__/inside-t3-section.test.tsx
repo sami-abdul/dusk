@@ -8,7 +8,7 @@ import { againIn, InsideT3Section } from '../InsideT3Section';
 
 const LISTING = 'https://example.test/dusk.json';
 const here = (more: Partial<InsideT3Here> = {}): InsideT3Here => ({
-  here: true, listing: LISTING, app: true, phase: 'none', path: null, version: null, t3: '0.1.18', getting: null, better: null, problem: null, tells: true, menuHides: false, ...more,
+  here: true, listing: LISTING, app: true, phase: 'none', path: null, version: null, t3: '0.1.18', getting: null, better: null, problem: null, busy: false, tells: true, menuHides: false, ...more,
 });
 const placed = { path: '/Users/me/.dusk-inside-t3/interface', version: '0.1.18' };
 
@@ -55,7 +55,7 @@ describe('"In T3" in Settings', () => {
       [here(), ['Set it up']],
       [here({ phase: 'ready', ...placed }), ['Take it away']],
       [here({ phase: 'used', ...placed }), ['Take it away']],
-      [here({ phase: 'used', ...placed, better: { version: '0.1.19', is: 'here', why: null } }), ['Load it now']],
+      [here({ phase: 'used', ...placed, better: { version: '0.1.19', is: 'here', why: null } }), ['Load it now', 'Take it away']],
       [here({ phase: 'used', ...placed, better: { version: '0.1.19', is: 'coming', why: null } }), ['Take it away']],
       [here({ phase: 'none', problem: 'This computer does not reach GitHub.' }), ['Try again']],
       [here({ phase: 'used', ...placed, problem: 'Two T3 Code apps are open.' }), ['Take it away', 'Try again']],
@@ -114,6 +114,7 @@ describe('"In T3" in Settings', () => {
 
   it('asks again only while something can change by itself', () => {
     expect([here(), here({ phase: 'used', ...placed }), null, { here: false, listing: LISTING } as const].map(againIn)).toEqual([null, null, null, null]);
+    expect(againIn(here({ phase: 'used', ...placed, busy: true }))).toBe(1_000);
     expect([here({ phase: 'ready' }), here({ phase: 'leaving' }), here({ phase: 'waiting' })].every((one) => againIn(one) !== null)).toBe(true);
   });
 });

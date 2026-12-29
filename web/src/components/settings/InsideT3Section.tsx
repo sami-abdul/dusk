@@ -22,7 +22,7 @@ const ask = (method = 'GET', url = '/api/inside-t3', body?: object) =>
 /** How soon it can be another way without a press here. Null when nothing is under way. */
 export function againIn(state: InsideT3State | null): number | null {
   if (!state?.here) return null;
-  if (state.getting || state.phase === 'getting') return 1_000;
+  if (state.busy || state.getting || state.phase === 'getting') return 1_000;
   if (state.phase === 'ready' || state.phase === 'leaving') return 2_500;
   return state.phase === 'waiting' || state.better ? 15_000 : null;
 }
@@ -149,8 +149,9 @@ export function InsideT3Section() {
   const here = state?.here && (state.app || state.phase !== 'none') ? state : null;
   const problem = failed ?? here?.problem ?? null;
   const working = Boolean(here && (here.phase === 'getting' || here.getting));
+  const waits = pressed || Boolean(here?.busy);
   const button = (label: string, onClick: () => void, variant: 'primary' | 'secondary' | 'tertiary' = 'secondary', icon?: typeof RefreshCw) => (
-    <Button type="button" size="compact" variant={variant} leadingIcon={icon} className={`shrink-0 ${TOUCH}`} loading={pressed} disabled={pressed || working} onClick={onClick}>
+    <Button type="button" size="compact" variant={variant} leadingIcon={icon} className={`shrink-0 ${TOUCH}`} loading={waits} disabled={waits || working} onClick={onClick}>
       {label}
     </Button>
   );
@@ -184,8 +185,7 @@ export function InsideT3Section() {
             {here.phase === 'used' && here.better?.is === 'here' && !problem && button('Load it now', setUp)}
             {here.phase === 'leaving' && button('Keep it', () => void press('POST', '/api/inside-t3/leaving', { leaving: false }), 'tertiary')}
             {here.phase === 'leaving' && !here.tells && !problem && button('Remove the files', () => void press('DELETE'))}
-            {(here.phase === 'ready' || here.phase === 'waiting' || (here.phase === 'used' && (problem || here.better?.is !== 'here')))
-              && button('Take it away', () => void press('POST', '/api/inside-t3/leaving', { leaving: true }), 'tertiary')}
+            {['ready', 'waiting', 'used'].includes(here.phase) && button('Take it away', () => void press('POST', '/api/inside-t3/leaving', { leaving: true }), 'tertiary')}
           </div>
         )}
       </div>

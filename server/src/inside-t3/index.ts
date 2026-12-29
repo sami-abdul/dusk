@@ -24,8 +24,11 @@ const META = 'inside_t3';
 interface Kept {
   /** The person pressed "Set it up" and nothing is in place yet. Only then may a build go in without a press or a window that just opened. */
   wanted?: boolean;
+  /** This Dusk set it up, and not another one on this computer with a database of its own. */
+  own?: boolean;
   leaving?: boolean;
-  window?: Pick<InsideT3Window, 'app' | 'next' | 'interface'>;
+  /** `beside` is the version that this computer named when the window spoke last. */
+  window?: Pick<InsideT3Window, 'app' | 'next' | 'interface'> & { beside: string | null };
   askedAt?: number;
 }
 
@@ -99,7 +102,12 @@ export class InsideT3 {
 
   /** The version of T3 that counts: the one of the window that shows it, else the one on this computer. */
   private versionNow(look: Look, kept: Kept, used: boolean): string | null {
-    if (used && kept.window?.app) return kept.window.app;
+    const here = this.versionHere(look);
+    // Another one here since then, and the window did not say so: it cannot tell Dusk any more.
+    return used && kept.window?.app && (!here || here === kept.window.beside) ? kept.window.app : here;
+  }
+
+  private versionHere(look: Look): string | null {
     const open = look.apps.filter((one) => one.open);
     const apps = open.length ? open : look.apps;
     return look.runs ?? (apps.length === 1 ? apps[0].version : null);
@@ -134,7 +142,7 @@ export class InsideT3 {
       app: look.openApps > 0 || this.deps.hasApp(),
       phase: kept.leaving && inPlace ? 'leaving' : inPlace ? (used.is ? 'used' : 'ready') : this.setting ? 'getting' : kept.wanted && !this.problem ? 'waiting' : 'none',
       path: inPlace && look.path, version: inPlace?.version ?? null, t3, getting: this.getting,
-      better: used.is ? this.better(look, t3) : null,
+      better: used.is ? this.better(look, t3) : null, busy: this.setting !== null,
       problem: this.problem, tells: used.tells, menuHides: process.platform !== 'darwin',
     };
   }
@@ -144,10 +152,10 @@ export class InsideT3 {
 
   // ---- The command ----
 
-  /** Runs the command after the one that runs, and looks at this computer anew after it. */
-  private do(args: readonly string[]): Promise<{ why: string; words: string } | null> {
+  /** Runs the command after the one that runs, and looks at this computer anew after it. Before each try it asks `still`. */
+  private do(args: readonly string[], still = () => true): Promise<{ why: string; words: string } | null> {
     const own = this.line.then(async () => {
-      if (this.closed) return null;
+      if (this.closed || !still()) return null;
       const hear = ({ getting, done, of }: Said) => {
         if (getting && typeof done === 'number' && of) this.getting = { version: getting, done, of };
       };
@@ -155,6 +163,7 @@ export class InsideT3 {
       // Somebody runs it in a terminal, or it goes on from before Dusk ended without a warning. That one ends by itself.
       for (const since = this.now(); said.stop?.why === 'busy' && !this.closed && this.now() - since < BUSY_MS;) {
         await sleep(this.deps.busyWaitMs ?? 2_000);
+        if (!still()) return null;
         said = await this.deps.run(args, hear);
       }
       this.getting = null;
@@ -166,7 +175,7 @@ export class InsideT3 {
   }
 
   /** Puts the build in place that T3 needs now. The first press sets it up, and a later one is for a build that waits. */
-  setUp(): Promise<void> {
+  setUp(byItself = false): Promise<void> {
     this.setting ??= (async () => {
       this.problem = null;
       this.keep({ leaving: false });
@@ -176,12 +185,18 @@ export class InsideT3 {
       const used = this.uses(look, kept).is;
       const version = used ? this.versionNow(look, kept, true) : null;
       const isHere = this.better(look, version)?.is === 'here';
-      const stop = await this.do(version ? ['--version', version, ...(isHere ? ['--saved'] : [])] : []);
+      let stop = await this.do(version ? ['--version', version, ...(isHere ? ['--saved'] : [])] : []);
+      // What was fetched is damaged, and the command has removed it.
+      if (version && isHere && stop?.why === 'none') stop = await this.do(['--version', version]);
       this.keep({ askedAt: this.now() });
       if (!stop) {
-        this.keep({ wanted: false });
+        this.keep({ wanted: false, own: true });
         if (!look.inPlace?.key) this.audit('inside_t3_set_up', `${BRAND.name} was set up for T3's window`);
-      } else if (!['none', 'unfit'].includes(stop.why) || (look.inPlace && !look.inPlace.key)) this.problem = stop.words;
+      } else if (!['none', 'unfit', ...(byItself ? ['offline'] : [])].includes(stop.why) || (look.inPlace && !look.inPlace.key)) {
+        // The person sees why, and it goes on when they press again.
+        this.problem = stop.words;
+        this.keep({ wanted: false });
+      }
     })().catch((err: Error) => { this.problem = err.message; }).finally(() => { this.setting = null; });
     return this.setting;
   }
@@ -197,7 +212,7 @@ export class InsideT3 {
       look = await this.look();
     }
     if (!look.inPlace?.key || look.inPlace.key !== window.key) return;
-    this.keep({ wanted: false, window: { app: window.app, next: window.next, interface: window.interface } });
+    this.keep({ wanted: false, window: { app: window.app, next: window.next, interface: window.interface, beside: this.versionHere(look) } });
     if (this.kept().leaving) return;
     // The one it needs now goes first: the window has only just opened.
     if (isFresh()) await this.putFetched(window.app, isFresh);
@@ -207,9 +222,7 @@ export class InsideT3 {
 
   private async putFetched(version: string | null, isFresh: () => boolean): Promise<void> {
     if (this.better(await this.look(), version)?.is !== 'here') return;
-    await this.line;
-    if (!isFresh() || this.kept().leaving) return;
-    const stop = await this.do(['--saved', '--version', version!]);
+    const stop = await this.do(['--saved', '--version', version!], () => isFresh() && !this.kept().leaving);
     this.problem = stop?.words ?? null;
   }
 
@@ -247,7 +260,8 @@ export class InsideT3 {
 
   /** This Dusk can listen at another address since it last ran, and T3's window would ask at the old one. */
   async nameAddress(): Promise<void> {
-    if (this.hasFolder() && (await this.look()).inPlace?.key) await this.do(['--address']);
+    const { own, window } = this.kept();
+    if ((own || window) && this.hasFolder() && (await this.look()).inPlace?.key) await this.do(['--address']);
   }
 
   /** Asks GitHub only while a person has set this up and T3 uses it, or waits for the first build. */
@@ -257,7 +271,7 @@ export class InsideT3 {
     if (!kept.wanted && !this.hasFolder()) return;
     const look = await this.look();
     if (kept.wanted) {
-      if (!look.inPlace) return this.setUp();
+      if (!look.inPlace) return this.setUp(true);
       // Somebody ran the command in a terminal meanwhile.
       this.keep({ wanted: false });
     }
