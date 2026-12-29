@@ -492,6 +492,13 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     expect(builds().tried).toMatchObject([{ t3: '0.1.18', count: 1 }]);
   });
 
+  it('makes no release for a version that got no machine, and takes no skipped job for one', async () => {
+    const { gh, state } = madeUpGitHub();
+    const { missed } = await publish(gh, folder, { ...planOf(planned('0.1.18')), idle: ['build'] }, NOW);
+    expect([missed, state.release, state.did]).toEqual([[{ t3: '0.1.18', job: 'build' }], null, []]);
+    expect(noMachine([{ name: 'mac', status: 'completed', conclusion: 'skipped', runner_name: null, steps: [] }])).toEqual([]);
+  });
+
   it('changes nothing and opens no issue while GitHub does not answer', async () => {
     const { gh, state } = madeUpGitHub();
     passed('0.1.18');

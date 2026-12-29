@@ -61,8 +61,8 @@ export const underWay = async (branch) => (await api(`${RUNS}/runs?branch=${enco
   .filter((one) => one.status !== 'completed').map((one) => readRun(one.display_title)).filter(Boolean);
 export const startRun = (branch, inputs) => api(`${RUNS}/dispatches`, { method: 'POST', body: { ref: branch, inputs } });
 
-/** The jobs of this run that never began, since GitHub had no machine for them. It gives up after about a quarter of an hour, on a Mac above all. */
-export const withoutMachine = async () => noMachine((await api(`${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100`)).jobs);
+/** The jobs of this run that never began, since GitHub had no machine for them. It gives up after about a quarter of an hour, on a Mac above all. Outside a workflow there are none. */
+export const withoutMachine = async () => (!GITHUB_RUN_ID ? [] : noMachine((await api(`${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100`)).jobs));
 
 /** What `builds.json` in the release says now, or null while there is none. When GitHub does not give it out, that is an error and no answer. */
 export async function listNow(gh, release) {

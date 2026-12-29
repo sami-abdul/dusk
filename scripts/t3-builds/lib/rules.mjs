@@ -38,8 +38,8 @@ export function readRun(title) {
   return isVersion(t3) ? { t3, n: Number(n), line: Number(line) } : null;
 }
 
-/** The names of the jobs that no machine ever took. GitHub calls such a job cancelled, and names neither a machine nor a step. */
-export const noMachine = (jobs) => jobs.filter((one) => one.status === 'completed' && !one.runner_name && !one.steps?.length).map((one) => one.name);
+/** The names of the jobs that no machine ever took. GitHub calls such a job cancelled, and names neither a machine nor a step. One that was skipped looks the same and asked for none. */
+export const noMachine = (jobs) => jobs.filter((one) => one.status === 'completed' && one.conclusion !== 'skipped' && !one.runner_name && !one.steps?.length).map((one) => one.name);
 
 /** Whether the workflow made a file. Any other is a person's, and none of those is ever taken away. */
 export const isOurs = ({ uploader }) => uploader?.login === 'github-actions[bot]';

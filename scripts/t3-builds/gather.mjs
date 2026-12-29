@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Shows what this run built and tried, writes both lists as they would be, and lets the public directory's own tool
- * take the result. It publishes nothing and needs no right:
+ * take the result. It publishes nothing. In a workflow it reads the jobs of its run, and it needs no other right:
  *
  *   node scripts/t3-builds/gather.mjs <folder with the results> <folder for the lists>
  */

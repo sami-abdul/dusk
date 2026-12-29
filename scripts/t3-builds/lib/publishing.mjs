@@ -88,13 +88,13 @@ export async function isInOrder(gh, release, plan) {
  * at its start. All of it is read before anything changes.
  */
 export async function publish(gh, folder, plan, now) {
+  const { made, failed, missed } = collect(folder, plan, now);
   let release = await gh.release();
   const before = await listOf(gh, release);
   if (release) await settle(gh, release);
-  // Also for a version that failed: what went wrong is counted in the list.
-  else if (plan.builds.length) release = await gh.makeRelease(`${APP} in T3's window: the builds`, NOTES);
+  // Also for a version that failed: what went wrong is counted in the list. One that got no machine leaves nothing.
+  else if (made.length || failed.length) release = await gh.makeRelease(`${APP} in T3's window: the builds`, NOTES);
   const there = release ? await gh.files(release.id) : [];
-  const { made, failed, missed } = collect(folder, plan, now);
 
   /** Where the archive of a build lies, by the name that it gets. */
   const from = new Map();
