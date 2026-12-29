@@ -26,7 +26,7 @@ At most four versions are built at once. Each run stands in one of four lines, a
 
 Building and trying run other people's code: T3's, and that of a thousand packages. Those machines have no right and no secret. But GitHub gives every machine a token for the files and the caches of its run, and code on it can get at that. So a run makes one version and takes no file of another run: a version can spoil or fake its own build and its own try, and never those of another. No workflow of this repository takes anything out of a cache, which a test checks. The last step runs nothing out of an archive.
 
-A failure does not make a run red. `gh run view` shows the page of the run, and pictures of T3's window lie with its files.
+A failure does not make a run red. Only a step that got no machine does, since GitHub cancels it, and that needs nobody: the next look starts the version again. `gh run view` shows the page of the run, and pictures of T3's window lie with its files.
 
 ## What is published
 
