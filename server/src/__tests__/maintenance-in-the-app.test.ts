@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { maintenanceChatSchema, workstreamsAnswerSchema } from '@dusk/shared/schemas';
-import type { InboxCard, MaintenanceAnswer, MaintenanceSay, MaintenanceThing } from '@dusk/shared';
+import type { InboxCard, MaintenanceAnswer, MaintenanceChat, MaintenanceSay, MaintenanceThing } from '@dusk/shared';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Reading } from '../maintenance/question.js';
 import { anotherMachine, cleanUp, dusk, listed, NEEDS, said } from './fixtures/linked-machine.js';
@@ -140,6 +140,26 @@ it('names nothing of a hidden group in the chat, to the plan or in Recent activi
   await setHidden('Harbor', false);
   expect((await chat()).messages.slice(0, 4)).toEqual([whole[0], { ...whole[1], done: [{ ...closed.done[0], state: 'undone' }] }, whole[2], { ...whole[3], question: { ...asked.question, open: false } }]);
   expect((await inbox.board())['Harbor: Stock'].status).toBe('open');
+}, 20_000);
+
+it('names nothing of a hidden group in the list of the previous chats, nor in what it tells of another chat', async () => {
+  const { id: stock } = (await inbox.board())['Harbor: Stock'];
+  plan = () => ({ say: 'Harbor or the shop?', options: [{ label: 'Harbor', hint: '' }, { label: 'The shop', hint: '' }] });
+  const asked = await tell('Close Harbor: Stock', { kind: 'card', id: stock });
+  const { id } = await chat();
+  await inbox.call('POST', '/maintenance/new', { chat: id });
+  const all = async () => [
+    (await inbox.call('GET', '/maintenance/chats')).body.chats,
+    ((await inbox.call('GET', `/maintenance?asked=${asked.to}`)).body as MaintenanceChat).elsewhere,
+  ];
+  const whole = await all();
+  expect(whole).toMatchObject([[{ id, text: 'Close Harbor: Stock', state: 'asks' }], [{ chat: id, answer: { text: 'Harbor or the shop?' } }]]);
+  await setHidden('Harbor', true);
+  // Nobody can answer a question that is left out.
+  expect(await all()).toMatchObject([[{ id, text: LEFT_OUT, state: null }], [{ chat: id, answer: { text: LEFT_OUT, question: null } }]]);
+  expect(JSON.stringify(await all())).not.toMatch(HARBORS);
+  await setHidden('Harbor', false);
+  expect(await all()).toEqual(whole);
 }, 20_000);
 
 it('leaves a line out as well when what it is about went to a hidden group later', async () => {

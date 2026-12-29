@@ -6,6 +6,7 @@ import type { MaintenanceAbout, MaintenanceAgent, MaintenanceAnswer, Maintenance
 /** What the chat, its button, Search and the menus call things. */
 export const AGENT = 'Maintenance agent';
 export const TELL_AGENT = 'Tell the maintenance agent';
+export const PREVIOUS = 'Previous chats';
 export const EMPTY = 'Tell me what is wrong or what you want changed.';
 /** The cover sentence the server returns in place of words that touch a hidden group. */
 export const HIDDEN_WORDS = 'Left out while a group is hidden.';

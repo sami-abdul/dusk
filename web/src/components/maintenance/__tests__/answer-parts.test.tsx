@@ -186,10 +186,11 @@ describe('the rest of an answer', () => {
   });
 
   it('says of one that was stopped whether anything was changed before', async () => {
-    const last = async (done: MaintenanceChange[]) => words((await show({ state: 'stopped', done })).markup()).at(-1);
+    const last = async (done: MaintenanceChange[], agents: MaintenanceAnswer['agents'] = []) => words((await show({ state: 'stopped', done, agents })).markup()).at(-1);
     expect(await last([])).toBe('You stopped it. Nothing was changed.');
     expect(await last([line('c1', 'Hide Gift cards', { state: 'refused' })])).toBe('You stopped it. Nothing was changed.');
     expect(await last([line('c1', 'Pinned Price list')])).toBe('You stopped it here.');
+    expect(await last([], [{ id: 'a1', title: 'Close NOR-1', state: 'starting', cardId: null, threadLink: null }])).toBe('You stopped it here.');
   });
 
   it('shows a change in a hidden group without a name or link, and keeps its Undo', async () => {
