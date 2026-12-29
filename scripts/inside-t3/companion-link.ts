@@ -307,6 +307,7 @@ let pressed = false;
 let given = false;
 let over = false;
 let touched = false;
+let typedAt = -Infinity;
 let hadIt: HTMLElement | null = null;
 /** T3's window lost the keyboard, to another window or to a page in it. */
 let lost = false;
@@ -348,6 +349,7 @@ export function press() {
 function watchKeyboard(page: HTMLIFrameElement) {
   window.addEventListener("keydown", ({ key }) => {
     pressed = false;
+    typedAt = performance.now();
     given = key === "Tab";
   }, true);
   window.addEventListener("pointerdown", ({ pointerType }) => {
@@ -369,8 +371,9 @@ function watchKeyboard(page: HTMLIFrameElement) {
   page.addEventListener("pointerleave", () => void (over = false));
   const look = () => {
     if (!pageHasKeyboard()) return;
-    // T3 hears of no finger on the page.
-    given ||= inSight() && (over || touched);
+    // T3 hears of no press in the page. There is none in the middle of a word, nor behind a dialog.
+    const behind = !!hadIt?.isConnected && !!hadIt.closest("[role=dialog], [role=alertdialog]");
+    given ||= inSight() && (over || touched) && performance.now() - typedAt > 700 && !behind;
     if (!given || !inSight()) takeKeyboard();
   };
   window.addEventListener("focus", () => void (lost = false));
@@ -500,27 +503,26 @@ function isHere(can: ReadonlyArray<unknown>) {
 let showNotice: ShowNotice = () => () => {};
 export const showNoticesWith = (show: ShowNotice) => void (showNotice = show);
 
-/** The notices that can still be taken away. One that `stands` is on the screen, in T3's window or with the system. */
-interface Standing {
+interface Shown {
   take: () => void;
   system: boolean;
-  stands: boolean;
 }
-const notices = new Map<unknown, Standing>();
+/** The notices that can still be taken away. */
+const notices = new Map<unknown, Shown>();
 const clearNotices = () => {
   for (const { take } of [...notices.values()]) take();
 };
-const forget = (id: string, one: Standing) => void (notices.get(id) === one && notices.delete(id));
+const forget = (id: string, one: Shown) => void (notices.get(id) === one && notices.delete(id));
 
-/** The number at the entry tells of the rest. */
+/** A flood of them helps nobody. The number at the entry tells of the rest. */
 const NOTICES_AT_MOST = 3;
-let lately: number[] = [];
+let lately: { at: number; system: boolean }[] = [];
 function hasRoom(system: boolean) {
   const at = performance.now();
-  // Also when they are taken away as fast as they come.
-  lately = lately.filter((one) => at - one < 1_000);
-  const standing = [...notices.values()].filter((one) => one.stands && one.system === system).length;
-  return Math.max(standing, lately.length) < NOTICES_AT_MOST;
+  // For the system time alone counts: its list can keep one for hours without a word, and a later one must still show.
+  lately = lately.filter((one) => at - one.at < (one.system ? 10_000 : 1_000));
+  const standing = system ? 0 : [...notices.values()].filter((one) => !one.system).length;
+  return Math.max(standing, lately.filter((one) => one.system === system).length) < NOTICES_AT_MOST;
 }
 let sequence = 0;
 const isMac = () => bridge()?.getClientPlatform?.() === "darwin";
@@ -543,7 +545,9 @@ function lookForReturn() {
 
 function hearNotice(data: Record<string, unknown>) {
   const [id, card, title] = [name(data.id), name(data.card), text(data.title, 120)?.trim()];
-  if (!id || !card || !title || notices.has(id) || (inSight() && inFront())) return;
+  if (!id || !card || !title || notices.has(id)) return;
+  // The page cannot know whether T3's window is in front. This one is for the page to show.
+  if (inSight() && inFront()) return say("yours", { id });
   const system = !inFront() && typeof Notification !== "undefined" && Notification.permission === "granted";
   if (!hasRoom(system)) return;
   const question = typeof data.question === "number" && Number.isSafeInteger(data.question) ? data.question : undefined;
@@ -559,10 +563,10 @@ function hearNotice(data: Record<string, unknown>) {
     openCard();
   };
   const notice = { id, title, text: text(data.text, 240)?.trim() ?? "" };
-  lately.push(performance.now());
+  lately.push({ at: performance.now(), system });
   if (system && showOnSystem(notice, open)) return;
-  const one: Standing = {
-    system: false, stands: true,
+  const one: Shown = {
+    system: false,
     take: () => {
       forget(id, one);
       close();
@@ -585,19 +589,16 @@ function showOnSystem({ id, title, text: body }: Notice, open: () => void): bool
       // Windows drops the press on a notice that has moved into its list.
       requireInteraction: isWindows(),
     });
-    const one: Standing = {
-      system: true, stands: true,
+    const one: Shown = {
+      system: true,
       take: () => {
         forget(id, one);
         notice.close();
       },
     };
     notices.set(id, one);
-    notice.addEventListener("close", () => {
-      one.stands = false;
-      // Windows can have it in its list still, where it has to go when the request is dealt with.
-      if (!isWindows()) forget(id, one);
-    });
+    // Windows can have it in its list still, where it has to go when the request is dealt with.
+    if (!isWindows()) notice.addEventListener("close", () => forget(id, one));
     if (!isMac()) lookForReturn();
     notice.addEventListener("click", open);
     return true;

@@ -424,6 +424,26 @@ describe('The keyboard', () => {
     expect(field.focused).toBe(2);
   });
 
+  it('is taken back while the mouse rests on the page, in the middle of a word and from a dialog', async () => {
+    await start();
+    here();
+    await show();
+    const field = new FakeElement('input');
+    field.focus();
+    frame().dispatchEvent(new Event('pointerenter'));
+    key('h');
+    frame().focus();
+    expect(active).toBe(field);
+    const palette = new FakeElement('[role=dialog]');
+    palette.focus();
+    await wait(1_000);
+    frame().focus();
+    expect(active).toBe(palette);
+    field.focus();
+    frame().focus();
+    expect(active).toBe(frame());
+  });
+
   it('is left to the page after a press in it, with a finger too, and after the Tab key', async () => {
     await start();
     here();
@@ -503,9 +523,25 @@ describe('Notices', () => {
     await show();
     notice();
     expect([shown.length, onSystem.length]).toEqual([0, 0]);
+    expect(sayings('yours')).toEqual([expect.objectContaining({ id: 'n1', to: USUAL })]);
     front = false;
     notice();
     expect([shown.length, onSystem.length]).toEqual([0, 1]);
+  });
+
+  it('leaves to the page only what the page alone is in the way of', async () => {
+    await start();
+    here();
+    notice('elsewhere');
+    await show();
+    front = false;
+    for (const id of ['a', 'a', 'b', 'c', 'no room']) notice(id);
+    front = true;
+    notice('a');
+    notice('wrong', { title: '' });
+    expect(sayings('yours')).toEqual([]);
+    notice('d');
+    expect(sayings('yours').map((one) => one.id)).toEqual(['d']);
   });
 
   it('takes it away when the request is dealt with, when nothing waits, and when the person opens the page', async () => {
@@ -578,21 +614,37 @@ describe('Notices', () => {
     expect(onSystem[1].away).toBe(true);
   });
 
-  it('shows at most three at a time in T3 and with the system, and forgets the others', async () => {
+  it('shows at most three of T3\'s own at a time, and forgets the others', async () => {
     await start();
     here();
-    for (const [i, inFront] of [true, false].entries()) {
-      front = inFront;
-      const those = () => (inFront ? shown : onSystem);
-      await wait(1_000);
-      for (let n = 0; n < 1_000; n++) notice(`${i}-${n}`);
-      expect(those()).toHaveLength(3);
-      hear('gone', { id: `${i}-1` });
-      await wait(1_000);
-      expect(those()).toHaveLength(3);
-      notice(`${i}-new`);
-      notice(`${i}-newer`);
-      expect(those().map((one) => one.away)).toEqual([false, true, false, false]);
+    for (let n = 0; n < 1_000; n++) notice(`${n}`);
+    expect(shown).toHaveLength(3);
+    hear('gone', { id: '1' });
+    await wait(1_000);
+    expect(shown).toHaveLength(3);
+    notice('new');
+    notice('newer');
+    expect(shown.map((one) => one.away)).toEqual([false, true, false, false]);
+  });
+
+  it('gives the system at most three in ten seconds, and a later one shows however many it still has', async () => {
+    for (const [on, browser] of [['darwin', 'MacIntel'], ['win32', 'Win32'], ['linux', 'Linux x86_64']]) {
+      platform = on;
+      vi.stubGlobal('navigator', { platform: browser });
+      vi.resetModules();
+      onSystem = [];
+      link = await import('../../../../scripts/inside-t3/companion-link');
+      await start();
+      here();
+      front = false;
+      for (let n = 0; n < 1_000; n++) notice(`${n}`);
+      expect(onSystem, on).toHaveLength(3);
+      await wait(9_000);
+      notice('too soon');
+      expect(onSystem, on).toHaveLength(3);
+      await wait(2_000);
+      notice('later');
+      expect(onSystem.map((one) => one.away), on).toEqual([false, false, false, false]);
     }
   });
 
@@ -604,17 +656,6 @@ describe('Notices', () => {
       hear('gone', { id: `${n}` });
     }
     expect(shown).toHaveLength(3);
-  });
-
-  it('has room again once the person closed the ones of the system', async () => {
-    await start();
-    here();
-    front = false;
-    for (const id of ['a', 'b', 'c']) notice(id);
-    for (const one of onSystem) one.close();
-    await wait(1_000);
-    notice('d');
-    expect(onSystem).toHaveLength(4);
   });
 
   it('takes T3\'s own away on return to the page where the system allows none', async () => {

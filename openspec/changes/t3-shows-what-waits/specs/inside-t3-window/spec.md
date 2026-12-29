@@ -14,6 +14,10 @@ T3's window SHALL load Dusk's page in one frame soon after T3 itself is up, and 
 ### Requirement: A notice for a new request
 A request that Dusk's page names SHALL show one notice: T3's own kind when T3's window is in front, one of the system when it is behind others, and none while Dusk's page is the one on the screen in front. A press SHALL open the card, and SHALL bring T3's window to the front. Where the system allows no notices, T3's own kind SHALL take its place.
 
+#### Scenario: Dusk's page is on the screen in front
+- **WHEN** Dusk's page names a request while a person looks at it in T3's window
+- **THEN** T3's window answers `yours` with the request's name, and the page shows the notice itself
+
 #### Scenario: Dealt with elsewhere
 - **WHEN** the request is settled on any device
 - **THEN** its notice goes away
@@ -23,8 +27,12 @@ A request that Dusk's page names SHALL show one notice: T3's own kind when T3's 
 - **THEN** no second notice shows
 
 #### Scenario: Many at once
-- **WHEN** a further request is named while three notices stand in T3's window, or three with the system
+- **WHEN** a further request is named while three notices stand in T3's window, or within ten seconds of three with the system
 - **THEN** no notice shows for it, now or later, and the number at the entry tells of it
+
+#### Scenario: Old ones still in the list of the system
+- **WHEN** a request is named more than ten seconds after the last ones, which nobody has dealt with
+- **THEN** a notice of the system shows for it, however many of the older ones are still there
 
 #### Scenario: Dusk's page is loaded again
 - **WHEN** the page at the same address is loaded again
