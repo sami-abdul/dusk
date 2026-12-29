@@ -55,6 +55,7 @@ export function address() {
   return {
     host: process.env.COMMAND_INBOX_HOST ?? saved.host ?? '127.0.0.1',
     port: Number(process.env.COMMAND_INBOX_PORT ?? saved.port ?? 8470),
+    outside: process.env.COMMAND_INBOX_TAILSCALE_URL ?? saved.tailscaleUrl ?? '',
   };
 }
 

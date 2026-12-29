@@ -44,6 +44,9 @@ const read = (file) => fs.readFileSync(path.join(CODE, file), 'utf8');
 /** The product name, read from the source of the brand file because the built one may not exist yet. */
 export const APP = /^\s*name: '([^']+)'/m.exec(read('packages/shared/src/brand.ts'))[1];
 
+/** Where the code and the releases of this app are. */
+export const REPOSITORY = JSON.parse(read('package.json')).repository;
+
 const MIN_NODE = Number(/\d+/.exec(JSON.parse(read('package.json')).engines.node)[0]);
 
 /** The line for a Node.js that is too old, or null. */

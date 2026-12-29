@@ -1,6 +1,8 @@
 # Settings
 
-Most settings are in the app. A few are in files outside Dusk's folder, so an update never touches them:
+Most settings are in the app. **Dusk in T3** there puts Dusk into [the window of T3's desktop app](t3.md#dusk-in-t3s-window), says which version of T3 Code it is for, and takes it away again.
+
+A few settings are in files outside Dusk's folder, so an update never touches them:
 
 | File | Holds |
 |---|---|
