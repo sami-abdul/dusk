@@ -23,3 +23,7 @@ In a browser and on a phone nothing changes.
 - `web/src/App.tsx`, `web/src/components/inside-t3/`: the row, and the notices for T3's window.
 - `web/src/index.css`, `web/src/hooks/usePhoneLayout.ts`: the widths at which the page changes its shape in there.
 - `server/src/services/page-alerts.ts`, `server/src/services/push.ts`: which browsers are on the same computer.
+
+## When this was filed away
+
+Filed on 29 December. A notice while Dusk's page is in front, and one that was dealt with elsewhere, stand in `inside-t3-window`, which decides on them.

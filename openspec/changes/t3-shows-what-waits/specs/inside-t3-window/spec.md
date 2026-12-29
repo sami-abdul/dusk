@@ -56,6 +56,10 @@ T3's window SHALL look for Dusk at the address that the person typed there, then
 - **WHEN** Dusk starts a minute after T3
 - **THEN** the number appears without a press
 
+#### Scenario: Dusk does not answer
+- **WHEN** a person opens the entry and Dusk does not answer
+- **THEN** the page says so, with a button to try again
+
 #### Scenario: Another address
 - **WHEN** a person types an address at which Dusk answers
 - **THEN** the window keeps it, also after a restart of T3

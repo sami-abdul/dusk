@@ -27,20 +27,12 @@ Settings SHALL have a part "Dusk in T3" that says what is true now and offers on
 - **WHEN** the person presses "Take it away"
 - **THEN** Settings first asks for "View > Restore Bundled Frontend" in T3, and Dusk removes the folder once T3 no longer uses it, or on a second press where it cannot tell
 
-#### Scenario: A file of the person's
-- **WHEN** a file that Dusk did not make lies in its folder, also among the fetched builds
-- **THEN** taking it away and the next build stop before anything is removed, and say which file it is
-
 ### Requirement: A ready build, checked before it is used
 The command SHALL take the ready build for the exact version of T3 with the highest number. It SHALL check the size and the SHA-256 checksum, and SHALL unpack plain files and folders only, none outside the folder. It SHALL write `companion.json` with the address of this Dusk and a random word before the build goes in place. It SHALL build on this computer only with `--build`, or when there is no ready build and the person agrees. Dusk SHALL never give that word to a page.
 
 #### Scenario: A bad archive
 - **WHEN** an archive has another size or checksum, a link, a path outside the folder or no plain file `index.html`
 - **THEN** the command says so, and the build that was in place stays
-
-#### Scenario: Cut off anywhere
-- **WHEN** a run ends in the middle, also by a loss of power
-- **THEN** T3's folder holds the whole build from before or the whole new one
 
 #### Scenario: A folder of the trial
 - **WHEN** the folder was made with the command of the trial

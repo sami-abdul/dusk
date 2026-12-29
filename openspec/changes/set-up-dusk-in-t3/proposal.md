@@ -22,3 +22,7 @@ Last night's trial put Dusk into the window of T3's desktop app, with a command 
 - `web/src/components/settings/InsideT3Section.tsx`, `web/src/lib/inside-t3-window.ts`.
 - `docs/t3.md`, `docs/settings.md`, `README.md`.
 - Dusk asks GitHub for the list of builds, only once a person set this up.
+
+## When this was filed away
+
+Filed on 29 December. A run that was cut off and a file of the person's stand in "T3's interface with one more entry", which covers both ways to a build.

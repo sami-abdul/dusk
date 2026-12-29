@@ -19,3 +19,7 @@ People who work in T3's desktop app all day switch to a browser to see Dusk. T3 
 - `server/src/index.ts`: what a page tells the browser about frames.
 - `web/src/lib/inside-t3.ts`: how the page speaks to the window around it.
 - `scripts/inside-t3.sh`, `scripts/lib/inside-t3.mjs`, `scripts/inside-t3/`: the command, and what it adds to T3's interface.
+
+## When this was filed away
+
+Filed on 29 December together with the later changes about T3's window. The command takes a ready build now and builds only when it is asked to, so the texts say that. What two of these changes said stands once: a press on a T3 thread in "Links from T3's window", a Dusk that does not answer in "Dusk is found when T3 runs", and a run that was cut off or met a file of the person's here. The sign-in there has a cookie of its own by now, so the sentence that it stays as it is has gone.

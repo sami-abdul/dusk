@@ -38,15 +38,11 @@ Where nothing else on this computer tells the person, Dusk's page SHALL hand T3'
 
 #### Scenario: Another page of T3
 - **WHEN** a request comes while a thread is open in T3
-- **THEN** T3's window gets one notice, and "Open" leads to the request
+- **THEN** T3's window gets one notice
 
 #### Scenario: T3 behind another program
 - **WHEN** a request comes while Dusk's page is open in T3 and another program is in front
 - **THEN** T3's window hears of it and can have the system tell the person
-
-#### Scenario: Dusk's page in front
-- **WHEN** a request comes while the person has Dusk's page in front of them
-- **THEN** T3's window gives the notice back, and the page shows its own
 
 #### Scenario: A browser on the same computer
 - **WHEN** Chrome on this computer shows Dusk's notification
@@ -55,10 +51,6 @@ Where nothing else on this computer tells the person, Dusk's page SHALL hand T3'
 #### Scenario: That browser is closed
 - **WHEN** Chrome on this computer gets Dusk's notifications and is closed
 - **THEN** T3's window tells the person a few seconds later
-
-#### Scenario: Dealt with on the phone
-- **WHEN** the person answers the request on their phone
-- **THEN** the notice in T3's window goes
 
 ### Requirement: Keys while T3 shows something else
 While T3 shows something else, no key SHALL act in Dusk's page.
@@ -69,6 +61,10 @@ While T3 shows something else, no key SHALL act in Dusk's page.
 
 ### Requirement: Links from T3's window
 In T3's window a link to a web page SHALL open in the browser, and a link to a T3 thread in T3. T3's window opens no other program, so a mail address, a phone number and a reply for WhatsApp SHALL be copied, and the page SHALL say so. Dusk's page SHALL stay where it is.
+
+#### Scenario: A T3 thread
+- **WHEN** a person presses a link to a T3 thread in that window
+- **THEN** T3 opens the thread in the same window
 
 #### Scenario: A pull request
 - **WHEN** the person presses the link of a pull request
