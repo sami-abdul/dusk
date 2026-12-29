@@ -12,10 +12,13 @@ import {
   current,
   forgetAddress,
   goTo,
+  holdWhile,
   isTyped,
+  letGo,
   NOTICE_MS,
   openCompanion,
   type Place,
+  press,
   showIn,
   showNoticesWith,
   subscribe,
@@ -117,18 +120,32 @@ function PlaceTab({ place }: { readonly place: Place }) {
 }
 
 function NoAnswer() {
-  const { address, problem, trying } = useNow();
+  const { address, held, problem, trying } = useNow();
+  const field = useRef<HTMLInputElement>(null);
+  // What a person types here must not end up in the companion's page when that comes back.
+  useLayoutEffect(
+    () => holdWhile(() => field.current === document.activeElement || !!field.current?.value.trim()),
+    [],
+  );
   return (
-    <Empty className="absolute inset-0 z-10 bg-background">
-      <EmptyHeader>
-        <EmptyTitle>{COMPANION} does not answer</EmptyTitle>
+    <Empty
+      className="absolute inset-0 z-10 bg-background"
+      data-companion-form
+      onBlur={({ currentTarget, relatedTarget }) => {
+        if (!currentTarget.contains(relatedTarget)) letGo();
+      }}
+    >
+      <EmptyHeader aria-live="polite">
+        <EmptyTitle>{held ? `${COMPANION} answers again` : `${COMPANION} does not answer`}</EmptyTitle>
         <EmptyDescription>
-          Nothing came from {address}. Start {COMPANION} there or bring it up to date. This page opens by itself then.
+          {held
+            ? `It is at ${address}. What you typed stays here until you open it.`
+            : `Nothing came from ${address}. Start ${COMPANION} there or bring it up to date. This page opens by itself then.`}
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
-        <Button disabled={trying} onClick={tryAgain}>
-          {trying ? "Trying…" : "Try again"}
+        <Button disabled={trying} onClick={held ? press : tryAgain}>
+          {held ? `Open ${COMPANION}` : trying ? "Trying…" : "Try again"}
         </Button>
         <form
           className="flex w-full flex-col gap-2 text-left"
@@ -147,6 +164,7 @@ function NoAnswer() {
               id="companion-address"
               name="address"
               placeholder="https://"
+              ref={field}
               spellCheck={false}
             />
             <Button disabled={trying} type="submit" variant="outline">
@@ -171,7 +189,7 @@ function NoAnswer() {
 
 export function CompanionPage() {
   const place = useRef<HTMLDivElement>(null);
-  const { page, places } = useNow();
+  const { held, page, places } = useNow();
   useLayoutEffect(() => showIn(place.current!), []);
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
@@ -189,7 +207,7 @@ export function CompanionPage() {
         ) : null}
       </WorkspacePageHeader>
       <div className="relative flex min-h-0 flex-1 flex-col" ref={place}>
-        {page === "silent" ? <NoAnswer /> : null}
+        {page === "silent" || held ? <NoAnswer /> : null}
       </div>
     </SidebarInset>
   );

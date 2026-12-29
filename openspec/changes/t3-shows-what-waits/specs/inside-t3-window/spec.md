@@ -22,6 +22,25 @@ A request that Dusk's page names SHALL show one notice: T3's own kind when T3's 
 - **WHEN** Dusk's page names a request again whose notice is still there
 - **THEN** no second notice shows
 
+#### Scenario: Many at once
+- **WHEN** a further request is named while three notices stand in T3's window, or three with the system
+- **THEN** no notice shows for it, now or later, and the number at the entry tells of it
+
+#### Scenario: Dusk's page is loaded again
+- **WHEN** the page at the same address is loaded again
+- **THEN** the notices stay until the page says that their requests are dealt with
+
+### Requirement: The keyboard goes to Dusk by a press alone
+What a person types for T3 acts on cards in Dusk's page. T3's window SHALL give the keyboard to that page only after a press for it, a press in it or the Tab key, and after a press for it only when the person did nothing else in T3 since. It SHALL take the keyboard back from a page that takes it by itself.
+
+#### Scenario: Dusk comes back while a person types its address
+- **WHEN** Dusk answers again while the address field has the keyboard or a word in it
+- **THEN** the field stays with its text, one line says that Dusk answers again, and a button opens it
+
+#### Scenario: Dusk comes back while a person types elsewhere in T3
+- **WHEN** Dusk's page is loaded, or goes away, while a person writes in a thread, the command palette or the settings of T3
+- **THEN** every letter stays where the person writes
+
 ### Requirement: Dusk is found when T3 runs
 T3's window SHALL look for Dusk at the address that the person typed there, then at the one in `companion.json` beside the interface, then at `http://127.0.0.1:8470`. It SHALL take `http` for this computer alone and `https` for any other. When nothing answers it SHALL try again by itself, with pauses that grow to one minute, and SHALL show no notice about it.
 

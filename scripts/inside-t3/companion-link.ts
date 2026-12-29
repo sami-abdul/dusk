@@ -39,6 +39,8 @@ export interface Notice {
 export interface Now {
   /** The browser's own error page loads like any other, so only what the page says counts. */
   readonly page: "opening" | "here" | "silent";
+  /** The page answers again, and waits until the person is done with the address field. */
+  readonly held: boolean;
   /** A person asked for this try, and waits for it. */
   readonly trying: boolean;
   readonly address: string;
@@ -121,10 +123,15 @@ function keep(address: string) {
 
 // ---- What the window shows ----
 
-let now: Now = { page: "opening", trying: false, address: USUAL_ADDRESS, problem: null, count: 0, places: [] };
+let now: Now = { page: "opening", held: false, trying: false, address: USUAL_ADDRESS, problem: null, count: 0, places: [] };
 const readers = new Set<() => void>();
 const change = (next: Partial<Now>) => {
   now = { ...now, ...next };
+  // Below T3's own words the page could still be typed into.
+  if (frame) {
+    frame.style.display = now.page === "here" && !now.held ? "" : "none";
+    if (!inSight()) takeKeyboard();
+  }
   for (const reader of readers) reader();
 };
 export const current = () => now;
@@ -150,6 +157,11 @@ let tries = 0;
 /** The address in use before the one that a person typed and that has not answered yet. */
 let before: string | null = null;
 let toOpen: { card: string; question?: number } | null = null;
+/** The address of the page that spoke last. */
+let spokeAt: string | null = null;
+/** Whether a person can see the companion's page in T3's window. */
+const inSight = () => shown && now.page === "here" && !now.held;
+const sayShown = () => say("shown", { shown: inSight() });
 
 const say = (name: string, words: object = {}) =>
   frame?.contentWindow?.postMessage({ type: `command-inbox:${name}`, ...words }, now.address);
@@ -161,11 +173,13 @@ function waitForIt(ms: number) {
 
 function noAnswer() {
   answered = false;
+  // Nobody waits for this try any more.
+  pressed = false;
   if (before !== null) {
     change({ address: before, problem: `${COMPANION} does not answer at ${now.address}.` });
     before = null;
   }
-  change({ page: "silent", trying: false, count: 0, places: [] });
+  change({ page: "silent", held: false, trying: false, count: 0, places: [] });
   window.clearTimeout(nextTry);
   nextTry = window.setTimeout(retry, PAUSES_MS[Math.min(tries++, PAUSES_MS.length - 1)]);
 }
@@ -177,7 +191,8 @@ function load() {
   waitForIt(LOADING_MS);
   // A browser cannot read an address such as [::1] in this list.
   const to = now.address.includes("[") ? "*" : now.address;
-  frame!.allow = `microphone ${to}; clipboard-write ${to}; fullscreen ${to}`;
+  // The last one keeps the page from taking the keyboard by itself, in a browser that knows it.
+  frame!.allow = `microphone ${to}; clipboard-write ${to}; fullscreen ${to}; focus-without-user-activation 'none'`;
   // Not by `src`: each try would become a step of its own for T3's Back button.
   frame!.contentWindow!.location.replace(now.address);
 }
@@ -191,6 +206,7 @@ async function retry() {
 }
 
 export function tryAgain() {
+  press();
   change({ trying: true, problem: null });
   void retry();
 }
@@ -199,8 +215,9 @@ export function tryAgain() {
 export function tryAddress(typed: string) {
   const read = readAddress(typed);
   if ("problem" in read) return change({ problem: read.problem });
+  pressed = true;
   before ??= now.address;
-  change({ address: read.address, trying: true, problem: null });
+  change({ address: read.address, page: now.held ? "silent" : now.page, held: false, trying: true, problem: null });
   load();
 }
 
@@ -214,7 +231,7 @@ export function forgetAddress() {
   toOpen = null;
   keep(foundAddress());
   clearNotices();
-  change({ address: foundAddress(), page: "opening", problem: null, count: 0, places: [] });
+  change({ address: foundAddress(), page: "opening", held: false, problem: null, count: 0, places: [] });
   load();
 }
 
@@ -226,14 +243,14 @@ async function start() {
   frame = document.createElement("iframe");
   frame.title = COMPANION;
   frame.className = "min-h-0 w-full flex-1 border-0";
+  frame.style.display = "none";
   outOfSight.append(frame);
   window.addEventListener("message", hear);
   window.addEventListener("focus", clearOnReturn);
+  watchKeyboard(frame);
   frame.addEventListener("load", () => {
     // The page may have spoken already. Another one than before is in the frame now, so it has to say so again.
     answered = false;
-    // Nor does it know the notices of the one before, so it could never say that one of them is dealt with.
-    clearNotices();
     waitForIt(ANSWER_MS);
     sayThere();
   });
@@ -257,23 +274,119 @@ export function showIn(place: HTMLElement) {
     shown = true;
     moveInto(place);
     if (now.page === "silent") void retry();
-    else frame!.focus();
-    say("shown", { shown });
+    giveKeyboard();
+    sayShown();
     clearNotices();
   });
   return () => {
     left = true;
     if (!shown) return;
     shown = false;
+    change({ held: false });
     moveInto(outOfSight);
-    say("shown", { shown });
+    over = false;
+    sayShown();
   };
 }
 
 /** Opens the companion's page in T3. T3's address in the desktop app is the part after #. */
 export function openCompanion() {
-  if (window.location.hash === PAGE) frame?.focus();
-  else window.location.hash = PAGE;
+  press();
+  if (window.location.hash !== PAGE) window.location.hash = PAGE;
+}
+
+// ---- The keyboard ----
+
+/*
+ * What a person types for T3 would act on cards in the companion's page. So its page has the keyboard only after a
+ * press for it, a press in it or the Tab key, and T3's window takes it back in every other case.
+ */
+
+/** The person pressed for the companion's page, and did nothing else in T3 since. */
+let pressed = false;
+let given = false;
+let over = false;
+let touched = false;
+let hadIt: HTMLElement | null = null;
+
+const takesText = (one: Element | null) =>
+  !!one?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])") && !one.closest("[data-companion-form]");
+
+function giveKeyboard() {
+  if (!pressed || !inSight() || takesText(document.activeElement)) return;
+  pressed = false;
+  given = true;
+  frame!.focus();
+}
+
+/** Back to where it was in T3, or to none of its fields. */
+function takeKeyboard() {
+  given = false;
+  if (document.activeElement !== frame) return;
+  if (hadIt?.isConnected) hadIt.focus({ preventScroll: true });
+  if (document.activeElement !== frame) return;
+  frame!.blur();
+  window.focus();
+}
+
+/** Opens what is held back, too. */
+export function press() {
+  pressed = true;
+  if (now.held) {
+    change({ held: false });
+    sayShown();
+  }
+  giveKeyboard();
+}
+
+function watchKeyboard(page: HTMLIFrameElement) {
+  window.addEventListener("keydown", ({ key }) => {
+    pressed = false;
+    given = key === "Tab";
+  }, true);
+  window.addEventListener("pointerdown", ({ pointerType }) => {
+    pressed = false;
+    touched = pointerType === "touch";
+  }, true);
+  window.addEventListener("focusin", ({ target }) => {
+    if (target === page) return;
+    given = false;
+    hadIt = target as HTMLElement;
+  }, true);
+  window.addEventListener("focusout", () => window.setTimeout(() => {
+    if (document.activeElement !== document.body) return;
+    hadIt = null;
+    // The command palette has gone by now.
+    giveKeyboard();
+  }));
+  page.addEventListener("pointerenter", () => void (over = true));
+  page.addEventListener("pointerleave", () => void (over = false));
+  const look = () => {
+    if (document.activeElement !== page) return;
+    // T3 hears of no finger on the page.
+    given ||= inSight() && (over || touched);
+    if (!given || !inSight()) takeKeyboard();
+  };
+  window.addEventListener("blur", () => {
+    look();
+    window.setTimeout(look);
+  });
+}
+
+/** Whether the person is busy on the page that says that nothing answers. */
+let busy = () => false;
+export function holdWhile(isBusy: () => boolean) {
+  busy = isBusy;
+  return () => {
+    if (busy === isBusy) busy = () => false;
+  };
+}
+
+/** Opens the page that was held back, once the person is done with the field. */
+export function letGo() {
+  if (!now.held || busy()) return;
+  change({ held: false });
+  sayShown();
 }
 
 // ---- What is said to the page ----
@@ -310,7 +423,7 @@ function followVersions() {
 
 export function goTo(place: string) {
   say("go", { place });
-  frame?.focus();
+  press();
 }
 
 function openCard() {
@@ -346,10 +459,10 @@ function hear({ data, origin, source }: MessageEvent) {
     if (!now.count) clearNotices();
   } else if (type === "places") change({ places: readPlaces(data.places) });
   else if (type === "notice") hearNotice(data);
-  else if (type === "gone") notices.get(data.id)?.();
+  else if (type === "gone") notices.get(data.id)?.take();
   else if (type === "thread") {
     const { machine, thread } = data;
-    if (name(machine) && name(thread)) window.location.hash = `#/threads/${encodeURIComponent(machine)}/${encodeURIComponent(thread)}`;
+    if (inSight() && name(machine) && name(thread)) window.location.hash = `#/threads/${encodeURIComponent(machine)}/${encodeURIComponent(thread)}`;
   }
 }
 
@@ -359,16 +472,18 @@ function isHere(can: ReadonlyArray<unknown>) {
   if (before !== null) keep(now.address);
   before = null;
   tries = 0;
-  const wasSilent = now.page === "silent";
+  // A page that is loaded again takes its own notices away. Another companion's knows nothing of them.
+  if (spokeAt !== null && spokeAt !== now.address) clearNotices();
+  spokeAt = now.address;
   answered = true;
   change({
-    page: "here", trying: false, problem: null,
+    page: "here", held: now.held || (now.page === "silent" && shown && !pressed && busy()), trying: false, problem: null,
     count: can.includes("count") ? now.count : 0, places: can.includes("places") ? now.places : [],
   });
   toldDark = undefined;
   sayLook();
-  say("shown", { shown });
-  if (wasSilent && shown) frame!.focus();
+  sayShown();
+  giveKeyboard();
   openCard();
 }
 
@@ -377,11 +492,28 @@ function isHere(can: ReadonlyArray<unknown>) {
 let showNotice: ShowNotice = () => () => {};
 export const showNoticesWith = (show: ShowNotice) => void (showNotice = show);
 
-/** What takes each notice away that is still there. */
-const notices = new Map<unknown, () => void>();
+/** The notices that can still be taken away. One that `stands` is on the screen, in T3's window or with the system. */
+interface Standing {
+  take: () => void;
+  system: boolean;
+  stands: boolean;
+}
+const notices = new Map<unknown, Standing>();
 const clearNotices = () => {
-  for (const take of [...notices.values()]) take();
+  for (const { take } of [...notices.values()]) take();
 };
+const forget = (id: string, one: Standing) => void (notices.get(id) === one && notices.delete(id));
+
+/** The number at the entry tells of the rest. */
+const NOTICES_AT_MOST = 3;
+let lately: number[] = [];
+function hasRoom(system: boolean) {
+  const at = performance.now();
+  // Also when they are taken away as fast as they come.
+  lately = lately.filter((one) => at - one < 1_000);
+  const standing = [...notices.values()].filter((one) => one.stands && one.system === system).length;
+  return Math.max(standing, lately.length) < NOTICES_AT_MOST;
+}
 let sequence = 0;
 const isMac = () => bridge()?.getClientPlatform?.() === "darwin";
 const isWindows = () => /^win/i.test(navigator.platform);
@@ -389,7 +521,7 @@ const inFront = () => document.visibilityState === "visible" && document.hasFocu
 
 /** On a Mac T3 can be in front before a notice of the system is delivered. Taken away then, it stays there empty. */
 function clearOnReturn() {
-  if (shown && !isMac()) clearNotices();
+  if (inSight() && !isMac()) clearNotices();
 }
 
 let looking: number | undefined;
@@ -397,36 +529,40 @@ let looking: number | undefined;
 function lookForReturn() {
   window.clearTimeout(looking);
   if (notices.size === 0) return;
-  if (shown && inFront()) clearNotices();
+  if (inSight() && inFront()) clearNotices();
   else looking = window.setTimeout(lookForReturn, 1_000);
 }
 
 function hearNotice(data: Record<string, unknown>) {
   const [id, card, title] = [name(data.id), name(data.card), text(data.title, 120)?.trim()];
-  if (!id || !card || !title || notices.has(id) || (shown && inFront())) return;
+  if (!id || !card || !title || notices.has(id) || (inSight() && inFront())) return;
+  const system = !inFront() && typeof Notification !== "undefined" && Notification.permission === "granted";
+  if (!hasRoom(system)) return;
   const question = typeof data.question === "number" && Number.isSafeInteger(data.question) ? data.question : undefined;
   const open = () => {
-    notices.get(id)?.();
+    notices.get(id)?.take();
     toOpen = question === undefined ? { card } : { card, question };
     openCompanion();
     openCard();
   };
   const notice = { id, title, text: text(data.text, 240)?.trim() ?? "" };
-  if (!inFront() && showOnSystem(notice, open)) return;
-  const forget = () => void (notices.get(id) === take && notices.delete(id));
-  const close = showNotice(notice, open, forget);
-  const take = () => {
-    forget();
-    close();
+  lately.push(performance.now());
+  if (system && showOnSystem(notice, open)) return;
+  const one: Standing = {
+    system: false, stands: true,
+    take: () => {
+      forget(id, one);
+      close();
+    },
   };
-  notices.set(id, take);
+  const close = showNotice(notice, open, () => forget(id, one));
+  notices.set(id, one);
   // Where the system allows none it can stand over the companion's open page when the person comes back.
   if (!inFront()) lookForReturn();
 }
 
-/** A notice of the system, or false where it allows none. */
+/** A notice of the system, or false where there is none after all. */
 function showOnSystem({ id, title, text: body }: Notice, open: () => void): boolean {
-  if (typeof Notification === "undefined" || Notification.permission !== "granted") return false;
   try {
     const notice = new Notification(title, {
       body,
@@ -436,13 +572,20 @@ function showOnSystem({ id, title, text: body }: Notice, open: () => void): bool
       // Windows drops the press on a notice that has moved into its list.
       requireInteraction: isWindows(),
     });
-    const take = () => {
-      if (notices.get(id) === take) notices.delete(id);
-      notice.close();
+    const one: Standing = {
+      system: true, stands: true,
+      take: () => {
+        forget(id, one);
+        notice.close();
+      },
     };
-    notices.set(id, take);
-    if (isMac()) notice.addEventListener("close", () => void (notices.get(id) === take && notices.delete(id)));
-    else lookForReturn();
+    notices.set(id, one);
+    notice.addEventListener("close", () => {
+      one.stands = false;
+      // Windows can have it in its list still, where it has to go when the request is dealt with.
+      if (!isWindows()) forget(id, one);
+    });
+    if (!isMac()) lookForReturn();
     notice.addEventListener("click", () => {
       window.focus();
       void bridge()?.revealWindow?.().catch(() => {});
