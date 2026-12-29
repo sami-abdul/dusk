@@ -5,6 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { alone, buildIn, changeSource, checkBuilds, checkSource, claim, isOurs, placesIn, publish, settle } from './inside-t3-folder.mjs';
+import { NEW_FILES, OWN, PIECES, putIn, wordsFor } from './inside-t3-pieces.mjs';
 import { roomProblem } from './make.mjs';
 import { again, APP, CODE, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
 import { address } from './settings.mjs';
@@ -22,57 +23,11 @@ const ROOM_AGAIN = 2e9;
 /** Large parts of T3's repository that its interface is built without. */
 const LEFT_OUT = ['/*', '!/.repos/', '!/apps/mobile/*', '/apps/mobile/package.json', '/apps/mobile/deps/', '!/docs/*', '/docs/user/custom-frontends.md'];
 
-// ---- What goes into T3's interface ----
-
-/** The only file of T3's that changes. Each piece goes in after a text that stands there once. */
-const SIDEBAR = 'apps/web/src/components/sidebar/SidebarChrome.tsx';
-const PIECES = [
-  ['import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";\n',
-    'import { COMPANION, CompanionMark } from "../companion";\n'],
-  ['            onClick={handleSettingsClick}\n          />\n', `          <SidebarUtilityItem
-            icon={<CompanionMark />}
-            label={COMPANION}
-            onClick={() => {
-              closeMobileSidebar();
-              void navigate({ to: "/companion" });
-            }}
-          />
-`],
-];
-const NEW_FILES = { 'companion.tsx': 'apps/web/src/components/companion.tsx', 'route.tsx': 'apps/web/src/routes/_chat.companion.tsx' };
-/** All that differs from T3's source after a build. The last two are written by the build. */
-const OWN = [SIDEBAR, ...Object.values(NEW_FILES), 'apps/web/src/routeTree.gen.ts', 'apps/web/dist/'];
-
-/** Puts the entry into T3's source. Returns why it does not fit, or null. */
-export function putIn(source, words) {
-  const sidebar = path.join(source, SIDEBAR);
-  if (!fs.existsSync(sidebar)) return `${SIDEBAR} is gone`;
-  let text = fs.readFileSync(sidebar, 'utf8');
-  for (const [after, piece] of PIECES) {
-    const parts = text.split(after);
-    if (parts.length !== 2) return `${SIDEBAR} no longer has the place where the entry goes`;
-    text = parts.join(after + piece);
-  }
-  for (const [name, target] of Object.entries(NEW_FILES)) {
-    const file = path.join(source, target);
-    if (fs.existsSync(file)) return `T3 Code has a file ${target} of its own now`;
-    const filled = fs.readFileSync(path.join(CODE, 'scripts', 'inside-t3', name), 'utf8').replace(/@(NAME|ADDRESS|MARK)@/g, (_, word) => words[word]);
-    fs.writeFileSync(file, filled);
-  }
-  fs.writeFileSync(sidebar, text);
-  return null;
-}
-
 /** Where T3's window reaches the page, as a browser writes the address. The same as `localUrl` in the server. */
 export function urlHere({ host, port }) {
   const bare = host.trim().replace(/^\[|\]$/g, '');
   const reachable = ['', '0.0.0.0', '::'].includes(bare) ? '127.0.0.1' : bare;
   return new URL(`http://${reachable.includes(':') ? `[${reachable}]` : reachable}:${port}`).origin;
-}
-
-async function wordsFor(url) {
-  const { renderLogoSvg } = await import(path.join(CODE, 'packages/shared/src/brand.ts'));
-  return { NAME: APP, ADDRESS: url, MARK: `data:image/svg+xml;base64,${Buffer.from(renderLogoSvg()).toString('base64')}` };
 }
 
 // ---- The T3 Code on this computer ----
