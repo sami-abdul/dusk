@@ -33,6 +33,10 @@ T3's window SHALL look for Dusk at the address that the person typed there, then
 - **WHEN** a person types an address at which Dusk answers
 - **THEN** the window keeps it, also after a restart of T3
 
+#### Scenario: Back from a typed address
+- **WHEN** a person leaves the typed address in Settings > About
+- **THEN** the window forgets it and opens Dusk where it finds it without
+
 #### Scenario: An address that does not do
 - **WHEN** a person types an address that is not allowed, or at which Dusk does not answer
 - **THEN** the page says why, and the address before stays in use

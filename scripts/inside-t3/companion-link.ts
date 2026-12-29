@@ -169,7 +169,11 @@ function load() {
   answered = false;
   window.clearTimeout(nextTry);
   waitForIt(LOADING_MS);
-  frame!.src = now.address;
+  // A browser cannot read an address such as [::1] in this list.
+  const to = now.address.includes("[") ? "*" : now.address;
+  frame!.allow = `microphone ${to}; clipboard-write ${to}; fullscreen ${to}`;
+  // Not by `src`: each try would become a step of its own for T3's Back button.
+  frame!.contentWindow!.location.replace(now.address);
 }
 
 /** Also when what lies beside the interface names another address by now. */
@@ -194,6 +198,18 @@ export function tryAddress(typed: string) {
   load();
 }
 
+export const isTyped = () => now.address !== foundAddress();
+
+/** Leaves the address that a person typed for the one that is found without it. */
+export function forgetAddress() {
+  before = null;
+  tries = 0;
+  keep(foundAddress());
+  clearNotices();
+  change({ address: foundAddress(), page: "opening", problem: null, count: 0, places: [] });
+  load();
+}
+
 async function start() {
   await readBeside();
   change({ address: keptAddress() ?? foundAddress() });
@@ -201,7 +217,6 @@ async function start() {
   outOfSight.hidden = true;
   frame = document.createElement("iframe");
   frame.title = COMPANION;
-  frame.allow = "microphone; clipboard-write; fullscreen";
   frame.className = "min-h-0 w-full flex-1 border-0";
   outOfSight.append(frame);
   window.addEventListener("message", hear);
@@ -217,6 +232,10 @@ async function start() {
   load();
 }
 
+/** Moves the frame without loading it again. Not every TypeScript knows `moveBefore` yet. */
+const moveInto = (place: HTMLElement) =>
+  (place as HTMLElement & { moveBefore: (node: Node, child: Node | null) => void }).moveBefore(frame!, null);
+
 let started: Promise<void> | undefined;
 export const begin = () => (started ??= start());
 
@@ -226,7 +245,7 @@ export function showIn(place: HTMLElement) {
   void begin().then(() => {
     if (left) return;
     shown = true;
-    place.moveBefore(frame!, null);
+    moveInto(place);
     if (now.page === "silent") void retry();
     else frame!.focus();
     say("shown", { shown });
@@ -236,7 +255,7 @@ export function showIn(place: HTMLElement) {
     left = true;
     if (!shown) return;
     shown = false;
-    outOfSight.moveBefore(frame!, null);
+    moveInto(outOfSight);
     say("shown", { shown });
   };
 }
@@ -254,7 +273,9 @@ let next: string | null = null;
 
 const sayThere = () => say("there", {
   draws: DRAWS, app, next, interface: BUILT_FOR, parts: PARTS,
-  key: typeof beside.key === "string" ? beside.key : null, opened: Math.round(performance.now()),
+  // The key is for the companion that lies beside the interface, and for no other address that a person types.
+  key: typeof beside.key === "string" && now.address === foundAddress() ? beside.key : null,
+  opened: Math.round(performance.now()),
 });
 const isDark = () => document.documentElement.classList.contains("dark");
 let toldDark: boolean | undefined;

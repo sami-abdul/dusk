@@ -68,7 +68,7 @@ describe('What goes into T3\'s interface', () => {
   });
 
   it('changes nothing when a file of T3 is gone, or one has the name of ours', () => {
-    for (const file of CHANGED.filter((one: string) => !one.endsWith('CommandPalette.tsx'))) {
+    for (const file of CHANGED.filter((one: string) => !/CommandPalette\.tsx|t3WordmarkPath\.ts|shareCard\.ts/.test(one))) {
       setUp();
       fs.rmSync(at(file));
       const before = all();
@@ -81,11 +81,21 @@ describe('What goes into T3\'s interface', () => {
     expect(read('apps/web/src/components/companion.tsx')).toBe('theirs');
   });
 
+  it('changes nothing when T3 shows its logo in one more place', () => {
+    for (const text of ['<path d="M33.4509 93V47.56H15" />', 'import icon from "../../../../assets/prod/icon.png";']) {
+      fs.writeFileSync(at('apps/web/src/components/Other.tsx'), text);
+      const before = all();
+      expect(putIn(dir, WORDS)).toBe('T3\'s logo stands in apps/web/src/components/Other.tsx now');
+      expect(all()).toEqual(before);
+    }
+  });
+
   it('goes without the command palette when only that has changed', () => {
     const palette = 'apps/web/src/components/CommandPalette.tsx';
     fs.writeFileSync(at(palette), 'something else');
     expect(putIn(dir, WORDS)).toBeNull();
     expect(read(palette)).toBe('something else');
+    expect(read('apps/web/src/components/wrapped/shareCard.ts')).toContain(`"${BRAND.name}"`);
     fs.rmSync(dir, { recursive: true });
     setUp();
     fs.rmSync(at(palette));
@@ -104,6 +114,7 @@ describe('What goes into T3\'s interface', () => {
       expect(png.toString('latin1'), `icon of ${size}, run "pnpm icons"`).toContain(crypto.createHash('sha256').update(renderAppIconSvg(size)).digest('hex'));
     }
     putIn(dir, WORDS);
+    expect(read('apps/web/src/components/t3WordmarkPath.ts')).toContain('"M34.73 65A28 28 0 1 1 90.73 65A28 28 0 1 1 34.73 65ZM59.44 65A11.53 11.53 0 1 0 82.5 65A11.53 11.53 0 1 0 59.44 65Z"');
     const ico = fs.readFileSync(at('apps/web/public/favicon.ico'));
     expect([...ico.subarray(0, 8)]).toEqual([0, 0, 1, 0, 1, 0, 48, 48]);
     expect(ico.subarray(ico.readUInt32LE(18)).length).toBe(ico.readUInt32LE(14));
