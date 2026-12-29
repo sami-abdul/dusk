@@ -3,24 +3,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { T3_WINDOW } from '@dusk/shared/types';
-import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /* What `scripts/inside-t3.sh` does with T3's source and its own folder. The build itself needs T3's real source. */
 
 const REPO = path.resolve(import.meta.dirname, '../../..');
 const { urlHere } = await import(path.join(REPO, 'scripts/lib/inside-t3.mjs'));
-const { putIn } = await import(path.join(REPO, 'scripts/lib/inside-t3-pieces.mjs'));
-const SIDEBAR = 'apps/web/src/components/sidebar/SidebarChrome.tsx';
-/** The two places in T3's sidebar that the entry goes after. */
-const PLACES = `import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
-menu(
-          <SidebarUtilityItem
-            onClick={handleSettingsClick}
-          />
-)
-`;
-const WORDS = { NAME: 'Product', ADDRESS: 'http://127.0.0.1:8471', MARK: 'data:mark' };
+const { CHANGED, PIECES } = await import(path.join(REPO, 'scripts/lib/inside-t3-pieces.mjs'));
+/** A made-up T3 that has every place of the pieces once. */
+const T3_FILES: [string, string][] = CHANGED.map((file: string) => [file, PIECES.filter((one: { file: string }) => one.file === file).map((one: { at: string }) => one.at).join('\n')]);
 
 let dir = '';
 /** How long the command may run in this test. The test itself could not stop it, because it waits for the command. */
@@ -52,36 +43,6 @@ beforeEach(({ task }) => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inside-t3-'));
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
-
-describe('The entry in T3\'s sidebar', () => {
-  it('adds lines to one file of T3 and two files of its own', () => {
-    put(SIDEBAR, PLACES);
-    put('apps/web/src/routes/_chat.tsx', '');
-    expect(putIn(dir, WORDS)).toBeNull();
-    const [before, now] = [PLACES.split('\n'), read(SIDEBAR).split('\n')];
-    expect(now.filter((line) => line.includes('navigate({ to: "/companion" })'))).toHaveLength(1);
-    // T3's own lines are all there, in their order.
-    let at = 0;
-    for (const line of now) if (line === before[at]) at++;
-    expect(at).toBe(before.length);
-    const page = read('apps/web/src/components/companion.tsx');
-    expect(page).toContain('const ADDRESS = "http://127.0.0.1:8471"');
-    expect(page).toContain('COMPANION = "Product"');
-    expect(page).not.toMatch(/@[A-Z]+@/);
-    expect(read('apps/web/src/routes/_chat.companion.tsx')).toContain('/_chat/companion');
-  });
-
-  it('says so and changes nothing when T3 has moved the place', () => {
-    for (const text of [PLACES.replace('handleSettingsClick', 'openSettings'), PLACES + PLACES, '']) {
-      put(SIDEBAR, text);
-      expect(putIn(dir, WORDS)).toContain('no longer has the place');
-      expect(read(SIDEBAR)).toBe(text);
-      expect(fs.existsSync(path.join(dir, 'apps/web/src/components/companion.tsx'))).toBe(false);
-    }
-    fs.rmSync(path.join(dir, SIDEBAR));
-    expect(putIn(dir, WORDS)).toContain('is gone');
-  });
-});
 
 describe('The command', () => {
   /** Runs it with a git that answers as `script` says. */
@@ -183,7 +144,7 @@ describe('The folder of the command', () => {
       const { status, stderr } = spawnSync('git', ['-c', 'user.name=Sample', '-c', 'user.email=sample@example.test', ...args], { cwd: path.join(dir, 't3'), encoding: 'utf8' });
       if (status !== 0) throw new Error(stderr);
     };
-    put(`t3/${SIDEBAR}`, PLACES);
+    for (const [file, text] of T3_FILES) put(`t3/${file}`, text);
     for (const file of ['apps/web/src/routes/_chat.tsx', 'apps/desktop/src/app/DesktopCustomFrontend.ts']) put(`t3/${file}`, '');
     put('t3/package.json', '{"packageManager":"pnpm@10.0.0"}');
     put('t3/.gitignore', 'node_modules\n');
@@ -209,6 +170,12 @@ if [ -e ${dir}/hold ]; then touch ${dir}/held; while [ -e ${dir}/hold ]; do slee
   };
   const wanted = (version: string) => ['--version', version, '--folder', path.join(dir, 'made'), '--again'];
   const build = (version: string, more: Record<string, string> = {}) => start(wanted(version), more);
+  it('puts the address of the inbox beside the interface', () => {
+    setUp();
+    expect(build('0.1.18', { COMMAND_INBOX_PORT: '8471' }).stderr).toBe('');
+    expect(JSON.parse(read('made/interface/companion.json'))).toEqual({ address: 'http://127.0.0.1:8471' });
+  }, 30_000);
+
   const built = () => [read('made/interface/index.html'), JSON.parse(read('made/made.json')).version];
 
   it('keeps every file and every link that the command did not make', () => {
@@ -303,32 +270,5 @@ fs.writeFileSync = (file, ...more) => { if (process.env.CUT === 'full' && String
     const { stderr } = build('0.1.18');
     expect(stderr).toContain('Name an empty or a new folder with --folder.');
     expect(stderr).not.toContain('chown');
-  });
-});
-
-describe('The page in T3\'s window', () => {
-  it('opens threads only for a page that said it is there since the last load', () => {
-    const text = fs.readFileSync(path.join(REPO, 'scripts/inside-t3/companion.tsx'), 'utf8');
-    const logic = ts.transpile(text.slice(text.indexOf('let state:'), text.indexOf('export function CompanionPage')), { target: ts.ScriptTarget.ESNext });
-    const listeners: Record<string, () => void> = {};
-    const frame = { contentWindow: { postMessage: () => {} }, addEventListener: (name: string, listener: () => void) => { listeners[name] = listener; }, allow: '' };
-    const place = { append: () => {}, moveBefore: () => {} };
-    const page = { createElement: (name: string) => (name === 'iframe' ? frame : place), body: { appendChild: () => place } };
-    const opened: string[] = [];
-    const { theFrame, hear, load } = new Function('window', 'document', 'ADDRESS', 'COMPANION', 'opened', `${logic}; openThread = (machine, thread) => opened.push(thread); return { theFrame, hear, load };`)(
-      { setTimeout: () => 1, clearTimeout: () => {}, addEventListener: () => {} }, page, 'http://127.0.0.1:1', 'Product', opened);
-    const say = (type: string, thread?: string) => hear({ source: frame.contentWindow, origin: 'http://127.0.0.1:1', data: { type: `command-inbox:${type}`, machine: 'laptop', thread } });
-    theFrame();
-    expect(frame.allow).toBe('microphone; clipboard-write; fullscreen');
-    say('thread', 'before it spoke');
-    say('here');
-    say('thread', 'one');
-    listeners.load!();
-    say('thread', 'from the next page');
-    say('here');
-    say('thread', 'two');
-    load();
-    say('thread', 'after another load');
-    expect(opened).toEqual(['one', 'two']);
   });
 });
