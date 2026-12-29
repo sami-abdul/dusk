@@ -14,13 +14,26 @@ function answerIn(folder) {
   }
 }
 
-/** Sorts the versions of the plan, which is one in a run, into builds that passed everything and those that did not. Whatever is not in the plan is not looked at. */
-export function collect(folder, { builds, parts, dusk }, now) {
+/**
+ * Sorts the versions of the plan, which is one in a run, into builds that passed everything and those that did not.
+ * A Mac that GitHub does not give holds no build back, unless `tried`, from the list before, says that the version
+ * failed on one. `missed` are those that lack a machine they need: nothing is known of them, so they count as if
+ * there had been no run. Whatever is not in the plan is not looked at.
+ */
+export function collect(folder, { builds, parts, dusk, idle = [] }, tried, now) {
   const made = [];
   const failed = [];
+  const missed = [];
   for (const { t3, n, commit } of builds) {
-    const steps = [`built-${t3}`, `tried-${t3}-linux`, ...(isNightly(t3) ? [] : [`tried-${t3}-mac`])];
+    const needsMac = !isNightly(t3) && (!idle.includes('mac') || tried.some((one) => one.t3 === t3 && one.parts === parts && one.mac === true));
+    const steps = [`built-${t3}`, `tried-${t3}-linux`, ...(needsMac ? [`tried-${t3}-mac`] : [])];
     const answers = steps.map((name) => answerIn(path.join(folder, name)));
+    // The first that is wrong tells: without a build there is nothing to try either.
+    const job = ['build', 'linux', 'mac'][answers.findIndex((one) => !one.ok)];
+    if (idle.includes(job)) {
+      missed.push({ t3, job });
+      continue;
+    }
     const wrong = answers.find((one) => !one.ok) ?? (commit && answers[0].commit === commit ? undefined : { why: "It was built from another commit than the one that T3's tag names now." });
     const file = nameOf(t3, n);
     const at = path.join(folder, steps[0], file);
@@ -29,10 +42,10 @@ export function collect(folder, { builds, parts, dusk }, now) {
     // The machine that built it could show another one to the tries.
     const isTried = bytes && answers.slice(1).every((one) => one.tried === sha256(bytes));
     const problem = wrong ? null : !bytes ? 'it is not there' : isTried ? problemOf(bytes) : 'it is not the one that was tried';
-    if (wrong || problem) failed.push({ t3, why: wrong ? wrong.why : `The archive is not right: ${problem}.`, misfit: wrong?.misfit });
+    if (wrong || problem) failed.push({ t3, why: wrong ? wrong.why : `The archive is not right: ${problem}.`, misfit: wrong?.misfit, mac: job === 'mac' });
     else made.push({ t3, n, commit, dusk, parts, file, sha256: sha256(bytes), bytes: bytes.length, made: now });
   }
-  return { made, failed };
+  return { made, failed, missed };
 }
 
 /** Both lists of the release after a run, as the text of each file, in the order they are put in force: the description names nothing that `builds.json` does not. */

@@ -9,7 +9,7 @@
 #
 # It publishes only on main and only while the repository variable T3_BUILDS is `on`. Without a version it puts
 # the lists of the release right. A version that fails does not make the run red: it is in the list, and in one
-# issue. Logs and files are public.
+# issue. Only a job that got no machine does, whatever continue-on-error says. Logs and files are public.
 name: t3 build
 # The look reads this to see what is under way.
 run-name: ${{ inputs.version && format('T3 {0}, number {1}, line {2}', inputs.version, inputs.number, inputs.line) || 'the lists of the t3 builds' }}
@@ -116,6 +116,7 @@ jobs:
     timeout-minutes: 15
     continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
     permissions:
+      actions: read
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -151,7 +152,9 @@ jobs:
     concurrency:
       group: t3-builds-publish
       queue: max
+    # It reads which steps got no machine.
     permissions:
+      actions: read
       contents: write
       issues: write
     steps:

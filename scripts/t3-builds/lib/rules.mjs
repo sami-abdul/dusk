@@ -38,6 +38,9 @@ export function readRun(title) {
   return isVersion(t3) ? { t3, n: Number(n), line: Number(line) } : null;
 }
 
+/** The names of the jobs that no machine ever took. GitHub calls such a job cancelled, and names neither a machine nor a step. One that was skipped looks the same and asked for none. */
+export const noMachine = (jobs) => jobs.filter((one) => one.status === 'completed' && one.conclusion !== 'skipped' && !one.runner_name && !one.steps?.length).map((one) => one.name);
+
 /** Whether the workflow made a file. Any other is a person's, and none of those is ever taken away. */
 export const isOurs = ({ uploader }) => uploader?.login === 'github-actions[bot]';
 
@@ -135,7 +138,7 @@ const isBeyond = (version, stay) => isNightly(version) && stay.length > 0 && new
 
 /**
  * The lists after a run. `made` are the builds that passed everything, as `builds.json` names them, and `failed`
- * the versions that did not, with `why`, and with `misfit` when the entry has no place there.
+ * the versions that did not, with `why`, with `misfit` when the entry has no place there, and with `mac` when it was a Mac that said no.
  */
 export function afterRun(list, { made, failed, stay, parts, now }) {
   const stays = (version) => !isBeyond(version, stay);
@@ -145,10 +148,10 @@ export function afterRun(list, { made, failed, stay, parts, now }) {
 
   // One with a build that is still current lacks nothing: a person asked for another.
   const lacks = (version) => stays(version) && !builds.some((one) => one.t3 === version && one.parts === parts);
-  const again = failed.filter((one) => lacks(one.t3)).map(({ t3, why, misfit }) => {
+  const again = failed.filter((one) => lacks(one.t3)).map(({ t3, why, misfit, mac }) => {
     const before = list.tried.find((one) => one.t3 === t3 && one.parts === parts);
     const count = misfit ? TRIES : (before?.count ?? 0) + 1;
-    return { t3, parts, count, why: plain(why), since: before?.since ?? now, ...(misfit || count < TRIES ? {} : { again: new Date(Date.parse(now) + REST_MS).toISOString() }) };
+    return { t3, parts, count, why: plain(why), since: before?.since ?? now, ...(mac || before?.mac === true ? { mac: true } : {}), ...(misfit || count < TRIES ? {} : { again: new Date(Date.parse(now) + REST_MS).toISOString() }) };
   });
   const settled = new Set([...added, ...again].map((one) => one.t3));
   const tried = [...again, ...list.tried.filter((one) => stays(one.t3) && !settled.has(one.t3))].sort((a, b) => newestFirst(a.t3, b.t3));

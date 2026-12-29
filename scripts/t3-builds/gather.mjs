@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Shows what this run built and tried, writes both lists as they would be, and lets the public directory's own tool
- * take the result. It publishes nothing and needs no right:
+ * take the result. It publishes nothing. In a workflow it reads the jobs of its run, and it needs no other right:
  *
  *   node scripts/t3-builds/gather.mjs <folder with the results> <folder for the lists>
  */
@@ -24,13 +24,14 @@ const now = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 const gh = ours();
 const before = await listOf(gh, await gh.release());
 const plan = await planNow(before, process.env);
-const results = collect(folder, plan, now);
+const results = collect(folder, plan, before.tried, now);
 const { files } = listsAfter(before, results, plan, now);
 fs.mkdirSync(out, { recursive: true });
 for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(out, name), text);
 
 const rows = [
-  ...results.made.map((one) => `| ${one.t3} | built, tried, packed | ${(one.bytes / 1e6).toFixed(1)} MB, \`${one.sha256.slice(0, 12)}\` |`),
+  ...results.made.map((one) => `| ${one.t3} | built, ${plan.idle.includes('mac') ? 'tried on Linux, GitHub had no Mac' : 'tried'}, packed | ${(one.bytes / 1e6).toFixed(1)} MB, \`${one.sha256.slice(0, 12)}\` |`),
+  ...results.missed.map((one) => `| ${one.t3} | left for the next look | GitHub had no machine for the step ${one.job} |`),
   ...results.failed.map((one) => `| ${one.t3} | ${one.misfit ? 'does not fit' : 'failed'} | \`${plain(one.why)}\` |`),
 ];
 const lines = ['| T3 Code | | |', '| --- | --- | --- |', ...rows];
