@@ -16,5 +16,5 @@
 - [x] 4.1 `docs/t3.md`, `docs/settings.md`, `README.md`.
 
 ## 5. The real app
-- [ ] 5.1 On Linux and on a Mac of GitHub: set up, in use, T3 updated, in step again, taken away.
+- [x] 5.1 On Linux and on a Mac of GitHub: set up, in use, T3 updated, in step again, taken away.
 - [x] 5.2 The names in T3's menu in 0.1.18 and in the newest nightly, and what two apps share.
