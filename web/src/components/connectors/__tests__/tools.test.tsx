@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   byAttr, byType, call, click, comeBack, findAll, hasAttr, json, key, mount, settle, stubWindow, unmountAll, type Mounted,
 } from '../../onboarding/__tests__/harness';
-import * as inside from '@/lib/inside-t3';
+import * as access from '@/lib/access-api';
 import { clearLiveEventListeners, notifyLiveSnapshot } from '@/lib/live-events';
 import { NoAnswerError, unreachable } from '@/lib/reach';
 import type { DashboardSnapshot } from '@/lib/types';
@@ -474,7 +474,7 @@ describe('connecting from a row', () => {
 
   it("names the browser for a sign-in that cannot finish in T3's window", async () => {
     vi.useRealTimers();
-    vi.spyOn(inside, 'isSignedInT3').mockReturnValue(true);
+    vi.spyOn(access, 'isSignedInT3').mockResolvedValue(true);
     const fetched = vi.fn<typeof fetch>(async () => json(setupOf([service({ status: 'expired', authMode: 'oauth_pkce', methods: ['oauth'] })])));
     vi.stubGlobal('fetch', fetched);
     let tools!: Tools;
@@ -483,7 +483,7 @@ describe('connecting from a row', () => {
     await call(tools.signIn, tools.services![0]);
     expect(fetched.mock.calls.some(([url]) => String(url).endsWith('/oauth/start'))).toBe(false);
     expect(tools.row('linear').error).toBe("Open Dusk in your browser to sign in to Linear. In T3's window it cannot finish.");
-    vi.mocked(inside.isSignedInT3).mockRestore();
+    vi.mocked(access.isSignedInT3).mockRestore();
   });
 
   it('asks for the list at once when a sign-in finished in its own window', async () => {

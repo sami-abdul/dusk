@@ -4,10 +4,10 @@ import {
   type ConnectorProbeResponse, type ConnectorSetupResponse, type ConnectorSetupService, type ConnectRequest,
   type ConnectResponse, type OAuthStartResponse, type ToolState,
 } from '@dusk/shared';
+import { isSignedInT3 } from '@/lib/access-api';
 import { useAgainWhenBack } from '@/lib/away';
 import { ApiError } from '@/lib/api';
 import { connectorsApi } from '@/lib/connectors-api';
-import { isSignedInT3 } from '@/lib/inside-t3';
 import { subscribeLiveSnapshot } from '@/lib/live-events';
 import type { DashboardSnapshot } from '@/lib/types';
 import type { ConnectValues } from './ConnectPanel';
@@ -399,7 +399,7 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
   const signIn = useCallback(
     async (service: ConnectorSetupService) => {
       // The company's page opens in the browser, and Dusk knows it there by a cookie that a frame cannot set.
-      if (isSignedInT3()) return fail(service.id, `Open ${BRAND.name} in your browser to sign in to ${service.name}. In T3's window it cannot finish.`);
+      if (await isSignedInT3()) return fail(service.id, `Open ${BRAND.name} in your browser to sign in to ${service.name}. In T3's window it cannot finish.`);
       await work(service.id, async () => {
         const started = await api.startOAuth(service.id);
         if (!alive.current) return;

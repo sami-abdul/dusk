@@ -1,6 +1,6 @@
 import { BRAND, type AccessState, type PhoneCodeFate, type PhoneCodeResponse, type SignInRequest } from '@dusk/shared';
 import { ApiError, apiFetch } from './api';
-import { isInsideT3, noteSignInT3 } from './inside-t3';
+import { isInsideT3 } from './inside-t3';
 import { NoAnswerError } from './reach';
 
 /** Longer than a slow network takes, so that a lost answer does not hold anybody up for good. */
@@ -51,10 +51,7 @@ export const accessApi = {
   signIn: async (body: SignInRequest) => {
     const inT3 = isInsideT3();
     await ask<{ ok: boolean }>('/api/auth/session', { method: 'POST', body: JSON.stringify(inT3 ? { ...body, browser: 't3' } : body) });
-    if (inT3) {
-      await isKept();
-      noteSignInT3();
-    }
+    if (inT3) await isKept();
     if (body.link || looksLikeCode(body.typed ?? '')) rememberCode();
   },
   state: (signal?: AbortSignal) => ask<AccessState>('/api/access', { signal }),
@@ -68,6 +65,10 @@ export const accessApi = {
   /** Ends the alerts of browsers that signed in before the update. */
   endOldAlerts: () => ask<AccessState>('/api/access/old-alerts', { method: 'DELETE' }),
 };
+
+/** Whether this page is let in by a sign-in in T3's window, which the person's browser does not share. */
+export const isSignedInT3 = async (): Promise<boolean> =>
+  isInsideT3() && accessApi.state().then(({ signIns }) => signIns.some(({ current }) => current), () => false);
 
 /** A random name, for one try to sign in or one message to an agent. `crypto.randomUUID` is missing on a page without https. */
 export const newTryId = (): string =>
