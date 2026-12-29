@@ -6,5 +6,5 @@
 
 ## 2. Proof
 
-- [ ] 2.1 Try it in T3's real desktop app: sign in, load again, restart T3, and end the sign-in.
-- [ ] 2.2 Show there that a page of anybody else gets nothing with it.
+- [x] 2.1 Try it in T3's real desktop app: sign in, load again, restart T3, and end the sign-in.
+- [x] 2.2 Show there that a page of anybody else gets nothing with it.
