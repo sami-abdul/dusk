@@ -65,16 +65,17 @@ function GoesToEnd({ unsent }: { unsent: readonly Unsent[] }) {
     if (ids.length > 0 && !seen.current.includes(ids.at(-1)!)) scrollToEnd();
     seen.current = ids;
   }, [unsent, scrollToEnd]);
-  // The scroller takes a way back that ends where it stood itself for its own, and would not follow the talk any more
+  // The scroller takes a way back that ends where it stood itself for its own, and would not follow the talk any more.
+  // Two pixels beside that place it sees the person, and that they are at the end. A glide would pull against their finger.
   useEffect(() => {
     const view = mark.current?.closest('[role="region"]');
     if (atEnd || !view) return;
     const onScroll = () => {
-      if (view.scrollHeight - view.clientHeight - view.scrollTop < 1) scrollToEnd();
+      if (view.scrollHeight - view.clientHeight - view.scrollTop < 1) view.scrollTop -= 2;
     };
     view.addEventListener('scroll', onScroll, { passive: true });
     return () => view.removeEventListener('scroll', onScroll);
-  }, [atEnd, scrollToEnd]);
+  }, [atEnd]);
   return <span ref={mark} hidden />;
 }
 

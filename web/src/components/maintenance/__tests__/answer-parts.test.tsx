@@ -140,6 +140,9 @@ describe('a question back', () => {
     await call(() => Object.assign(stateForTest().unsent[0], { stopped: true }));
     const again = await partOf({ question }, 'Question');
     expect(optionsOf(again.view()).map((one) => [one['aria-pressed'], one.disabled])).toEqual([[false, false], [false, false]]);
+    // The new answer takes the place of the refused one
+    await click(optionsOf(again.view())[0]);
+    expect(stateForTest().unsent).toMatchObject([{ text: 'Online shop' }]);
   });
 
   it('shows what was picked on another device, and takes no press once the person wrote something else', async () => {

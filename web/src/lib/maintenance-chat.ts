@@ -236,6 +236,8 @@ const taskOnPage = (): Pick<MaintenanceSay, 'saw'> => {
 
 /** Sends words that a button stands for. What is being typed meanwhile stays in the box. */
 export function sayAbout(text: string, about: MaintenanceAbout | null, picks?: MaintenanceSay['picks']): void {
+  // An answer to the same question that was refused has done its part.
+  if (picks) set({ unsent: now().unsent.filter((one) => !(one.stopped && one.picks?.answer === picks.answer)) });
   // A clock that was set back must not change the order.
   const at = Math.max(Date.now(), (now().unsent.at(-1)?.at ?? 0) + 1);
   add({ id: newMaintenanceId(), at, text, about, ...(picks && { picks }), ...taskOnPage() });

@@ -25,10 +25,10 @@ it('says why nothing can be answered now and what helps, in the words of the ser
   expect(planTrouble(plan('away', 'Tidying is off.'))).toEqual({ title: 'Studio Max cannot answer now', line: 'Tidying is off.', press: 'Open Settings' });
 });
 
-it('says in the notice that a task waits to be read, since the notice does not show it', () => {
+it('speaks of no task below in the notice, which does not show it', () => {
   const asks: MaintenanceAnswer = {
     from: 'agent', id: 'a1', to: 'w1', at: '2026-12-24T09:00:00.000Z', state: 'ready', text: 'An agent in T3 would get your words and the task below. Shall it start?',
     task: 'Close NOR-1', done: [], agents: [], opens: [], question: { options: [{ id: 'yes', label: 'Yes, start it', hint: null }], picked: null, open: true },
   };
-  expect(newsWords(asks)).toMatchObject({ line: 'An agent in T3 can start for you. Read its task first.', press: 'Answer' });
+  expect(newsWords(asks)).toMatchObject({ line: 'An agent in T3 would get your words and a task. Shall it start?', press: 'Answer' });
 });
