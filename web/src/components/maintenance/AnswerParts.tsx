@@ -1,8 +1,9 @@
+import { inOneDirection } from '@dusk/shared/t3-sign-ins';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Bot, Check, ChevronRight, CircleAlert, Loader2, RotateCcw, Undo2, X, type LucideIcon } from 'lucide-react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { InlineMarkdown } from '@/components/MarkdownText';
-import { RichContent } from '@/components/rich/RichContent';
+import { AsWritten, RichContent } from '@/components/rich/RichContent';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { failedWords } from '@/lib/access-api';
@@ -121,6 +122,17 @@ function Changes({ answer, onOpen }: { answer: MaintenanceAnswer; onOpen: (to: M
   );
 }
 
+/** What an agent would get, as plain words. Marks stand there as they were written, so that nothing in it is hidden or left out. */
+function Task({ text }: { text: string }) {
+  return (
+    <section aria-label="Task for the agent" data-maintenance-task className="min-w-0 rounded-xl border border-[var(--hairline)] bg-[var(--surface)] px-3 py-2">
+      <p aria-hidden className="mb-0.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">Task for the agent</p>
+      {/* The font draws some signs in a row, such as those that end a comment, as an arrow */}
+      <div className="typeset ci-prose min-w-0 [font-variant-ligatures:none]"><AsWritten text={inOneDirection(text)} /></div>
+    </section>
+  );
+}
+
 /** A question back. One press answers it. */
 function Question({ answer }: { answer: MaintenanceAnswer }) {
   const { options, picked, open } = answer.question!;
@@ -178,7 +190,7 @@ function AgentLine({ agent: { title, state, cardId, threadLink }, onOpen }: { ag
 
 /** An answer of the agent: its words, and under them what was done, what it asks and what it started. */
 export function Answer({ answer, onOpen, onAskAgain }: { answer: MaintenanceAnswer; onOpen: (to: MaintenanceDoor) => void; onAskAgain: (() => void) | null }) {
-  const { state, text, done, question, agents, opens, at } = answer;
+  const { state, text, task, done, question, agents, opens, at } = answer;
   const reads = state === 'reading' || state === 'waits';
   const failed = state === 'failed';
   return (
@@ -191,6 +203,7 @@ export function Answer({ answer, onOpen, onAskAgain }: { answer: MaintenanceAnsw
       ) : <RichContent content={text} />)}
       {done.length > 0 && <Changes answer={answer} onOpen={onOpen} />}
       {agents.map((agent) => <AgentLine key={agent.id} agent={agent} onOpen={onOpen} />)}
+      {task && <Task text={task} />}
       {question && <Question answer={answer} />}
       {opens.length > 0 && (
         <div className="flex flex-wrap gap-1.5">

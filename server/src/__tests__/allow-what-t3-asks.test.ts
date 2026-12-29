@@ -361,7 +361,7 @@ describe('An approval that T3 waits on, over the link', () => {
     const readChat = async () => (await d.call('GET', '/maintenance')).body as MaintenanceChat;
     const tell = async (text: string, about: MaintenanceThing | null = null, picks?: { answer: string; option: string }) => {
       const id = randomUUID();
-      expect(await d.call('POST', '/maintenance/say', { chat: (await readChat()).id, id, text, about, picks, timeZone: 'UTC' })).toMatchObject({ status: 200 });
+      expect(await d.call('POST', '/maintenance/say', { chat: (await readChat()).id, id, text, about, picks, saw: picks?.answer, timeZone: 'UTC' })).toMatchObject({ status: 200 });
       return vi.waitFor(async () => {
         const answer = (await readChat()).messages.find((one): one is MaintenanceAnswer => one.from === 'agent' && one.to === id)!;
         expect(answer.state).toBe('ready');

@@ -2442,6 +2442,28 @@ async function main() {
       await until(`Boolean(document.querySelector('[data-nothing-remembered]'))`, 'the remembered sentence is removed');
       await cdp.click('[data-maintenance-new]', 'New conversation');
       await until(`Boolean(document.querySelector('[data-maintenance-empty]'))`, 'chat emptied');
+      // An answer longer than its window, with the task for an agent at its end.
+      const task = ['Bring the price list up to date:', ...Array.from({ length: 40 }, (_, n) => `- Look at **plant ${n + 1}** <!-- in the shop -->`)].join('\n');
+      const say = Array.from({ length: 40 }, (_, n) => `Line ${n + 1} about the shop.`).join('\n\n');
+      readMaintenance = async () => ({ data: { say, changes: [], look: [], options: [], agent: task, opens: [] } });
+      await cdp.pointerClick('[data-maintenance-box] textarea', 'chat box');
+      await cdp.type('Bring the price list up to date');
+      await cdp.press('Enter');
+      await until(`Boolean(document.querySelector('[data-maintenance-question="open"]'))`, 'the agent asks before it starts one in T3');
+      equal(await js(`document.querySelector('[data-maintenance-task] [data-as-written]').textContent`), task, 'the task stands there as it was written');
+      const inTalk = (selector) => `(() => {
+        const box = document.querySelector('[data-maintenance-chat] [role="region"]').getBoundingClientRect();
+        const it = document.querySelector(${q(`[data-maintenance-chat] ${selector}`)}).getBoundingClientRect();
+        return it.top >= box.top - 1 && it.bottom <= box.bottom + 1;
+      })()`;
+      await until(inTalk('[data-maintenance-question]'), 'the end of a long answer stands in sight');
+      await browser.navigate(synthetic.baseUrl);
+      await until(`Boolean(document.querySelector('[data-maintenance-question="open"]')) && ${inTalk('[data-maintenance-question]')}`, 'the chat opens with its newest line in sight');
+      const { x, y } = await js(`(() => { const box = document.querySelector('[data-maintenance-chat] [role="region"]').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: -20_000 });
+      await until(inTalk('[data-chat-side="out"]'), 'the wheel brings the first words of a long talk into sight');
+      await cdp.click('[data-maintenance-new]', 'New conversation');
+      await until(`Boolean(document.querySelector('[data-maintenance-empty]'))`, 'the long talk emptied');
       await cdp.press('Escape');
       await until(`!document.querySelector('[data-maintenance-chat]')`, 'chat closed');
       synthetic.store.updateCardStatus(target.id, 'done', { resolutionNote: 'smoke_cleanup' });

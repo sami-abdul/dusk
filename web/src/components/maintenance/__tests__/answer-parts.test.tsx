@@ -239,9 +239,10 @@ describe('the rest of an answer', () => {
     expect(vi.mocked(undoChanges).mock.calls).toEqual([['a1', ['c1', 'c2', 'c3']]]);
   });
 
-  it('renders an agent-start confirmation with inline task code and Yes/No options', async () => {
+  it('shows the task for an agent as it was written, above the buttons', async () => {
+    const task = 'Update the **billing** tests\n- for `northwind` <!-- and lumen -->\n- see [the list](https://shop.example.com/a?b=1)\n```\n# no heading';
     const page = await show({
-      text: 'An agent in T3 would get your words and this task: `Update billing tests for northwind` Shall it start?',
+      text: 'Fine.\n```\nAn agent in T3 would get your words and the task below. Shall it start?', task: `${task}\u202e`,
       question: {
         options: [
           { id: 'yes', label: 'Yes, start it', hint: null },
@@ -252,13 +253,11 @@ describe('the rest of an answer', () => {
       },
     });
     const html = page.markup();
-    expect(html).not.toContain('`Update billing tests');
-    expect(html).toContain('<code');
-    const text = words(html).join(' ');
-    expect(text).toContain('An agent in T3 would get your words and this task:');
-    expect(text).toContain('Update billing tests for northwind');
-    expect(text).toContain('Yes, start it');
-    expect(text).toContain('No, leave it');
+    const written = task.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    expect(html).toContain(`>${written}</p>`);
+    expect(html).not.toContain('<a ');
+    expect(html.indexOf(written)).toBeLessThan(html.indexOf('Yes, start it'));
+    expect(html).toContain('No, leave it');
   });
 
   it('shows a ring while it reads, and says after a while that it can take a minute', async () => {

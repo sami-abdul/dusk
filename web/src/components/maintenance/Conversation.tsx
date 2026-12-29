@@ -57,7 +57,8 @@ function AboutTag({ about }: { about: MaintenanceAbout }) {
 /** Whoever sends wants to see it go, wherever they were reading. */
 function GoesToEnd({ newest }: { newest: string | null }) {
   const { scrollToEnd } = useMessageScroller();
-  const seen = useRef(newest);
+  // What stands there when the page opens is at the end already
+  const seen = useRef<string | null>(null);
   useIsoLayoutEffect(() => {
     if (newest && newest !== seen.current) scrollToEnd();
     seen.current = newest;
@@ -154,7 +155,6 @@ function Talk({ messages, unsent, planReady = true, onOpen, onWrite, onGone }: O
           <Button type="button" size="compact" variant="ghost" leadingIcon={X} disabled={delivery.busy} onClick={() => remove(words)}>Remove</Button>
         </OutgoingRow>
       ))}
-      <GoesToEnd newest={unsent.at(-1)?.id ?? null} />
     </>
   );
 }
@@ -163,7 +163,8 @@ function Talk({ messages, unsent, planReady = true, onOpen, onWrite, onGone }: O
 export function Conversation({ messages, unsent, examples, planReady = true, onOpen, onWrite, onGone }: ConversationProps) {
   return (
     <MessageScroller label="Conversation" className="min-h-0 flex-1" viewportClassName="flex flex-col px-3 pb-3">
-      <MessageScrollerContent className="min-h-full flex-1 justify-end" aria-busy={messages.some((one) => one.from === 'agent' && one.state === 'reading')}>
+      {/* It fills the window and grows beyond it. With a base of 0 its rows would stick out at the top, where nothing scrolls to */}
+      <MessageScrollerContent className="flex-[1_0_auto] justify-end" aria-busy={messages.some((one) => one.from === 'agent' && one.state === 'reading')}>
         {messages.length === 0 && unsent.length === 0 ? (
           <Welcome
             examples={examples}
@@ -174,6 +175,7 @@ export function Conversation({ messages, unsent, examples, planReady = true, onO
           />
         ) : <Talk messages={messages} unsent={unsent} planReady={planReady} onOpen={onOpen} onWrite={onWrite} onGone={onGone} />}
       </MessageScrollerContent>
+      <GoesToEnd newest={unsent.at(-1)?.id ?? null} />
       <JumpToLatest />
     </MessageScroller>
   );

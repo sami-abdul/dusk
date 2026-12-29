@@ -7,7 +7,7 @@ import type { InboxCard, MaintenanceAnswer, MaintenanceChat, MaintenanceSay } fr
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MaintenanceAgent } from '../maintenance/agent.js';
 import { maintenancePlan } from '../maintenance/plan.js';
-import type { Reading } from '../maintenance/question.js';
+import { readingValidator, type Reading } from '../maintenance/question.js';
 import { NO_ANSWER, NO_START, NOT_STARTED } from '../services/automation-llm.js';
 import { accountsBench } from './fakes/bench.js';
 
@@ -181,9 +181,10 @@ describe('the maintenance agent', () => {
     });
     const asked = await tell('Close all, also in the tracker. Linear is ours');
     expect(asked).toMatchObject({ done: [], opens: [], question: { options: [{ label: 'Yes, make all 26 and start the agent' }, { label: 'No, leave it' }] } });
-    expect(asked.text).toMatch(/^That would be 26 changes at once\. Close: .* and 17 more\. Remember “Linear is ours”\. An agent in T3 would get your words and this task: `Close the tasks in Linear` Nothing is changed yet\.$/);
+    expect(asked.text).toMatch(/^That would be 26 changes at once\. Close: .* and 17 more\. Remember “Linear is ours”\. An agent in T3 would get your words and the task below\. Nothing is changed yet\.$/);
+    expect(asked.task).toBe('Close the tasks in Linear');
 
-    const done = await tell('Yes, make all 26 and start the agent', { picks: { answer: asked.id, option: asked.question!.options[0].id } });
+    const done = await tell('Yes, make all 26 and start the agent', { picks: { answer: asked.id, option: asked.question!.options[0].id }, saw: asked.id });
     expect(done).toMatchObject({ text: 'All of them are old.', opens: [{ label: 'See the rules', to: { kind: 'settings', id: 'rules' } }] });
     expect(lines(done).slice(24)).toEqual([
       ['Closed', expect.any(String), 'done'], ['Remembered', 'Linear is ours', 'done'],
@@ -322,19 +323,55 @@ describe('the maintenance agent', () => {
     expect(asked.question).toEqual({ options: [{ id: 'o1', label: 'The invoice', hint: null }, { id: 'o2', label: 'The report', hint: 'from Dana' }], picked: null, open: true });
     plan = () => ({ agent: 'Set the task NOR-1 to done', opens: [{ id: 'settings/tidying-plan', label: 'Pick a plan' }, { id: 'nowhere', label: 'Nothing' }] });
     const starts = await tell('The report', { picks: { answer: asked.id, option: 'o2' } });
-    expect(starts).toMatchObject({ text: 'An agent in T3 would get your words and this task: `Set the task NOR-1 to done` Shall it start?', done: [], agents: [] });
+    expect(starts).toMatchObject({ text: 'An agent in T3 would get your words and the task below. Shall it start?', task: 'Set the task NOR-1 to done', done: [], agents: [] });
     // A yes or a no may be typed too, and no plan reads it.
     const before = questions.length;
     expect(await tell(' No. ')).toMatchObject({ text: 'No agent started.', done: [], agents: [], question: null });
     expect((await chat()).messages.find(({ id }) => id === starts.id)).toMatchObject({ question: { open: false, picked: 'no' } });
-    await tell('Set NOR-1 to done');
-    const answer = await tell('yes');
+    const { id: saw } = await tell('Set NOR-1 to done');
+    const answer = await tell('yes', { saw });
     expect(questions).toHaveLength(before + 1);
     expect(starts.opens).toEqual([{ label: 'Pick a plan', to: { kind: 'settings', id: 'tidying-plan' } }]);
     expect([lines(answer), answer.agents]).toEqual([[['No agent started', null, 'refused', 'No computer can start an agent now. Connect one in Settings, or open T3 there.']], []]);
     expect((await chat()).messages.find(({ id }) => id === asked.id)).toMatchObject({ question: { open: false, picked: 'o2' } });
     plan = () => ({});
     expect((await tell('Hm')).text).toBe('I could make nothing of that. Say it in other words.');
+  });
+});
+
+describe('the task for an agent in T3', () => {
+  const TASK = 'Close these two tasks in Linear:\n- NOR-1, the price list\n- NOR-2, the **gift** cards';
+
+  it('takes a yes only from a page that had this task on it, pressed or typed', async () => {
+    plan = () => ({ agent: TASK });
+    const first = await tell('Close both');
+    const asked = await tell('Close both, please');
+    const yes = { answer: asked.id, option: 'yes' };
+    for (const more of [{ picks: yes }, { picks: yes, saw: first.id }, {}, { saw: first.id }]) {
+      expect(await say('Yes', more)).toMatchObject({ status: 409, body: { error: expect.stringContaining('did not show the task') } });
+    }
+    expect((await chat()).messages.at(-1)).toMatchObject({ id: asked.id, task: TASK, question: { open: true } });
+    // It got as far as looking for a computer.
+    expect((await tell('Yes', { picks: yes, saw: asked.id })).done).toMatchObject([{ text: 'No agent started' }]);
+    // Nothing has to be read for a no.
+    await tell('Close both');
+    expect(await tell('no')).toMatchObject({ text: 'No agent started.', done: [] });
+  });
+
+  it('goes along whole with the next words, so that they can want less of it', async () => {
+    plan = () => ({ say: 'Only the team knows.', agent: TASK });
+    await tell('Close both');
+    let before: unknown;
+    plan = (asked) => { before = asked.before; return { agent: 'Close NOR-1 in Linear' }; };
+    expect(await tell('Yes, but only the first')).toMatchObject({ task: 'Close NOR-1 in Linear', question: { open: true } });
+    expect(before).toMatchObject([{ person: 'Close both', task: TASK, options: ['Yes, start it', 'No, leave it'] }]);
+  });
+
+  it('has no sign that nobody sees or that turns the text around, and one that is far too long is refused and not cut', async () => {
+    plan = () => ({ agent: '\u202eClose\u200b NOR-1\r\n\tand \u0007NOR-2\u2066 in Linear\n' });
+    expect((await tell('Close both')).task).toBe('Close  NOR-1\n\tand  NOR-2  in Linear');
+    const agent = 'Close NOR-1. '.repeat(700);
+    expect([readingValidator.safeParse({ ...NOTHING, agent: agent.slice(0, 8_000) }).success, readingValidator.safeParse({ ...NOTHING, agent }).success]).toEqual([true, false]);
   });
 });
 
