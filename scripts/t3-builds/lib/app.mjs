@@ -46,11 +46,11 @@ class T3OnLinux extends T3Server {
   open(args) {
     const run = path.join(this.temp, 'run');
     fs.mkdirSync(run, { recursive: true, mode: 0o700 });
-    if (!this.screen) this.screen = spawn('Xvfb', [DISPLAY, '-screen', '0', '1440x900x24'], { stdio: 'ignore' });
+    if (!this.screen) this.screen = spawn('Xvfb', [DISPLAY, '-screen', '0', '2880x1800x24'], { stdio: 'ignore' });
     const log = fs.openSync(path.join(this.temp, 't3.log'), 'a');
     this.app = spawn(this.program, ['--no-sandbox', ...args], {
       detached: true, stdio: ['ignore', log, log],
-      env: { PATH: process.env.PATH, HOME: this.home, DISPLAY, XDG_CONFIG_HOME: path.join(this.home, '.config'), XDG_RUNTIME_DIR: run, T3CODE_TELEMETRY_ENABLED: 'false' },
+      env: { PATH: process.env.PATH, TZ: process.env.TZ, HOME: this.home, DISPLAY, XDG_CONFIG_HOME: path.join(this.home, '.config'), XDG_RUNTIME_DIR: run, T3CODE_TELEMETRY_ENABLED: 'false' },
     });
   }
 
@@ -100,9 +100,10 @@ export function useInterface(t3, folder) {
 export const sameEachTime = (text) => String(text).split('\n')[0].replace(/\b[\w-]*\d[\w-]*\b/g, '#').replace(/\s+/g, ' ').slice(0, 300);
 
 /** Starts the app and gives back its window, past T3's welcome. `red` fills with every error the window reports from its start on. */
-export async function openWindow(t3, { tools, width = 1440, height = 900 }) {
+export async function openWindow(t3, { tools, width = 1440, height = 900, scale = 1 }) {
   const { chromium } = createRequire(path.join(tools, 'package.json'))('playwright-core');
-  t3.open([`--remote-debugging-port=${PORT}`]);
+  // The frame of the page is a program of its own, which takes its sharpness from the app alone.
+  t3.open([`--remote-debugging-port=${PORT}`, ...(scale === 1 ? [] : [`--force-device-scale-factor=${scale}`])]);
   let browser;
   let page;
   for (const until = Date.now() + 120_000; !page;) {
@@ -129,6 +130,6 @@ export async function openWindow(t3, { tools, width = 1440, height = 900 }) {
     await page.getByRole('button', { name: /skip|not now|continue|start|done/i }).last().click({ timeout: 4_000 }).catch(() => page.evaluate(() => { location.hash = '#/'; }));
     await sleep(1_500);
   }
-  if (process.platform === 'linux') await session.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }).catch(() => {});
+  if (process.platform === 'linux') await session.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scale, mobile: false }).catch(() => {});
   return { page, red, session, close: async () => { await browser.close().catch(() => {}); await t3.stop(); } };
 }

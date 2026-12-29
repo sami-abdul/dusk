@@ -74,11 +74,11 @@ export const conversation = [
   said('agent', CARDS[0].asked, DATABASE, `${id(CARDS[0].thread)}-ask`),
 ];
 
-/** Puts them into a Dusk that `bootSyntheticApp` started. `newest` is one more, which came just now. */
-export function fillWithCards({ store, tmpRoot }, { newest } = {}) {
-  const cards = newest ? [newest, ...CARDS] : CARDS;
-  store.db.exec('DELETE FROM cards');
-  cards.map(card).forEach((one) => store.upsertCard(one));
+/** Puts them into a Dusk that `bootSyntheticApp` started. `newest` is one more, which comes now and is told of. */
+export function fillWithCards({ store, sync, tmpRoot }, { newest } = {}) {
+  const cards = newest ? [{ ...newest, asked: now - Date.now() }, ...CARDS] : CARDS;
+  if (!newest) store.db.exec('DELETE FROM cards');
+  const [first] = (newest ? cards.slice(0, 1) : cards).map((one, place) => store.upsertCard(card(one, place)));
   store.replaceWorkstreams(cards.map(({ thread, workspace = 'ws-alpha', asked }) => ({
     ...link(id(thread)), id: `ws_${id(thread)}`, workspace, title: thread, status: 'needs_you',
     activeProvider: 'claude', activeModel: 'claude-opus-5-5', activeOptions: { effort: 'high' }, lane: 'unknown',
@@ -90,6 +90,9 @@ export function fillWithCards({ store, tmpRoot }, { newest } = {}) {
     fiveHourResetsAt: null, sevenDayResetsAt: null, runs24h: 6, failedRuns24h: 0, routingOrder: 1, isLastResort: false, updatedAt: ago(0),
   }]);
   fs.writeFileSync(path.join(tmpRoot, 'bin', 'threads.json'), JSON.stringify({ [id(CARDS[0].thread)]: conversation }));
+  if (!newest) return;
+  sync.emitSnapshot();
+  sync.notifyCards([first.card]);
 }
 
 /** Said before that Dusk starts. */

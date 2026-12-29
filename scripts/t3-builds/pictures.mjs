@@ -21,8 +21,20 @@ import { readName } from './lib/rules.mjs';
 const MOST = 650_000;
 const [version, built, out = path.join(import.meta.dirname, 'pictures')] = process.argv.slice(2);
 fs.mkdirSync(out, { recursive: true });
+/** What the person did in T3 before. The last one is open when the notice comes. */
+const THREADS = [
+  { title: 'Total of the January invoices', project: 'Invoices', text: 'Add up the January invoices.', answer: 'The total is right. Two invoices had the wrong date, and both are corrected.' },
+  { title: 'Shorter words for the start page', project: 'Website', text: 'Make the first paragraph of the start page shorter.', answer: 'It has 28 words now, from 61.' },
+  { title: 'Links in the footer', project: 'Website', text: 'Some links in the footer lead nowhere. Mend them, and check the rest of the page.',
+    answer: ['Four links led to pages that have moved. They work again:', '', '- Delivery', '- Returns', '- Opening hours', '- Contact', '', 'I opened every other link on the page as well, and all of them work.'].join('\n') },
+];
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 't3-pictures-'));
 
+// Mid-morning, whatever the hour: the times in the pictures are a person's, and Dusk tells of nothing at night.
+const ahead = (46 - new Date().getUTCHours()) % 24 - 12;
+process.env.TZ = `Etc/GMT${ahead > 0 ? '-' : '+'}${Math.abs(ahead)}`;
+// T3 shows the name of the computer beside each thread.
+if (process.env.GITHUB_ACTIONS) execFileSync('sudo', ['hostname', 'laptop']);
 nameWorkspaces();
 const dusk = await bootSyntheticApp();
 fillWithCards(dusk);
@@ -31,7 +43,8 @@ const t3 = await getApp(version, temp);
 // T3 has threads of its own first, so that its sidebar looks as it does for a person.
 let open = await openWindow(t3, { tools: process.env.TOOLS });
 await t3.addAgent(process.execPath);
-const threads = await t3.content('done', 'one-ask', 'settled');
+let thread;
+for (const { answer, ...one } of THREADS) thread = await t3.thread({ ...one, steps: [{ say: answer }] });
 const { environmentId } = await t3.identity();
 await open.close();
 
@@ -40,7 +53,7 @@ fs.mkdirSync(folder);
 execFileSync('tar', ['-xzf', path.join(built, fs.readdirSync(built).find(readName)), '-C', folder]);
 fs.writeFileSync(path.join(folder, 'companion.json'), JSON.stringify({ address: dusk.baseUrl, key: 'made-up' }));
 useInterface(t3, folder);
-open = await openWindow(t3, { tools: process.env.TOOLS });
+open = await openWindow(t3, { tools: process.env.TOOLS, scale: 2 });
 const { page, session } = open;
 
 async function look(dark) {
@@ -63,25 +76,22 @@ async function goToDusk() {
   await page.locator(`button[aria-label^="${APP}"]`).first().click();
   for (let i = 0; i < 60 && !inside(); i++) await sleep(250);
   await inside().locator('[data-queue-row]').first().waitFor({ timeout: 20_000 });
+  await inside().locator('[data-chat-row]').first().waitFor({ timeout: 20_000 });
 }
 
 try {
   await look(false);
   await goToDusk();
   await take('needs-you');
-  await inside().locator('[data-queue-row]', { hasText: 'Shop database' }).first().click();
-  await inside().locator('[data-chat-row]').first().waitFor({ timeout: 20_000 });
-  await take('card');
   await look(true);
   await take('dark');
 
   // A new request while the person reads a thread.
   await look(false);
-  await page.evaluate((hash) => { location.hash = hash; }, `#/${environmentId}/${threads.done}`);
+  await page.evaluate((hash) => { location.hash = hash; }, `#/${environmentId}/${thread}`);
   await sleep(2_000);
-  const before = await page.locator('body').innerText();
-  fillWithCards(dusk, { newest: { ...CARDS[2], thread: 'Newsletter', asked: 0, priority: 'high', items: [{ ask: 'Which subject line for the newsletter?', answer: 'The short one' }] } });
-  await page.waitForFunction((old) => document.body.innerText !== old && /Newsletter|subject line/.test(document.body.innerText), before, { timeout: 60_000 });
+  fillWithCards(dusk, { newest: { ...CARDS[2], thread: 'Newsletter', priority: 'high', items: [{ ask: 'Which subject line for the newsletter?', answer: 'The short one' }] } });
+  await page.getByText('Newsletter').first().waitFor({ timeout: 30_000 });
   await take('notice');
 } finally {
   await page.screenshot({ path: path.join(temp, 'last.png') }).catch(() => {});

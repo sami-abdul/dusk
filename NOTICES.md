@@ -158,6 +158,14 @@ An install fetches them from npm, and the command that sets dictation up fetches
 
 - Files: `docs/inbox.webp`
 
+### The pictures of T3 Code's window
+
+`scripts/t3-builds/pictures.mjs` takes them, with made-up people and projects, in the app of T3 Code with its interface around the page.
+
+- Licence: MIT License. Copyright (c) 2026 T3 Tools Inc.
+- Source: <https://github.com/pingdotgg/t3code>
+- Files: `scripts/t3-builds/pictures/`
+
 ## Licence texts
 
 ### MIT License

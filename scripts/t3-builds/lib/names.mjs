@@ -15,9 +15,8 @@ export const UNOFFICIAL = `${APP} is unofficial. It is not affiliated with, endo
 const PICTURES = path.join(CODE, 'scripts', 't3-builds', 'pictures');
 /** What each picture shows, for people who do not see it. */
 const SHOWS = {
-  'needs-you': `${APP} in the window of T3's desktop app: the list of requests that wait for the person`,
+  'needs-you': `${APP} in the window of T3's desktop app: the requests that wait for the person, and one of them opened with its questions`,
   notice: 'A thread is open in T3, and a notice says that an agent needs an answer',
-  card: `One request opened in ${APP}, with what the agent wrote and a box for the answer`,
   dark: `${APP} in T3's window with T3's dark look`,
 };
 
