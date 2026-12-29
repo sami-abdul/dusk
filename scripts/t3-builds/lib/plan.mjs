@@ -1,7 +1,7 @@
 /** What T3 has published, asked of T3's own repository, and from it what a run is to make. */
 import { execFileSync } from 'node:child_process';
 import { fingerprint } from '../../lib/inside-t3-pieces.mjs';
-import { t3Files } from './github.mjs';
+import { t3Files, withoutMachine } from './github.mjs';
 import { T3 } from './names.mjs';
 import { candidates, isNightly, isVersion, NIGHTLIES, versionsIn } from './rules.mjs';
 
@@ -39,5 +39,6 @@ export async function planNow(list, { VERSION, NUMBER, GITHUB_SHA }) {
   return {
     parts: fingerprint(), dusk: GITHUB_SHA, stay: released.filter(isNightly),
     builds: VERSION ? [{ t3: VERSION, n: Number(NUMBER), commit: commits.get(VERSION) }] : [],
+    idle: VERSION ? await withoutMachine() : [],
   };
 }

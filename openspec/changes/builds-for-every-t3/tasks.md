@@ -23,3 +23,7 @@
 - [x] 5.4 The list heals by itself: only true entries count, and the next looks build what is missing.
 - [x] 5.5 An archive goes only when it was replaced over an hour ago or is a nightly beyond the newest 20.
 - [x] 5.6 Three tries count before the first release, a person's file is never deleted, no address in the issue leads anywhere, and the text of the GPL is in each archive.
+
+## 6. The first runs
+- [x] 6.1 A step that GitHub had no machine for does not count, and the next look starts the version again.
+- [ ] 6.2 The release holds every stable version and the newest nightlies, and a stranger's install works.

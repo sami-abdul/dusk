@@ -1,8 +1,8 @@
 /** What the workflow asks of GitHub and tells it, for the repository it runs in. */
 import { T3, TAG } from './names.mjs';
-import { isOurs, readRun } from './rules.mjs';
+import { isOurs, noMachine, readRun } from './rules.mjs';
 
-const { GITHUB_API_URL = 'https://api.github.com', GITHUB_REPOSITORY, GITHUB_TOKEN } = process.env;
+const { GITHUB_API_URL = 'https://api.github.com', GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_TOKEN } = process.env;
 
 async function ask(url, { method = 'GET', body, type = 'application/json', accept = 'application/vnd.github+json', missing = false } = {}) {
   for (let tries = 4; ; tries--) {
@@ -60,6 +60,9 @@ const RUNS = `${GITHUB_REPOSITORY}/actions/workflows/t3-build.yml`;
 export const underWay = async (branch) => (await api(`${RUNS}/runs?branch=${encodeURIComponent(branch)}&per_page=100`)).workflow_runs
   .filter((one) => one.status !== 'completed').map((one) => readRun(one.display_title)).filter(Boolean);
 export const startRun = (branch, inputs) => api(`${RUNS}/dispatches`, { method: 'POST', body: { ref: branch, inputs } });
+
+/** The jobs of this run that never began, since GitHub had no machine for them. It gives up after about a quarter of an hour, on a Mac above all. */
+export const withoutMachine = async () => noMachine((await api(`${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100`)).jobs);
 
 /** What `builds.json` in the release says now, or null while there is none. When GitHub does not give it out, that is an error and no answer. */
 export async function listNow(gh, release) {
