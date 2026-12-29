@@ -150,13 +150,14 @@ export function T3Row({ tabs, onGo, groups, chosenGroup, onGroup, reconnecting, 
   inert: boolean;
 }) {
   // With the tabs in it, only a wide row has room for words on its buttons.
+  const slim = useMediaQuery('(max-width: 720px)') && tabs !== null;
   const roomy = useMediaQuery(tabs ? '(min-width: 1040px)' : '(min-width: 720px)');
   return (
-    <header data-t3-row inert={inert || undefined} className="t3-row flex shrink-0 items-center gap-1 px-2">
+    <header data-t3-row inert={inert || undefined} className={cn('t3-row flex shrink-0 items-center', slim ? 'px-1' : 'gap-1 px-2')}>
       {tabs && <Tabs tabs={tabs} onGo={onGo} />}
-      {tabs && groups.length > 0 && <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-[var(--hairline-strong)] max-[720px]:hidden" />}
+      {tabs && !slim && groups.length > 0 && <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-[var(--hairline-strong)]" />}
       {groups.length > 0 && <Groups groups={groups} chosen={chosenGroup} onChoose={onGroup} />}
-      <span className="ml-auto flex shrink-0 items-center gap-0.5 pl-2 max-[720px]:gap-0 max-[720px]:pl-0">
+      <span className={cn('ml-auto flex shrink-0 items-center', !slim && 'gap-0.5 pl-2')}>
         {reconnecting && (
           <span data-reconnecting className="mr-1 inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--u-high-soft)] px-2 py-0.5 text-[10.5px] text-[var(--u-high-ink)]">
             <span className="ci-breathe size-1.5 rounded-full bg-[var(--u-high)]" />
@@ -182,7 +183,8 @@ export function T3Row({ tabs, onGo, groups, chosenGroup, onGroup, reconnecting, 
         <TidyNowButton {...tidyNow} iconOnly={!roomy} variant="ghost" data-tidy-now />
         <MaintenanceButton variant="ghost" />
         {small}
-        <Phone {...phone} />
+        {/* Settings has a part for the phone too. */}
+        <Phone {...phone} show={phone.show && !slim} />
       </span>
     </header>
   );
