@@ -47,7 +47,8 @@ try {
   const { entries } = JSON.parse(fs.readFileSync(path.join(made, PAPERS[0]), 'utf8'));
   const bare = entries.filter((one) => !one.noticeText?.trim());
   if (!entries.length || bare.length) throw new Error(`The licenses of the packages are not all there. ${bare.map((one) => one.name).join(', ')}`);
-  const tells = naming(made, [folder, os.homedir()]);
+  // Not the home folder: packages bring parts that their makers built on a machine of GitHub's too, with that name in them.
+  const tells = naming(made, [folder, CODE]);
   if (tells.length) throw new Error(`A path of the machine is in ${tells.slice(0, 5).join(', ')}.`);
 
   const file = path.join(out, nameOf(t3, n));
