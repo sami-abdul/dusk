@@ -32,7 +32,7 @@ import { Button } from '@/components/ui/button';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useDayClock } from '@/hooks/useDayClock';
 import { useFinger } from '@/hooks/useMediaQuery';
-import { usePhoneLayout } from '@/hooks/usePhoneLayout';
+import { TWO_QUERY, usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useSteadyPlaces } from '@/hooks/useSteadyPlaces';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { isPutAway, moveCards } from '@/lib/card-moves';
@@ -363,7 +363,7 @@ export function InboxView({
   const [missingJumpCardId, setMissingJumpCardId] = useState<string | null>(null);
   const [isLargeViewport, setIsLargeViewport] = useState(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(min-width: 1024px)').matches
+      ? window.matchMedia(TWO_QUERY).matches
       : true
   );
   const rootRef = useRef<HTMLDivElement>(null);
@@ -406,7 +406,7 @@ export function InboxView({
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia('(min-width: 1024px)');
+    const mq = window.matchMedia(TWO_QUERY);
     const onChange = () => setIsLargeViewport(mq.matches);
     onChange();
     mq.addEventListener('change', onChange);

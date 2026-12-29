@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
+import { PHONE_QUERY, THREE_QUERY, TWO_QUERY } from '@/hooks/usePhoneLayout';
 
 /**
  * How much room the screen has. `wide`: three columns. `folded`: people and conversation, and the
@@ -11,8 +11,8 @@ export type CommsLayout = 'wide' | 'folded' | 'single' | 'phone';
 /** The first one that fits. */
 const STEPS: readonly [CommsLayout, string][] = [
   ['phone', PHONE_QUERY],
-  ['wide', '(min-width: 1280px)'],
-  ['folded', '(min-width: 1024px)'],
+  ['wide', THREE_QUERY],
+  ['folded', TWO_QUERY],
 ];
 
 const canMatch = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function';

@@ -19,7 +19,7 @@ const NEVER: QuietHoursConfig = { enabled: false, start: '22:00', end: '08:00', 
 const NIGHT: QuietHoursConfig = { enabled: true, start: '22:00', end: '08:00', timezone: 'UTC' };
 
 /** An open page, and what it says to an alert. One without an answer is on a device that sleeps. */
-type OpenPage = Partial<Omit<PageAlertAnswer, 'id'>> & { since?: number; asleep?: boolean };
+type OpenPage = Partial<Omit<PageAlertAnswer, 'id'>> & { since?: number; asleep?: boolean; computer?: string | null };
 
 const cardOf = (id: string, over: Partial<InboxCard> = {}): InboxCard => ({
   id, fingerprint: id, kind: 'decision', status: 'open', priority: 'normal', basePriority: 'normal', title: `Ask ${id}`, summary: 'Pick a date',
@@ -51,9 +51,9 @@ describe('open pages', () => {
       send: (_event, payload) => {
         const round = { alert: payload as PageAlert, verdicts: [] as PageAlertVerdict[] };
         told.push(round);
-        open.forEach(({ since: _since, asleep, ...says }, index) => {
+        open.forEach(({ since: _since, asleep, computer = null, ...says }, index) => {
           if (asleep) return;
-          void push.openPages.answer({ id: round.alert.id, browser: `window-${index}`, inUse: false, sound: 'off', ...says })
+          void push.openPages.answer({ id: round.alert.id, browser: `window-${index}`, inUse: false, sound: 'off', ...says }, computer)
             .then((verdict) => { round.verdicts[index] = verdict; });
         });
       },
@@ -298,6 +298,63 @@ describe('open pages', () => {
       expect(told.map(({ verdicts }) => verdicts[0].sound)).toEqual(['play', null]);
       // Nothing rang on the phone the first time, so it does now.
       expect(sent.map(({ silent }) => silent)).toEqual([false]);
+    });
+  });
+
+  describe('and the window of T3 on the same computer', () => {
+    /** The browser is signed up on the computer that Dusk runs on, the phone on another. */
+    beforeEach(() => {
+      signUp(LAPTOP);
+      store.savePushSubscription({ endpoint: PHONE, p256dh: 'key', auth: 'auth', letInAs: { kind: 'session', value: 'one' }, computer: '100.64.0.9' });
+    });
+    const inT3 = (over: OpenPage = {}): OpenPage => ({ browser: 'in-t3', inT3: true, computer: 'this', ...over });
+
+    it('is told that a browser there gets the notification, and tells itself where none does', async () => {
+      open = [inT3()];
+      await alertFor(cardOf('a'));
+      expect(told[0].verdicts).toEqual([{ due: ['a'], sound: null, notified: true }]);
+      expect(sent.map(({ to }) => to).sort()).toEqual([LAPTOP, PHONE]);
+
+      // The phone is another device, also when nobody can say which computer the window is on.
+      for (const computer of ['192.168.1.20', null]) {
+        open = [inT3({ computer })];
+        await alertFor(cardOf(`b-${computer}`));
+        expect(told.at(-1)!.verdicts, String(computer)).toEqual([{ due: [`b-${computer}`], sound: null, notified: false }]);
+      }
+      open = [inT3({ computer: '100.64.0.9' })];
+      await alertFor(cardOf('c'));
+      expect(told.at(-1)!.verdicts[0].notified).toBe(true);
+    });
+
+    it('keeps the notification from the browser there while the person works in it, and from no other device', async () => {
+      open = [inT3({ inUse: true })];
+      await alertFor(cardOf('a'));
+      expect(sent.map(({ to }) => to)).toEqual([PHONE]);
+      // A page in a browser speaks for its own browser alone.
+      open = [{ browser: 'another', inUse: true, computer: 'this' }];
+      await alertFor(cardOf('b'));
+      expect(sent.slice(1).map(({ to }) => to).sort()).toEqual([LAPTOP, PHONE]);
+    });
+
+    it('stays quiet while the person works in a browser there that is not signed up', async () => {
+      store.db.exec('DELETE FROM push_subscriptions');
+      open = [inT3(), { browser: 'another', inUse: true, computer: 'this' }];
+      await alertFor(cardOf('a'));
+      expect(told[0].verdicts.map(({ notified }) => notified)).toEqual([true, false]);
+      open = [inT3(), { browser: 'another', inUse: true, computer: '100.64.0.9' }];
+      await alertFor(cardOf('b'));
+      expect(told[1].verdicts.map(({ notified }) => notified)).toEqual([false, false]);
+    });
+
+    it('rings as one with the browser there', async () => {
+      open = [inT3({ sound: 'ready' }), { browser: LAPTOP, sound: 'ready', computer: 'this' }, { browser: PHONE, sound: 'ready', computer: '100.64.0.9' }];
+      await alertFor(cardOf('a'));
+      expect(sounds()).toEqual(['play', null, 'play']);
+    });
+
+    it('takes a browser that this computer let in before that was kept for one on it', () => {
+      store.db.exec('UPDATE push_subscriptions SET computer = NULL');
+      expect(store.listPushSubscriptions().map(({ endpoint, computer }) => [endpoint, computer])).toEqual([[LAPTOP, 'this'], [PHONE, null]]);
     });
   });
 

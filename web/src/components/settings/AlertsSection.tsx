@@ -10,6 +10,7 @@ import { Button, type ButtonProps } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { useBrowserAlerts } from '@/hooks/useBrowserAlerts';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
+import { alertPlace } from '@/lib/alert-words';
 import { alertsApi, holdsAlertPatch } from '@/lib/alerts-api';
 import { api, ApiError, failureText } from '@/lib/api';
 import type { DashboardSnapshot } from '@/lib/types';
@@ -232,7 +233,7 @@ export function AlertsSection({
 
       <div className="divide-y divide-[var(--hairline)] border-t border-[var(--hairline)]">
         <Row
-          title="In this browser"
+          title={`In ${alertPlace()}`}
           text={
             <span data-alert-state={browser.state}>
               {browser.text}

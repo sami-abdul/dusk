@@ -1,6 +1,7 @@
 import { BRAND } from '@dusk/shared/brand';
 import type { FullDiskAccessHelp, WhatsAppSelection, WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
 import { onDuskComputer, type ToolWords } from '../connectors/tool-words';
+import { isInsideT3 } from '@/lib/inside-t3';
 
 /*
  * What the WhatsApp panel says in each state. The server reports only facts: whether the page is open
@@ -46,7 +47,8 @@ export function stateWords(status: Pick<WhatsAppStatusResponse, 'state' | 'selec
   const mac = macWords(here);
   const chosen = hasPicks(status.selection);
   const kept = chosen ? ['The chats you chose are kept.'] : [];
-  const openWhatsApp: NextStep = here ? { text: 'Open WhatsApp', href: 'whatsapp://' } : CHECK;
+  // T3's window opens no other app.
+  const openWhatsApp: NextStep = here && !isInsideT3() ? { text: 'Open WhatsApp', href: 'whatsapp://' } : CHECK;
   switch (status.state) {
     case 'not_mac':
       return {

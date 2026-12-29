@@ -5,7 +5,7 @@ import { useSoundHeld } from '@/hooks/useSoundHeld';
 import { chooseAlerts, chosenAlerts, useAlertChoice, type AlertChoice } from '@/lib/alert-choice';
 import { playSound } from '@/lib/alert-sound';
 import {
-  alertLimitAction, alertLimitText, alertStateText, asks, lastRefused, noAnswer, noSound, noTest, notChanged, notTurnedOff, notTurnedOn, SIGNS_UP,
+  alertLimitAction, alertLimitText, alertsInT3Text, alertStateText, asks, lastRefused, noAnswer, noSound, noTest, notChanged, notTurnedOff, notTurnedOn, SIGNS_UP,
   TEST_SENT, testCame, testLate, testRefused, type AlertMessage, type BrowserAlertState,
 } from '@/lib/alert-words';
 import { alertsApi } from '@/lib/alerts-api';
@@ -13,6 +13,7 @@ import { useAgainWhenBack } from '@/lib/away';
 import {
   alertsTurnedOff, alertsWanted, awaitTestAlert, giveSignUp, madeWithKey, rememberTurnedOff, rememberWanted, signUp, signUpAnew,
 } from '@/lib/browser-push';
+import { isInsideT3, useT3Window } from '@/lib/inside-t3';
 import { thisDevice } from '@/lib/this-device';
 import type { DashboardSnapshot } from '@/lib/types';
 
@@ -78,8 +79,32 @@ async function testHere(sub: PushSubscription | null, rings = false): Promise<Ou
   }
 }
 
+type BrowserAlertsHere = ReturnType<typeof useOwnAlerts>;
+
+/** The same for T3's window. It shows the notices itself, so nobody signs up and nobody has to say yes. */
+function useAlertsInT3(): BrowserAlertsHere {
+  const { there } = useT3Window();
+  const choice = useAlertChoice() ?? 'notices';
+  const soundHeld = useSoundHeld(choice === 'sound');
+  const [message, setMessage] = useState<AlertMessage | null>(null);
+  const play = async () => setMessage((await playSound()) ? null : noSound());
+  const nothing = async () => {};
+  return {
+    choice, state: 't3', stopped: false, text: alertsInT3Text(choice, there?.draws.includes('notices') ?? false), limit: null, again: null, busy: null,
+    message, soundHeld, check: nothing, turnOn: nothing, sendTest: nothing, play,
+    choose: (next) => {
+      chooseAlerts(next);
+      setMessage(null);
+      // The press lets this page play sounds, so the person hears what they chose.
+      if (next === 'sound' && choice !== 'sound') void playSound();
+    },
+  };
+}
+
 /** The choice of this browser, what it leads to here, and what keeps it from more. */
-export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], renewed?: RenewedAlerts) {
+export const useBrowserAlerts: typeof useOwnAlerts = (...args) => (isInsideT3() ? useAlertsInT3() : useOwnAlerts(...args));
+
+function useOwnAlerts(pushStatus: DashboardSnapshot['pushStatus'], renewed?: RenewedAlerts) {
   const { vapidPublicKey, subscriptionCount, refusal } = pushStatus;
   // The page is giving the server this browser's sign-up again. Until then the answer would be old.
   const renewing = renewed?.renewing ?? false;

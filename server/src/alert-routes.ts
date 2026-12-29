@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { BRAND } from '@dusk/shared/brand';
 import { pageAlertAnswerSchema } from '@dusk/shared/schemas';
+import { computerOf } from './access/where-from.js';
 import type { Store } from './db.js';
 import { alertSettingsInForce, applyPersonZone, type OnboardingAwarePushService } from './onboarding/apply.js';
 import type { OnboardingStore } from './onboarding/store.js';
@@ -39,7 +40,7 @@ export function registerAlertRoutes(app: FastifyInstance, deps: AlertRouteDeps):
   });
 
   /** What an open page says to the `alert` event. It hears what to do once all of them answered. */
-  app.post('/api/alerts/page', (req) => push.openPages.answer(pageAlertAnswerSchema.parse(req.body)));
+  app.post('/api/alerts/page', (req) => push.openPages.answer(pageAlertAnswerSchema.parse(req.body), computerOf(req)));
 
   /** Every open page asks this again whenever it is let in, so the answer holds no state. */
   app.post('/api/push/subscribe', async (req, reply) => {
@@ -57,6 +58,7 @@ export function registerAlertRoutes(app: FastifyInstance, deps: AlertRouteDeps):
       auth: body.keys.auth,
       userAgent: req.headers['user-agent'] ?? null,
       letInAs: await letInAs(req),
+      computer: computerOf(req),
       sound: body.sound,
     });
     if (changed) sync.announce();

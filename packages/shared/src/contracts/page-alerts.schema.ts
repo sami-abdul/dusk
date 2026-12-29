@@ -14,4 +14,5 @@ export const pageAlertAnswerSchema = z.object({
   browser: z.string().min(1).max(2000),
   inUse: z.boolean(),
   sound: z.enum(PAGE_SOUNDS),
+  inT3: z.boolean().optional(),
 }) satisfies z.ZodType<PageAlertAnswer>;

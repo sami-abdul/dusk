@@ -16,6 +16,8 @@ const NOTHING: PageAlertVerdict = { due: [], sound: null, notified: false };
 
 /** What a page said, and the way to tell it what comes of it. */
 interface Said extends PageAlertAnswer {
+  /** The computer that the page is open on, or null where nobody can say. */
+  computer: string | null;
   decide: (verdict: PageAlertVerdict) => void;
 }
 
@@ -55,10 +57,14 @@ export class PageAlerts {
   private readonly rangAt = new Map<string, number>();
   private readonly rang = new Set<string>();
 
-  /** `waits` says whether a card still asks what it asked, `notifies` whether a notification of these cards goes to a browser. */
+  /**
+   * `waits` says whether a card still asks what it asked, `notifies` whether a notification of these cards goes to a browser,
+   * and `signedUpOn` which browsers of a computer get notifications.
+   */
   constructor(
     private readonly waits: (card: Asked) => boolean,
-    private readonly notifies: (browser: string, cards: readonly Asked[]) => boolean
+    private readonly notifies: (browser: string, cards: readonly Asked[]) => boolean,
+    private readonly signedUpOn: (computer: string) => readonly string[]
   ) {}
 
   /** From when the server has pages to tell. */
@@ -102,9 +108,14 @@ export class PageAlerts {
   }
 
   /** A page's answer. A round that is over asks nothing of it. */
-  answer(answer: PageAlertAnswer): Promise<PageAlertVerdict> {
+  answer(answer: PageAlertAnswer, computer: string | null = null): Promise<PageAlertVerdict> {
     if (this.open?.id !== answer.id) return Promise.resolve(NOTHING);
-    return new Promise((decide) => this.open!.hears({ ...answer, decide }));
+    return new Promise((decide) => this.open!.hears({ ...answer, computer, decide }));
+  }
+
+  /** The browsers that a page speaks for: its own, and in T3's window also those of the same computer that get notifications. */
+  private browsersOf({ browser, inT3, computer }: Said): string[] {
+    return inT3 && computer !== null ? [browser, ...this.signedUpOn(computer)] : [browser];
   }
 
   private async run(round: Round): Promise<Heard> {
@@ -117,7 +128,8 @@ export class PageAlerts {
       const due = alerts.flat();
       if (due.length > 0) {
         for (const page of said) {
-          const notified = alerts.every((cards) => this.notifies(page.browser, cards));
+          const browsers = this.browsersOf(page);
+          const notified = alerts.every((cards) => browsers.some((browser) => this.notifies(browser, cards))) || this.isToldBeside(page, said);
           verdicts.set(page, { due: due.map(({ id }) => id), sound: null, notified });
         }
         if (round.mayRing) this.ring(said, due, verdicts);
@@ -125,7 +137,12 @@ export class PageAlerts {
     } finally {
       for (const page of said) page.decide(verdicts.get(page) ?? NOTHING);
     }
-    return { inUse: new Set(said.filter(({ inUse }) => inUse).map(({ browser }) => browser)), answered: said.length > 0 };
+    return { inUse: new Set(said.filter(({ inUse }) => inUse).flatMap((page) => this.browsersOf(page))), answered: said.length > 0 };
+  }
+
+  /** Whether the person works in a browser on the same computer as this page in T3's window. The page there shows the cards. */
+  private isToldBeside({ inT3, computer }: Said, said: readonly Said[]): boolean {
+    return Boolean(inT3) && computer !== null && said.some((other) => !other.inT3 && other.inUse && other.computer === computer);
   }
 
   private async ask(cards: readonly Asked[]): Promise<Said[]> {
@@ -153,12 +170,16 @@ export class PageAlerts {
 
   /**
    * One window of each browser rings: the one the person works in, or else the first that can. None does where they
-   * have the card before their eyes.
+   * have the card before their eyes. T3's window counts as one of the browser on its computer, so only one of them rings.
    */
   private ring(said: readonly Said[], due: readonly Asked[], verdicts: Map<Said, PageAlertVerdict>): void {
     const say = (page: Said, sound: PageAlertVerdict['sound']) => verdicts.set(page, { ...verdicts.get(page)!, sound });
-    for (const browser of new Set(said.map((page) => page.browser))) {
-      const pages = said.filter((page) => page.browser === browser);
+    const browserOf = (page: Said) => {
+      const beside = page.inT3 && page.computer !== null && said.find((other) => !other.inT3 && other.computer === page.computer);
+      return beside ? beside.browser : this.browsersOf(page).at(-1)!;
+    };
+    for (const browser of new Set(said.map(browserOf))) {
+      const pages = said.filter((page) => browserOf(page) === browser);
       const player = pages.find(({ inUse, sound }) => inUse && sound !== 'blocked') ?? pages.find(({ sound }) => sound === 'ready');
       if (player?.sound === 'ready') {
         if (this.takesTurn(browser, due)) say(player, 'play');

@@ -59,18 +59,32 @@
     <meta name="theme-color" content="%BRAND_CANVAS_LIGHT%" />
     <script>
       (function () {
+        var root = document.documentElement;
+        function paint(isDark) {
+          root.classList.toggle('dark', isDark);
+          var m = document.querySelector('meta[name="theme-color"]');
+          if (m) m.setAttribute('content', isDark ? '%BRAND_CANVAS_DARK%' : '%BRAND_CANVAS_LIGHT%');
+        }
         try {
+          var around = window.location.ancestorOrigins;
+          if (window.parent !== window && around && around[0] === '%T3_WINDOW%') {
+            // T3's desktop app has the browser prefer its own light or dark. What T3's window says later comes first:
+            // see web/src/lib/inside-t3.ts.
+            root.setAttribute('data-in-t3', window.matchMedia('(pointer: coarse)').matches ? 'finger' : 'mouse');
+            paint(window.matchMedia('(prefers-color-scheme: dark)').matches);
+            return;
+          }
           // Soft Light is the default. Dark applies only when the operator chose it, or a link asks for it.
           var p = new URLSearchParams(window.location.search).get('theme');
           var s = localStorage.getItem('command-inbox-theme-v2');
-          var isDark = p === 'dark' ? true : p === 'light' ? false : s === 'dark';
-          document.documentElement.classList.toggle('dark', isDark);
-          var m = document.querySelector('meta[name="theme-color"]');
-          if (m) m.setAttribute('content', isDark ? '%BRAND_CANVAS_DARK%' : '%BRAND_CANVAS_LIGHT%');
+          paint(p === 'dark' ? true : p === 'light' ? false : s === 'dark');
         } catch (_) {}
       })();
     </script>
     <style>
+      /* With another scheme than the window around it, a frame is white or black until it is drawn. */
+      [data-in-t3] { color-scheme: light; }
+      [data-in-t3].dark { color-scheme: dark; }
       /* The first thing a slow network shows. The build puts the stylesheet of the app below it, in the body. */
       #boot { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; padding: 1.5rem; background: %BRAND_CANVAS_LIGHT%; color: %BRAND_INK_LIGHT%; font: 1rem/1.5 system-ui, sans-serif; text-align: center; }
       .dark #boot { background: %BRAND_CANVAS_DARK%; color: %BRAND_INK_DARK%; }

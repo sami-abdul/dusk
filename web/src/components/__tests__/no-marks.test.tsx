@@ -18,7 +18,7 @@ import { InboxQueue } from '@/components/inbox/InboxQueue';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { QuestionForm, ToldAnswers } from '@/components/inbox/QuestionForm';
 import { InlineMarkdown, MarkdownText } from '@/components/MarkdownText';
-import { newCardWords } from '@/components/NewCardNotices';
+import { newCardWords } from '@/components/new-card-words';
 import { RulesSection } from '@/components/settings/RulesSection';
 import { GroupPanel } from '@/components/workstreams/GroupPanel';
 import { WorkItems } from '@/components/workstreams/WorkItems';

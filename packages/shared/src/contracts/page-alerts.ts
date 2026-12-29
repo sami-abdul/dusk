@@ -27,6 +27,8 @@ export interface PageAlertAnswer {
   /** The person works in this page now and it shows the card itself, so the system says nothing in this browser. */
   inUse: boolean;
   sound: PageSound;
+  /** The page stands in the window of T3's desktop app. A computer is told once, so what a browser on it gets counts there too. */
+  inT3?: boolean;
 }
 
 /** What a page does, once all of them answered. */
@@ -35,6 +37,9 @@ export interface PageAlertVerdict {
   due: string[];
   /** `play`: this page rings. `missed`: a sound was due, and no page of this browser could play it. */
   sound: 'play' | 'missed' | null;
-  /** A notification of each of them goes to this browser, unless the person works in a page of it. */
+  /**
+   * A notification of each of them goes to this browser, unless the person works in a page of it. For a page in T3's
+   * window: something else on the same computer tells the person.
+   */
   notified: boolean;
 }

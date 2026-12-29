@@ -1,6 +1,8 @@
 import { Volume2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ALERT_CHOICES, type AlertChoice } from '@/lib/alert-choice';
+import { alertPlace } from '@/lib/alert-words';
+import { isInsideT3 } from '@/lib/inside-t3';
 import { cn } from '@/lib/utils';
 
 const NAMES: Record<AlertChoice, string> = { off: 'Off', notices: 'Notifications', sound: 'Notifications with sound' };
@@ -17,7 +19,7 @@ export function AlertChoices({ choice, disabled, held, onChoose, onPlay }: {
 }) {
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <div role="radiogroup" aria-label="Alerts in this browser" className="flex flex-wrap items-center gap-1.5">
+      <div role="radiogroup" aria-label={`Alerts in ${alertPlace()}`} className="flex flex-wrap items-center gap-1.5">
         {ALERT_CHOICES.map((one) => (
           <button
             key={one}
@@ -43,7 +45,7 @@ export function AlertChoices({ choice, disabled, held, onChoose, onPlay }: {
       </Button>
       {held && (
         <p data-sound-held className="basis-full text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-          Your browser holds the sound back until you press something here.
+          {isInsideT3() ? 'T3' : 'Your browser'} holds the sound back until you press something here.
         </p>
       )}
     </div>

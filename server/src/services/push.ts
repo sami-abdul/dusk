@@ -273,7 +273,10 @@ export class PushService {
   private readonly going = new Set<Promise<void>>();
   private isStopped = false;
   /** The open pages, which hear of a card first. */
-  readonly openPages = new PageAlerts((card) => this.stillWaits(card), (browser, cards) => this.notifies(browser, cards));
+  readonly openPages = new PageAlerts(
+    (card) => this.stillWaits(card), (browser, cards) => this.notifies(browser, cards),
+    (computer) => this.devices().filter((sub) => sub.computer === computer).map(({ endpoint }) => endpoint)
+  );
 
   constructor(
     private readonly store: Store,

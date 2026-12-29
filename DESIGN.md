@@ -7,6 +7,7 @@
 - **Soft Velvet Charcoal (`.dark`, by toggle):** canvas `#1A1C1F`, rail `#202226`, surfaces `#24262A` / `#2C2F34` / `#1F2125`, selection `#30333A`, hairlines `rgba(255,255,255,0.09)` and `rgba(255,255,255,0.16)`, ink `#EDEEF0` / `#B4B8C0` / `#848993`, brand `#8FB2EA`.
 - The choice is stored under `command-inbox-theme-v2`. A script in `web/index.html` applies it and sets `theme-color` (`#F7F5F0` light, `#1A1C1F` dark) before the first paint. There is no ambient aura and no third theme.
 - **Shell:** a fog sidebar holds Search (`⌘K`) at the top, 30px navigation rows with rolling counters at the right edge, the filter by group and a utility footer. The work area is one inset rounded card (`rounded-2xl`, 1px hairline, `--surface`). Phones get a top bar and a bottom tab bar.
+- **In T3's window:** T3's desktop app has a side bar and light and dark of its own, so Dusk has neither there. One row of 40px over the page holds the pages as tabs, unless T3 draws them, then the groups as a menu, Search, Tidy now, the maintenance agent and the small buttons. The page fills the frame, without the inset card. List and card stand side by side from 760px of the frame on, three parts from 1044px. `web/src/index.css` moves `md`, `lg` and `xl` for it, only under `[data-in-t3]`. A narrower frame is no phone: it keeps the sizes for a mouse. All notices stand at the top right, under the row and the head of the page.
 
 ## Brand
 

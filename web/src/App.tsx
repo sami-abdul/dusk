@@ -35,6 +35,9 @@ import { DuskLogo } from '@/components/DuskLogo';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
 import { nextAskOf } from '@/components/inbox/card-actions';
+import { T3Row, type RowTab } from '@/components/inside-t3/T3Row';
+import { useAppInT3 } from '@/components/inside-t3/useAppInT3';
+import { cardOfNotice } from '@/components/inside-t3/useT3Notices';
 import { InboxView, type InboxJump } from '@/components/InboxView';
 import { recallList, rememberList } from '@/components/inbox/queue-place';
 import { syncUnsentGroups, useClosedCards } from '@/components/inbox/unsent';
@@ -60,7 +63,7 @@ import { useDayClock } from '@/hooks/useDayClock';
 import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
-import { useFinger } from '@/hooks/useMediaQuery';
+import { useFinger, useMediaQuery } from '@/hooks/useMediaQuery';
 import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { useT3Arrival } from '@/hooks/useT3Arrival';
@@ -85,6 +88,7 @@ import {
 } from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
 import { cardKeysClaimed, decisionDigitsClaimed, isOverlayTarget, isTypingTarget } from '@/lib/key-scope';
+import { isInsideT3, t3Draws, useT3Window } from '@/lib/inside-t3';
 import { keysHere } from '@/lib/keys';
 import { useNewestPage } from '@/lib/newest-page';
 import {
@@ -312,6 +316,9 @@ function hidesEverything(snapshot: DashboardSnapshot, view: ViewId): boolean {
 
 export function App() {
   const phone = usePhoneLayout();
+  /** In the window of T3's desktop app, which has a side bar already and its own light and dark. */
+  const inT3 = isInsideT3();
+  const t3Window = useT3Window();
   /** On a phone the chat lies over everything, so whatever leads somewhere closes it. */
   const uncover = useCallback(() => { if (phone) closeChat(); }, [phone]);
   const [snapshot, setSnapshotRaw] = useState<DashboardSnapshot | null>(null);
@@ -457,7 +464,7 @@ export function App() {
   const inboxSnapshot = useStillOpen(snapshot, setSnapshot);
   useClosedCards(letIn ? inboxSnapshot : null, !sseDisconnected);
   // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
-  const alerts = useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
+  const alerts = useRenewedAlerts(letIn && !sseDisconnected && !inT3 ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
   const onboarding = useOnboardingController({ enabled: letIn });
   const onboardingOpen = onboarding.mode !== null;
@@ -530,7 +537,7 @@ export function App() {
     const param = new URLSearchParams(window.location.search).get('theme');
     return param === 'dark' || param === 'light' ? param : null;
   }, []);
-  const [dark, setDark] = useState(() => {
+  const [ownDark, setDark] = useState(() => {
     if (themeQueryOverride === 'dark') return true;
     if (themeQueryOverride === 'light') return false;
     try {
@@ -540,8 +547,12 @@ export function App() {
       return false;
     }
   });
+  // T3's desktop app has the browser prefer its own light or dark, so also one that says nothing is followed.
+  const preferDark = useMediaQuery('(prefers-color-scheme: dark)');
+  const dark = inT3 ? t3Window.dark ?? preferDark : ownDark;
 
-  useEffect(() => {
+  // Before the page is drawn, so that it does not go over in two steps.
+  useLayoutEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
     const themeMeta = document.querySelector('meta[name="theme-color"]');
     if (themeMeta) themeMeta.setAttribute('content', dark ? THEME_COLOR.dark : THEME_COLOR.light);
@@ -1016,7 +1027,7 @@ export function App() {
     document.title = brandPageTitle(railBadges.inbox.count);
   }, [authRequired, railBadges.inbox.count]);
 
-  const isDesktop = useIsDesktop();
+  const isDesktop = useIsDesktop() || inT3;
   const takeNewest = useNewestPage(inboxBusy || commsBusy, authRequired, () =>
     addressOf(window.location.search, view, shownSection, commsPlace.current)
   );
@@ -1066,6 +1077,30 @@ export function App() {
         />
       );
     });
+  const rowTabs = NAV_ITEMS.map(({ id, label, badge }): RowTab => {
+    const { count, tone } = badge ? railBadges[badge] : { count: 0, tone: 'cobalt' as const };
+    return {
+      id, name: label, count, here: view === id, badge: BADGE_TONE_CLASS[tone], tip: id === 'inbox' ? needsYouBadgeTip(count) : undefined,
+      dot: id === 'workstreams' && snapshot?.workDone ? 'Something is done' : undefined,
+    };
+  });
+  const goTo = (id: string) => {
+    const place = NAV_ITEMS.find((item) => item.id === id);
+    if (place) setView(place.id);
+  };
+  useAppInT3({
+    count: railBadges.inbox.count,
+    away: away !== null,
+    places: letIn && !onboardingOpen ? rowTabs : null,
+    onPress: (press) => {
+      closeWindows();
+      if ('go' in press) goTo(press.go);
+      else if (snapshot) {
+        const card = cardOfNotice(snapshot, press.open);
+        openFromNotice(card, card === press.open ? press.question : undefined);
+      }
+    },
+  });
   const reconnecting = sseDisconnected && !away && !authRequired;
   const cardInView = view === 'inbox' && cardShown && !(chatOpen && phone) ? selectedCardId : null;
   const brand = (
@@ -1109,11 +1144,13 @@ export function App() {
           </Tooltip>
         </>
       )}
-      <Tooltip content={themeWords(dark)}>
-        <Button type="button" size="icon-compact" variant="ghost" aria-label={themeWords(dark)} data-theme-toggle onClick={toggleTheme}>
-          {dark ? <Sun /> : <Moon />}
-        </Button>
-      </Tooltip>
+      {!inT3 && (
+        <Tooltip content={themeWords(dark)}>
+          <Button type="button" size="icon-compact" variant="ghost" aria-label={themeWords(dark)} data-theme-toggle onClick={toggleTheme}>
+            {dark ? <Sun /> : <Moon />}
+          </Button>
+        </Tooltip>
+      )}
       {!authRequired && !touch && (
         <Tooltip content="Keyboard shortcuts" shortcut="?">
           <Button type="button" size="icon-compact" variant="ghost" aria-label="Keyboard shortcuts" onClick={() => setShortcutsOpen(true)}>
@@ -1129,17 +1166,18 @@ export function App() {
       <div data-shell className="ha-shell h-dvh flex-col overflow-hidden text-[var(--ink)] md:flex-row">
         {/* Notices leave the work in view. On a computer they stand in the sidebar, right above its
             foot and as wide as its rows. On a phone they stand over the title bar, or under the head
-            of a card that covers the phone. Hidden while locked. */}
+            of a card that covers the phone. In T3's window, which has no sidebar of ours, they stand
+            at the top right. Hidden while locked. */}
         {!authRequired && (
           <CardGlassToaster
-            side={phone ? 'top' : 'bottom'}
-            align={phone ? 'center' : 'start'}
+            side={phone || inT3 ? 'top' : 'bottom'}
+            align={phone ? 'center' : inT3 ? 'end' : 'start'}
             // 10 px is the room the sidebar keeps free around its rows.
             offset={phone ? (barsCovered || chatOpen ? 68 : undefined) : sidebarFootHeight + 10}
             // A turned device moves them from the top to the bottom. Without `top-auto` the browser's
             // own rule for a popover would hold them at the top. The sidebar is as wide with a larger
             // font, so they are too.
-            className={phone ? undefined : 'top-auto! start-[10px]! w-[216px]!'}
+            className={phone ? undefined : inT3 ? cn('t3-notices', view === 'comms' && 't3-notices-low', chatOpen && 't3-notices-beside') : 'top-auto! start-[10px]! w-[216px]!'}
             maxVisible={noticesAtOnce}
             frontRef={notice}
             onJumpToCard={openFromNotice}
@@ -1147,16 +1185,31 @@ export function App() {
           />
         )}
         {!authRequired && (
-          <NewCardNotices snapshot={snapshot} phone={phone} covered={onboardingOpen} openCardId={cardInView} tallHead={view === 'comms'} chatOpen={chatOpen} onOpen={openFromNotice} />
+          <NewCardNotices snapshot={snapshot} phone={phone || inT3} covered={onboardingOpen} openCardId={cardInView} tallHead={view === 'comms'} chatOpen={chatOpen} onOpen={openFromNotice} />
         )}
 
         <div
           ref={appLayoutRef}
           data-app-layout
           inert={anyOverlayOpen || undefined}
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] md:flex-row"
+          className={cn('flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]', !inT3 && 'md:flex-row')}
         >
-        {isDesktop ? (
+        {inT3 ? !authRequired && (
+          <T3Row
+            tabs={t3Window.settled && !t3Draws('places') ? rowTabs : null}
+            onGo={goTo}
+            groups={groupTabs}
+            chosenGroup={workspaceFilter}
+            onGroup={setWorkspaceFilter}
+            reconnecting={reconnecting}
+            onSearch={() => setPaletteOpen(true)}
+            tidyNow={tidyNowButton}
+            small={utilities}
+            touch={touch}
+            phone={{ show: onboarding.showPill, onDismiss: onboarding.dismissPill }}
+            inert={barsCovered}
+          />
+        ) : isDesktop ? (
           /* Fog sidebar: brand, search, the four destinations, the groups, utilities */
           <aside aria-label="Sidebar" data-sidebar inert={barsCovered || undefined} className="flex w-[236px] shrink-0 flex-col px-2.5 pt-[max(12px,var(--edge-top,env(safe-area-inset-top)))] pb-[max(10px,env(safe-area-inset-bottom))]">
             <div className="flex h-8 shrink-0 items-center px-1.5">{brand}</div>
@@ -1285,7 +1338,7 @@ export function App() {
         )}
 
         {/* The inset workspace: one rounded card the views live in */}
-        <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${isDesktop ? 'pt-[max(8px,var(--edge-top,env(safe-area-inset-top)))] pr-2 pb-[max(8px,env(safe-area-inset-bottom))]' : cn('px-2', authRequired && 'pb-[env(safe-area-inset-bottom)]')}`}>
+        <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${inT3 ? '' : isDesktop ? 'pt-[max(8px,var(--edge-top,env(safe-area-inset-top)))] pr-2 pb-[max(8px,env(safe-area-inset-bottom))]' : cn('px-2', authRequired && 'pb-[env(safe-area-inset-bottom)]')}`}>
           <main className="ha-workspace" data-workspace-surface>
             <HealthStrip
               snapshot={snapshot}
@@ -1531,7 +1584,7 @@ export function App() {
                     onOpenSettings={openSettingsAt}
                     onShowShortcuts={() => setShortcutsOpen(true)}
                     dark={dark}
-                    onToggleTheme={toggleTheme}
+                    onToggleTheme={inT3 ? undefined : toggleTheme}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1655,7 +1708,7 @@ export function App() {
                     pushStatus={snapshot.pushStatus}
                     alerts={alerts}
                     dark={dark}
-                    onToggleTheme={toggleTheme}
+                    onToggleTheme={inT3 ? undefined : toggleTheme}
                     onDone={onboarding.finish}
                   />
                 </Suspense>
