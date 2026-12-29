@@ -371,7 +371,7 @@ describe('The cookie', () => {
       const { cookie } = kept(await inT3());
       // A frame of anybody else in T3's window sends it too.
       for (const site of ['cross-site', 'same-site']) expect(await opens({ ...HERE, cookie, 'sec-fetch-site': site }), site).toBe(403);
-      for (const more of [{}, { 'sec-fetch-site': 'none' }, { 'sec-fetch-site': 'same-origin, cross-site' }]) expect(await opens({ ...HERE, cookie, ...more })).toBe(401);
+      for (const more of [{}, { 'sec-fetch-site': 'none' }, { 'sec-fetch-site': 'same-origin, cross-site' }] as Record<string, string>[]) expect(await opens({ ...HERE, cookie, ...more })).toBe(401);
       expect(await opens({ ...HERE, cookie, 'sec-fetch-site': 'same-origin', origin: 'https://elsewhere.example' })).toBe(403);
       // Nor does the value open anything under the name of the strict one that another site cannot send.
       expect(await opens({ ...OWN_PAGE, cookie: cookie.replace('_in_t3', '_in_t4') })).toBe(401);
