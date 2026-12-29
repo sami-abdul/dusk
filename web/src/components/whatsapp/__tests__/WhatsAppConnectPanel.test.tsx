@@ -67,6 +67,14 @@ describe('WhatsAppPanel', () => {
     expect(fourth).toContain('Copy again');
   });
 
+  it('links to no other app in T3\'s window, which opens none', () => {
+    vi.stubGlobal('window', { parent: {}, location: { ancestorOrigins: ['t3code://app'] } });
+    const open = onStep('open');
+    expect(open).not.toContain('x-apple.systempreferences');
+    expect(open).toContain('It is open');
+    expect(open).not.toContain('Your browser may ask first');
+  });
+
   it('links nowhere on this device when the Mac is another one', () => {
     for (const step of ['open', 'add', 'back']) expect(onStep(step, false)).not.toContain('x-apple.systempreferences');
     expect(onStep('add', false)).toContain(terminal.path);

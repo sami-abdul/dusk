@@ -15,15 +15,16 @@ describe('which computer asks', () => {
     expect(asks('127.0.0.1', { 'x-forwarded-for': '100.64.0.5' })).toBe('this');
   });
 
-  it('is another one by its address in a network of its own', () => {
+  it('is another one by its address in Tailscale, which stays with it', () => {
     vi.spyOn(os, 'networkInterfaces').mockReturnValue({});
-    for (const address of ['100.64.0.9', '192.168.1.20', '10.0.0.3', '172.20.1.1', 'fd7a::9', 'fe80::1']) expect(asks(address), address).toBe(address);
-    expect(asks('::ffff:192.168.1.20')).toBe('192.168.1.20');
+    for (const address of ['100.64.0.9', 'fd7a:115c:a1e0::9']) expect(asks(address), address).toBe(address);
+    expect(asks('::ffff:100.64.0.9')).toBe('100.64.0.9');
     expect(asks('127.0.0.1', { 'x-forwarded-for': '100.64.0.9, 127.0.0.1' })).toBe('100.64.0.9');
   });
 
-  it('is nobody to name over the internet, where one address stands for a whole house', () => {
+  it('is nobody to name in a home network, whose addresses move, or over the internet, where one stands for a whole house', () => {
     vi.spyOn(os, 'networkInterfaces').mockReturnValue({});
+    for (const address of ['192.168.1.20', '10.0.0.3', '172.20.1.1', 'fd12::9', 'fe80::1']) expect(asks(address), address).toBeNull();
     expect(asks('203.0.113.7')).toBeNull();
     expect(asks('127.0.0.1', { 'x-forwarded-for': '203.0.113.7' })).toBeNull();
     // Something passed it on and does not say from where, so it need not be this computer.

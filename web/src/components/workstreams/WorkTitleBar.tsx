@@ -3,6 +3,7 @@ import { LoaderCircle, PanelRight, RefreshCw, Search, X } from 'lucide-react';
 import { Button, TabsItem, useTabSize } from '@/components/comms/controls';
 import { Tabs } from '@/components/ui/tabs';
 import { fullMoment, readWords } from '@/lib/comms-words';
+import { isInsideT3 } from '@/lib/inside-t3';
 import { WORK_TABS, type WorkTab } from '@/lib/workstreams-list';
 import { STANDING_WORDS } from '@/lib/workstreams-words';
 import { tabLabel } from './PanelParts';
@@ -86,7 +87,7 @@ export function WorkTitleBar({
   const freshness = (
     <div data-work-read className="flex min-w-0 items-center gap-0.5">
       {stacked && busy ? busy : checkedAt !== undefined && (
-        <span title={fullMoment(checkedAt) || undefined} className={`min-w-0 truncate text-[12px] leading-[16px] text-[var(--ink-tertiary)] ${stacked ? 'max-[359px]:hidden' : 'max-[1240px]:hidden'}`}>
+        <span title={fullMoment(checkedAt) || undefined} className={`min-w-0 truncate text-[12px] leading-[16px] text-[var(--ink-tertiary)] ${stacked ? 'max-[359px]:hidden' : isInsideT3() ? 'max-[1004px]:hidden' : 'max-[1240px]:hidden'}`}>
           {checking ? 'Reading your tools' : stacked ? readWords(checkedAt, nowMs).replace(/^Last checked /, '') : readWords(checkedAt, nowMs)}
         </span>
       )}

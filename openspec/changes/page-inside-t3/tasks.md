@@ -14,5 +14,5 @@
 
 ## 4. Links, files and proof
 - [x] 4.1 Open web links in the browser.
-- [ ] 4.2 Try each point in T3's real desktop app, in light and dark, at 1024x700, 1280x800 and 1440x900.
+- [x] 4.2 Try each point in T3's real desktop app, in light and dark, at 1024x700, 1280x800 and 1440x900.
 - [x] 4.3 Compare the pages in a browser and on a phone with those before the change, pixel by pixel.

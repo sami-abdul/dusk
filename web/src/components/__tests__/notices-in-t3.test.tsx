@@ -120,6 +120,40 @@ describe('A card that needs the person while T3 shows something else', () => {
     expect(t3.sent).toMatchObject([{ title: 'Pick a', card: 'a' }]);
   });
 
+  it('does not wait for one that never comes, also without a new state', async () => {
+    vi.useFakeTimers();
+    try {
+      cards = [card('a')];
+      await open();
+      vi.mocked(fetch).mockImplementation(async () => new Response(JSON.stringify({ due: ['a', 'b'], sound: null, notified: false }), { headers: { 'content-type': 'application/json' } }));
+      await comes('a', 'b');
+      expect(t3.sent).toEqual([]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_100); });
+      expect(t3.sent).toMatchObject([{ title: 'Pick a', card: 'a' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('goes from this window also after another one struck it off the list', async () => {
+    cards = [card('a')];
+    await open();
+    await comes('a');
+    const [{ id }] = t3.sent;
+    localStorage.setItem('command-inbox-t3-notices', '{}');
+    await turn([card('a', { status: 'done' })]);
+    expect(t3.gone).toEqual([id]);
+  });
+
+  it('stands on the page when the person came back to it while the server was asked', async () => {
+    cards = [card('a')];
+    await open();
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (...asked) => { hidden = false; return answer(...asked); });
+    await comes('a');
+    expect([t3.sent, own.shown.size]).toEqual([[], 1]);
+  });
+
   it('is left to a browser on this computer that gets the notification, also while the page is in view', async () => {
     cards = [card('a')];
     notified = true;

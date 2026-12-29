@@ -33,8 +33,8 @@ export function usePageAlerts(page: PageInView, show: Tell, tellInT3: Tell, coul
   useEffect(() => subscribePageAlerts(({ id, cardIds, days = {} }) => {
     const { shows, covered } = now.current.page;
     const choice = chosenAlerts() ?? 'off';
-    const [inT3, hidden] = [isInsideT3(), document.hidden];
-    const inView = choice !== 'off' && !hidden && !covered;
+    const inT3 = isInsideT3();
+    const inView = choice !== 'off' && !document.hidden && !covered;
     const inUse = inView && document.hasFocus();
     const readsIt = inUse && cardIds.every((id) => shows(id, days[id]));
     const sound = async (): Promise<PageSound> => (choice !== 'sound' || readsIt ? 'off' : (await soundReady()) ? 'ready' : 'blocked');
@@ -44,7 +44,8 @@ export function usePageAlerts(page: PageInView, show: Tell, tellInT3: Tell, coul
       if (verdict.sound === 'play') void playSound().then((rang) => { if (!rang) now.current.couldNotRing(); });
       // In T3's window a browser on the same computer can have told of them, and once is enough.
       if (inT3 && verdict.notified && !inUse) return;
-      if (inT3 && hidden && choice !== 'off' && t3Draws('notices')) now.current.tellInT3(verdict.due, days);
+      // The answer takes up to two seconds, and T3 can show another page by then.
+      if (inT3 && document.hidden && choice !== 'off' && t3Draws('notices')) now.current.tellInT3(verdict.due, days);
       // Out of view the system tells of them. Where it does not, the notice waits for the next look at the page.
       else if (inView || (choice !== 'off' && !covered && !verdict.notified)) now.current.show(verdict.due, days);
       const systemRang = verdict.notified && !inUse && systemRings() !== 'no';

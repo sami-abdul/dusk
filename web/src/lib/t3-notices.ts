@@ -15,6 +15,8 @@ type Shown = Record<string, Asked[]>;
 
 /** The list in a browser that keeps nothing. It lasts as long as the page. */
 let unkept: Shown = {};
+/** The ones that this window sent. Another window can strike them off the list, and only this one can take them back. */
+let mine: Shown = {};
 
 /** Each notice, by its name, with the cards it tells of. */
 export function shownInT3(): Shown {
@@ -35,9 +37,25 @@ export function keepShown(shown: Shown): void {
   }
 }
 
+/** Notes a notice that this window sends. */
+export function noteShown(id: string, asked: Asked[]): void {
+  mine[id] = asked;
+  keepShown({ ...shownInT3(), [id]: asked });
+}
+
+/** Takes back each notice that is over. */
+export function takeBackWhere(isOver: (asked: Asked[]) => boolean): void {
+  const kept = shownInT3();
+  const over = Object.entries({ ...kept, ...mine }).filter(([, asked]) => isOver(asked)).map(([id]) => id);
+  if (over.length === 0) return;
+  for (const id of over) takeNoticeBack(id);
+  const without = (shown: Shown): Shown => Object.fromEntries(Object.entries(shown).filter(([id]) => !over.includes(id)));
+  mine = without(mine);
+  keepShown(without(kept));
+}
+
 /** Takes every notice back, for a page that is not let in any more. */
 export function takeAllBack(): void {
   if (!isInsideT3()) return;
-  for (const id of Object.keys(shownInT3())) takeNoticeBack(id);
-  keepShown({});
+  takeBackWhere(() => true);
 }
