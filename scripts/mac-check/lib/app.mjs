@@ -11,9 +11,15 @@ export const BASE = `http://127.0.0.1:${PORT}`;
 /** The address as the start command prints it. */
 export const ADDRESS = /http:\/\/127\.0\.0\.1:8470/;
 
+/**
+ * Asks Dusk on a connection of its own. Dusk closes one that was not used for 72 seconds, and a minute later macOS
+ * drops it for good. A check that stood still in a long install would ask on that one next, and fail.
+ */
+export const askAnew = (url, { headers, ...more } = {}) => fetch(url, { ...more, headers: { ...headers, connection: 'close' } });
+
 export async function answers(base = BASE) {
   try {
-    return (await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(3000) })).ok;
+    return (await askAnew(`${base}/api/health`, { signal: AbortSignal.timeout(3000) })).ok;
   } catch {
     return false;
   }
@@ -75,7 +81,7 @@ export function job(name = SERVICE) {
 
 /** Asks its API, and says what it answered when that is not what was wanted. */
 export async function api(route, { method = 'GET', body, seconds = 30, base = BASE } = {}) {
-  const response = await fetch(`${base}${route}`, {
+  const response = await askAnew(`${base}${route}`, {
     method,
     signal: AbortSignal.timeout(seconds * 1000),
     ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),

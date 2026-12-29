@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
-import { ADDRESS, answers, api, BASE, buildApp, INSTALL, job, listener, SERVICE, UNINSTALL, waitFor } from '../lib/app.mjs';
+import { ADDRESS, answers, api, askAnew, BASE, buildApp, INSTALL, job, listener, SERVICE, UNINSTALL, waitFor } from '../lib/app.mjs';
 import { said, takeAway } from '../lib/commands.mjs';
 import { BREW, BREW_PROFILE, installNodeFromItsSite, NVM_VERSION } from '../lib/node.mjs';
 import { installWith } from '../lib/outside.mjs';
@@ -224,7 +224,7 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: 'Remove and install right away, ten times' });
 
   await report.point(`In the background ${APP} finds the same tools as in Terminal`, async () => {
-    const capabilities = async () => JSON.stringify((await (await fetch(`${BASE}/api/health`)).json()).capabilities);
+    const capabilities = async () => JSON.stringify((await (await askAnew(`${BASE}/api/health`)).json()).capabilities);
     const service = await capabilities();
     await terminal.run(UNINSTALL, { timeoutMs: 90_000 });
     let window;
@@ -266,7 +266,7 @@ export default async function run(report, { repo, out, home, temp }) {
       check(installed.status === 0, said(installed));
       const seconds = await waitFor(true, { seconds: 60 });
       check(seconds !== null, `${said(installed)}\nNo answer. launchd says ${JSON.stringify(job())}\n${logText().slice(-1500)}`);
-      const page = await fetch(`${BASE}/`);
+      const page = await askAnew(`${BASE}/`);
       check(page.ok && (await page.text()).includes('<div id="root"'), 'The page is not served from that folder.');
       // What an open page shows once nobody answers, typed where a new window opens.
       const { command } = await api('/api/restart');

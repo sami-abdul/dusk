@@ -6,6 +6,7 @@ The Mac check of `main` failed twice with "said nothing for 20 minutes" and no w
 - The tests of that command cannot reach the network, and each start of it has a time limit.
 - When a part of the Mac check goes silent, the result names what still ran, with its number, time and command. All of it ends, also what runs in a group of its own.
 - A Terminal window of the check that gives no prompt in time fails its point and says so.
+- Each question of the check to the app goes over a connection of its own. After a long install it asked on one that macOS had dropped, and the part `tools` failed when it ran alone.
 
 ## Capabilities
 ### Modified Capabilities
