@@ -171,8 +171,14 @@ function doorTo({ kind, id, within }: Named): MaintenanceDoor | null {
 const DRAWS_NOTHING = /[\0-\x08\v-\x1f\x7f-\x9f\ufff9-\ufffb]|(?![\u200c\u200d\ufe0e\ufe0f])\p{Default_Ignorable_Code_Point}/gu;
 /** Those that stand where they do nothing, but could spell something: in a row, or behind anything but an emoji or a letter of a script that joins. */
 const IDLE_JOINERS = /[\u200c\u200d\ufe0e\ufe0f]{3,}|(?<!\p{Extended_Pictographic}|\p{Emoji_Modifier}|\ufe0f|(?!\p{Script=Inherited})\p{M}|(?![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}])\p{L})[\u200c\u200d\ufe0e\ufe0f]/gu;
-/** A task with all its lines and letters. Only what nobody sees is taken out, so nothing goes along unread. */
-const taskOf = (text: string) => text.replace(/\r\n?|[\x85\u2028\u2029]/g, '\n').replace(DRAWS_NOTHING, '').replace(IDLE_JOINERS, '').replace(IDLE_JOINERS, '').trim();
+/**
+ * A task with all its lines and letters. Only what nobody sees is taken out, so nothing goes along unread. Without a letter or a
+ * digit it is none: a small plan writes two quotation marks for nothing.
+ */
+const taskOf = (text: string) => {
+  const task = text.replace(/\r\n?|[\x85\u2028\u2029]/g, '\n').replace(DRAWS_NOTHING, '').replace(IDLE_JOINERS, '').replace(IDLE_JOINERS, '').trim();
+  return /[\p{L}\p{N}]/u.test(task) ? task : '';
+};
 
 /**
  * What a plan's answer comes to. This holds for every answer, whichever plan gave it: a change needs a name that the app

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The Person's Words Are Carried Out
-The app SHALL take what the person writes to the maintenance agent in one conversation, the same on every device. The plan of tidying SHALL read the words together with what the person has in front of them and what the app knows, and SHALL answer with changes from a fixed list, a sentence, a question back, or that an agent with tools is needed. The server SHALL carry a change out through the same function as the person's own press, so that it holds as if they had pressed it. A message SHALL be taken once, however often it is sent.
+The app SHALL take what the person writes to the maintenance agent in the open chat, the same on every device. The plan of tidying SHALL read the words together with what the person has in front of them and what the app knows, and SHALL answer with changes from a fixed list, a sentence, a question back, or that an agent with tools is needed. The server SHALL carry a change out through the same function as the person's own press, so that it holds as if they had pressed it. A message SHALL be taken once, however often it is sent.
 
 #### Scenario: Two clients in one row
 - **WHEN** the person writes "the agents part belongs to Security" while the row is open

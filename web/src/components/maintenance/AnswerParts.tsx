@@ -210,7 +210,7 @@ export function Answer({ answer, onOpen, onAskAgain }: { answer: MaintenanceAnsw
           {opens.map(({ label, to }) => <Button key={`${to.kind}:${to.id}:${label}`} type="button" size="compact" variant="tertiary" trailingIcon={ChevronRight} onClick={() => onOpen(to)}>{label}</Button>)}
         </div>
       )}
-      {state === 'stopped' && <p className="text-[12px] leading-[17px] text-[var(--ink-secondary)]">{done.some(({ state: how }) => how !== 'refused') ? 'You stopped it here.' : 'You stopped it. Nothing was changed.'}</p>}
+      {state === 'stopped' && <p className="text-[12px] leading-[17px] text-[var(--ink-secondary)]">{answer.agents.length || done.some(({ state: how }) => how !== 'refused') ? 'You stopped it here.' : 'You stopped it. Nothing was changed.'}</p>}
       {failed && onAskAgain && <Button type="button" size="compact" variant="secondary" leadingIcon={RotateCcw} data-maintenance-again className="self-start" onClick={onAskAgain}>Ask again</Button>}
       {reads && <Reading since={at} waits={state === 'waits'} />}
     </div>

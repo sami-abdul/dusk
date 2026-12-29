@@ -2440,8 +2440,8 @@ async function main() {
       await until(`document.querySelector('[data-settings-remembered]')?.innerText.includes(${q(rule)})`, 'Settings shows the remembered sentence');
       await cdp.click('[data-settings-remembered] [data-remembered-remove]', 'Remove remembered sentence');
       await until(`Boolean(document.querySelector('[data-nothing-remembered]'))`, 'the remembered sentence is removed');
-      await cdp.click('[data-maintenance-new]', 'New conversation');
-      await until(`Boolean(document.querySelector('[data-maintenance-empty]'))`, 'chat emptied');
+      await cdp.click('[data-maintenance-new]', 'New chat');
+      await until(`Boolean(document.querySelector('[data-maintenance-empty]'))`, 'a new chat is empty');
       // An answer longer than its window, with the task for an agent at its end.
       const task = ['Bring the price list up to date:', ...Array.from({ length: 40 }, (_, n) => `- Look at **plant ${n + 1}** <!-- in the shop -->`)].join('\n');
       const say = Array.from({ length: 40 }, (_, n) => `Line ${n + 1} about the shop.`).join('\n\n');
@@ -2466,8 +2466,28 @@ async function main() {
       await until(`Boolean(document.querySelector('${toLatest}'))`, 'a button leads to the newest line');
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: 20_000 });
       await until(`!document.querySelector('${toLatest}') && ${inTalk('[data-maintenance-question]')}`, 'back at the end in one step, the button is gone');
-      await cdp.click('[data-maintenance-new]', 'New conversation');
-      await until(`Boolean(document.querySelector('[data-maintenance-empty]'))`, 'the long talk emptied');
+      await cdp.click('[data-maintenance-new]', 'New chat');
+      await until(`Boolean(document.querySelector('[data-maintenance-empty]'))`, 'a new chat after the long talk');
+      // Both chats from before stay, and open from a list.
+      const rows = `[...document.querySelectorAll('[data-maintenance-previous]')]`;
+      await cdp.click('[data-maintenance-chats]', 'Previous chats');
+      await until(`${rows}.length === 2`, 'the list has both chats');
+      equal(await js(`${rows}.map((row) => row.getAttribute('data-maintenance-previous'))`), ['asks', 'rests'], 'the newest first, and it says that it asks');
+      await cdp.press('Escape');
+      await until(`Boolean(document.querySelector('[data-maintenance-empty]'))`, 'Escape leads back to the open chat');
+      await cdp.click('[data-maintenance-chats]', 'Previous chats');
+      await until(`${rows}.length === 2`, 'the list again');
+      await cdp.click('[data-maintenance-previous="rests"] [data-maintenance-open]', 'the first chat');
+      await until(`document.querySelectorAll('[data-maintenance-change]').length === 2`, 'the first chat stands there with its lines');
+      await cdp.click('[data-maintenance-change="done"] [data-maintenance-undo]', 'Undo in a chat from before');
+      await until(`document.querySelectorAll('[data-maintenance-change="undone"]').length === 2`, 'its Undo still works');
+      await cdp.click('[data-maintenance-chats]', 'Previous chats');
+      await until(`${rows}.length === 1`, 'only the long talk is in the list, for the empty chat was not kept');
+      await cdp.click('[data-maintenance-delete]', 'Delete chat');
+      await until(`${rows}.length === 0 && !document.querySelector('[data-maintenance-chats]')`, 'a deleted chat is gone, and with the last one its button');
+      await until(`[...document.querySelectorAll('button')].some((one) => one.innerText.trim() === 'Undo' && !one.closest('[data-maintenance-chat]'))`, 'the notice has Undo');
+      await js(`[...document.querySelectorAll('button')].find((one) => one.innerText.trim() === 'Undo' && !one.closest('[data-maintenance-chat]')).click()`);
+      await until(`Boolean(document.querySelector('[data-maintenance-chats]'))`, 'Undo brings the chat back');
       await cdp.press('Escape');
       await until(`!document.querySelector('[data-maintenance-chat]')`, 'chat closed');
       synthetic.store.updateCardStatus(target.id, 'done', { resolutionNote: 'smoke_cleanup' });
