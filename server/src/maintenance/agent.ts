@@ -5,30 +5,37 @@ import type { NotAsked } from '../services/ask-at-once.js';
 import { clockAt } from '../person-words.js';
 import { NO_START, NOT_STARTED, withoutLinksAndKeys } from '../services/automation-llm.js';
 import type { Store } from '../db.js';
-import { MAINTENANCE_CHANGES_MAX } from '@dusk/shared';
+import { MAINTENANCE_CHANGES_MAX, yesOrNoIn } from '@dusk/shared';
 import type {
-  MaintenanceAgent as StartedAgent, MaintenanceAnswer, MaintenanceChange, MaintenanceChat, MaintenancePlan, MaintenanceQuestion, MaintenanceSay, MaintenanceThing,
-  MaintenanceUndo, MaintenanceWords,
+  MaintenanceAgent as StartedAgent, MaintenanceAnswer, MaintenanceChange, MaintenanceChat, MaintenancePlan, MaintenancePrevious, MaintenanceQuestion, MaintenanceSay,
+  MaintenanceThing, MaintenanceUndo, MaintenanceWords,
 } from '../types.js';
 import { Conversation, type Turn, type Work } from './conversation.js';
 import type { Hand, Named, Outcome, Thing } from './hand.js';
 import { Marks } from './marks.js';
 import { maintenancePrompt, meantBy, ROUNDS, type Meant, type Reading, type Step } from './question.js';
 
-/** How much of the conversation goes along with the next words. */
+/** How much of the chat goes along with the next words. */
 const BEFORE = 8;
 /** How often a question is made anew because the person changed something that it was made from. */
 const ANEW = 3;
 /** Of many things that a yes is asked for, so many are named for each kind of change. */
 const NAMED = 8;
+/** So much of its first words names a chat in the list. */
+const FIRST_CHARS = 160;
+/** For so long a deleted chat can come back. A notice with Undo can stand longer than usual while a pointer rests on it. */
+const UNDO_MS = 60_000;
 
 const YES = 'yes';
 const NO = 'no';
 const WRONG = 'Something went wrong here. The log has more.';
 const NOTHING = 'I could make nothing of that. Say it in other words.';
 const PRESSED_ELSEWHERE = 'This question has its answer by now.';
-const UNREAD = 'This page did not show the task when you said yes. Load the page again, read the task and answer there.';
-const EMPTIED = 'This conversation was emptied meanwhile. Your words are still in the box.';
+const UNREAD = 'This page did not show the task when you answered. Read it and answer again. Load the page again if it is not there.';
+const UNSEEN = 'This page did not show the question when you answered. Read it and answer again. Load the page again if it is not there.';
+const OTHER_CHAT = 'This question stands in another chat. Answer it there.';
+const DELETED = 'The chat that you wrote this in was deleted.';
+const GONE = 'This chat was deleted.';
 /** Stands where something of a hidden group could be named. */
 const LEFT_OUT = 'Left out while a group is hidden.';
 
@@ -45,9 +52,11 @@ export interface MaintenanceDeps {
   start: (request: { id: string; words: string; task: string; about: MaintenanceThing | null }) => Promise<{ refused: string } | { title: string }>;
   /** How the agents of an answer stand now. */
   started: (answerId: string) => StartedAgent[];
+  /** The words of these answers are gone for good, so what was kept of their agents goes too. The agents themselves go on. */
+  forget: (answerIds: readonly string[]) => void;
   /** Something in the app was changed, so open windows need to hear of it. */
   changed: () => void;
-  /** The conversation is another one now. */
+  /** The open chat or the list of the others is another one now. */
   told: (revision: number) => void;
   log: (error: unknown) => void;
 }
@@ -55,6 +64,8 @@ export interface MaintenanceDeps {
 /** Why nothing was taken. The words stay in the box then. */
 export interface NotTaken {
   refused: string;
+  /** The chat that was meant is deleted, so another try cannot help. */
+  gone?: true;
 }
 
 /** What is hidden at one moment. */
@@ -82,6 +93,8 @@ export class MaintenanceAgent {
   private going: { answer: string; stop: AbortController } | null = null;
   private closed = false;
   private last: string | null = null;
+  /** What takes the words of a deleted chat, by its ID. */
+  private readonly purges = new Map<string, NodeJS.Timeout>();
 
   constructor(private readonly deps: MaintenanceDeps) {
     this.talk = new Conversation(deps.store);
@@ -96,22 +109,47 @@ export class MaintenanceAgent {
 
   /** Goes on with what a stop of the server left open. */
   start(): void {
+    this.purge();
     this.next();
   }
 
   close(): void {
     this.closed = true;
     this.going?.stop.abort();
+    for (const timer of this.purges.values()) clearTimeout(timer);
+    if (this.purges.size) this.purge();
   }
 
-  chat(): MaintenanceChat {
-    const [turns, sight] = [this.talk.turns(), this.sight()];
+  /** The open chat. With it goes what became of these words of the page's, where they stand in another one. */
+  chat(asked: readonly string[] = []): MaintenanceChat {
+    const [turns, sight] = [this.talk.turns(this.talk.id), this.sight()];
+    const elsewhere = asked.flatMap((id) => {
+      const turn = this.talk.turnOf(id);
+      return turn && turn.chat !== this.talk.id ? [{ chat: turn.chat, answer: this.seen(turn, sight)[1] }] : [];
+    });
     return {
       id: this.talk.id,
       revision: this.talk.revision,
       messages: turns.flatMap((turn) => this.seen(turn, sight)),
       plan: this.deps.plan(),
       examples: turns.length ? [] : this.deps.examples(),
+      previous: this.talk.hasOthers(),
+      ...(elsewhere.length > 0 && { elsewhere }),
+    };
+  }
+
+  /** The other chats, each as far as it may be told of now. */
+  previous(): MaintenancePrevious {
+    const sight = this.sight();
+    // Nobody can be asked anything in words that are left out.
+    const asks = (chat: string) => { const turn = sight.groups.length ? this.talk.asking(chat) : null; return !turn || this.seen(turn, sight)[1].question !== null; };
+    return {
+      revision: this.talk.revision,
+      chats: this.talk.others().map((one) => ({
+        id: one.id, at: one.at,
+        text: cutText(this.wordsSeen(one.first, sight).text.replace(/\s+/g, ' ').trim(), FIRST_CHARS),
+        state: one.works ? 'works' : one.asks && asks(one.id) ? 'asks' : null,
+      })),
     };
   }
 
@@ -127,13 +165,13 @@ export class MaintenanceAgent {
    * A message with its answer, as far as they may be read now. Where something could name what is hidden, one sentence stands
    * instead, until that group shows again. What was done keeps its line and its Undo.
    */
-  private seen(turn: Turn, { groups, isOut }: Sight): [MaintenanceWords, MaintenanceAnswer] {
-    const { words, answer, work } = turn;
+  private seen(turn: Turn, sight: Sight): [MaintenanceWords, MaintenanceAnswer] {
+    const { answer, work } = turn;
     const agents = this.deps.started(answer.id);
-    const isCovered = (thing: Thing) => isOut(thing) && !(thing.kind === 'group' && work.hid.includes(thing.id));
-    const mayTell = knewNothingOf(work, groups) && !inAnswer(turn).some(isCovered);
+    const isCovered = coverOf(work, sight);
+    const mayTell = knewNothingOf(work, sight.groups) && !inAnswer(turn).some(isCovered);
     return [
-      inWords(turn).some(isCovered) ? { ...words, text: LEFT_OUT, about: null } : words,
+      this.wordsSeen(turn, sight),
       {
         ...answer,
         ...(!mayTell && { text: answer.text && LEFT_OUT, task: undefined, question: null, opens: [] }),
@@ -144,36 +182,54 @@ export class MaintenanceAgent {
     ];
   }
 
+  private wordsSeen(turn: Pick<Turn, 'words' | 'work'>, sight: Sight): MaintenanceWords {
+    return inWords(turn).some(coverOf(turn.work, sight)) ? { ...turn.words, text: LEFT_OUT, about: null } : turn.words;
+  }
+
   // ---- What the page sends ----
 
-  /** Takes a message, once for each ID. */
+  /** Takes a message into the chat that it was written in, whichever is open by now. Each ID counts once. */
   say({ chat, id, text, about, picks: pressed, saw, timeZone }: MaintenanceSay): MaintenanceChat | NotTaken {
-    if (this.talk.knows(id)) return this.chat();
-    if (chat !== this.talk.id) return { refused: EMPTIED };
-    const picks = pressed ?? this.typed(text);
+    if (this.talk.knows(id)) return this.chat([id]);
+    if (this.talk.isDeleted(chat)) return { refused: DELETED, gone: true };
+    const turns = this.talk.turns(chat);
+    let picks = pressed;
+    const option = pressed ? undefined : yesOrNoIn(text);
+    // A typed yes or no is for the question that it was typed under and for no other, of which more than one can wait here.
+    if (option) {
+      const under = turns.find(({ answer }) => answer.id === saw);
+      if (under && !under.answer.question?.open) return { refused: PRESSED_ELSEWHERE };
+      const waits = turns.findLast(({ answer }) => answer.question?.open);
+      if (!under && waits) return { refused: waits.answer.task ? UNREAD : UNSEEN };
+      // What this agent asked itself needs no plan, which would only have it asked again. To what a plan asked these are words.
+      if (under?.work.proposal) picks = { answer: under.answer.id, option };
+    }
     const plan = this.deps.plan();
-    const asked = picks ? this.talk.turn(picks.answer) : null;
+    const asked = turns.find(({ answer }) => answer.id === picks?.answer) ?? null;
+    // A page from before the update can send an answer along into the chat that is open by now.
+    if (picks && !asked && this.talk.turn(picks.answer)) return { refused: OTHER_CHAT };
     // A question that names something hidden by now is not there for the person either.
     const question = asked && this.seen(asked, this.sight())[1].question;
-    const option = question?.open ? question.options.find((one) => one.id === picks!.option) : undefined;
-    if (picks && !option) return { refused: PRESSED_ELSEWHERE };
+    const picked = question?.open ? question.options.find((one) => one.id === picks!.option) : undefined;
+    if (picks && !picked) return { refused: PRESSED_ELSEWHERE };
     // A yes or a no to what this agent asked itself needs no plan.
-    const proposal = option ? asked!.work.proposal : null;
+    const proposal = picked ? asked!.work.proposal : null;
     if (!proposal && plan.state !== 'ready') return { refused: plan.line ?? 'No plan can answer now.' };
-    const goesOn = proposal && option!.id === YES ? proposal : null;
+    const goesOn = proposal && picked!.id === YES ? proposal : null;
     // A page from before the update does not know the task, and only says that there is one.
     if (goesOn && asked!.answer.task && saw !== asked!.answer.id) return { refused: UNREAD };
     const { marks } = this.picture(about);
     const seen = about && marks.of(marks.has(about) ?? '');
     const at = new Date().toISOString();
     this.deps.store.transaction(() => {
-      for (const turn of this.talk.turns()) {
+      for (const turn of turns) {
         if (!turn.answer.question?.open) continue;
-        turn.answer.question = { ...turn.answer.question, open: false, picked: turn.answer.id === picks?.answer ? option!.id : null };
+        turn.answer.question = { ...turn.answer.question, open: false, picked: turn.answer.id === picks?.answer ? picked!.id : null };
         turn.work.proposal = null;
         this.talk.save(turn);
       }
       this.talk.add({
+        chat,
         words: { from: 'you', id, at, text, about: seen && { ...about, name: seen.name } },
         answer: {
           from: 'agent', id: crypto.randomUUID(), to: id, at, state: 'waits', text: goesOn?.say ?? (proposal ? (proposal.steps.length ? 'Nothing was changed.' : 'No agent started.') : ''),
@@ -191,22 +247,26 @@ export class MaintenanceAgent {
     return this.chat();
   }
 
-  /** A yes or a no to what this agent asked itself, when it was typed and not pressed. A plan would only have it asked again. */
-  private typed(text: string): MaintenanceSay['picks'] {
-    const asked = this.talk.turns().find(({ answer, work }) => answer.question?.open && work.proposal);
-    const option = /^(yes|no)[.!]*$/i.exec(text.trim())?.[1].toLowerCase();
-    return asked && option ? { answer: asked.answer.id, option } : undefined;
-  }
-
   /** What was done before stays, with its Undo. */
   stop(answerId: string): MaintenanceChat {
     const turn = this.talk.turn(answerId);
-    if (turn && (turn.answer.state === 'waits' || turn.answer.state === 'reading')) {
-      this.save(turn, { state: 'stopped' }, { todo: [], agent: '' });
-      if (this.going?.answer === answerId) this.going.stop.abort();
+    if (turn && this.halt(turn)) {
+      this.callOff([turn]);
       this.tell();
     }
     return this.chat();
+  }
+
+  /** Keeps that an answer was stopped. Whether there was something to stop. */
+  private halt(turn: Turn): boolean {
+    if (!isUnderWay(turn)) return false;
+    this.save(turn, { state: 'stopped' }, { todo: [], agent: '' });
+    return true;
+  }
+
+  /** Stops the question to a plan that is out for one of these. Only once that is kept, or a write that fails would cost an answer which is still wanted. */
+  private callOff(turns: readonly Turn[]): void {
+    if (turns.some(({ answer }) => answer.id === this.going?.answer)) this.going!.stop.abort();
   }
 
   /** Takes back lines of an answer, the last one first. */
@@ -217,24 +277,67 @@ export class MaintenanceAgent {
     return this.chat();
   }
 
+  /** Begins a new chat in place of this one, which stays with all that is under way in it. An empty one is new already. */
   new(chat: string): MaintenanceChat {
-    if (chat === this.talk.id) {
-      this.talk.empty();
-      this.going?.stop.abort();
+    if (chat === this.talk.id && this.talk.turns(chat).length) {
+      this.talk.open();
       this.tell();
     }
     return this.chat();
   }
 
-  /** Something that the conversation shows and does not hold itself changed: the plan, an agent in T3, or what is remembered. */
+  /** Opens a chat on every device. The one that was open goes to the others. */
+  open(chat: string): MaintenanceChat | NotTaken {
+    if (this.talk.isDeleted(chat)) return { refused: GONE, gone: true };
+    if (chat !== this.talk.id) {
+      this.talk.open(chat);
+      this.tell();
+    }
+    return this.chat();
+  }
+
+  /** Takes a chat away with all that is under way in it. What was done stays done. Its words are gone for good once nobody can take that back. */
+  delete(chat: string): MaintenanceChat {
+    if (this.talk.isDeleted(chat)) return this.chat();
+    const turns = this.talk.turns(chat);
+    this.deps.store.transaction(() => {
+      for (const turn of turns) this.halt(turn);
+      this.talk.delete(chat);
+    });
+    this.callOff(turns);
+    if (turns.length) this.purges.set(chat, setTimeout(() => this.purge(chat), UNDO_MS).unref());
+    this.tell();
+    return this.chat();
+  }
+
+  bringBack(chat: string): MaintenanceChat | NotTaken {
+    if (this.talk.bringBack(chat)) {
+      clearTimeout(this.purges.get(chat));
+      this.purges.delete(chat);
+      this.tell();
+    } else if (this.talk.isDeleted(chat)) return { refused: 'This chat is gone for good.', gone: true };
+    return this.chat();
+  }
+
+  /** Forgets a deleted chat, or all of them. After a stop in between nobody can take a deletion back either. What cannot be written now, as with a full disk, goes with the next start. */
+  private purge(chat?: string): void {
+    if (chat) this.purges.delete(chat);
+    try {
+      this.deps.store.transaction(() => this.deps.forget(this.talk.purge(chat)));
+    } catch (error) {
+      this.deps.log(error);
+    }
+  }
+
+  /** Something that the open chat shows and does not hold itself changed: the plan, an agent in T3, or what is remembered. */
   shownChanged(): void {
     this.talk.changed();
     this.tell();
   }
 
-  /** To call on any news of the app. Open windows hear of it when it changes what the conversation shows. */
+  /** To call on any news of the app. Open windows hear of it when it changes what the open chat shows. */
   noticed(): void {
-    const seen = JSON.stringify([this.deps.plan(), this.deps.hidden(), this.talk.turns().map(({ answer }) => this.deps.started(answer.id))]);
+    const seen = JSON.stringify([this.deps.plan(), this.deps.hidden(), this.talk.turns(this.talk.id).map(({ answer }) => this.deps.started(answer.id))]);
     if (seen === this.last) return;
     const isFirst = this.last === null;
     this.last = seen;
@@ -255,7 +358,7 @@ export class MaintenanceAgent {
 
   private next(): void {
     if (this.going || this.closed) return;
-    const turn = this.talk.turns().find(({ answer }) => answer.state === 'waits' || answer.state === 'reading');
+    const turn = this.talk.nextUp();
     if (!turn) return;
     const { id } = turn.answer;
     this.going = { answer: id, stop: new AbortController() };
@@ -273,10 +376,10 @@ export class MaintenanceAgent {
       });
   }
 
-  /** Whether an answer is still wanted. Not any more once the person stopped it or emptied the conversation. */
+  /** Whether an answer is still wanted. Not any more once the person stopped it or deleted its chat. */
   private isOn(id: string): boolean {
-    const state = this.talk.turn(id)?.answer.state;
-    return !this.closed && (state === 'waits' || state === 'reading');
+    const turn = this.talk.turn(id);
+    return !this.closed && turn !== null && isUnderWay(turn);
   }
 
   private async handle(id: string, signal: AbortSignal): Promise<void> {
@@ -311,7 +414,7 @@ export class MaintenanceAgent {
     return { marks, shown };
   }
 
-  private async read({ words, work, answer }: Turn, signal: AbortSignal): Promise<Read | { why: string; canRetry?: false }> {
+  private async read({ chat, words, work, answer }: Turn, signal: AbortSignal): Promise<Read | { why: string; canRetry?: false }> {
     const offsetAt = (at: number) => offsetMinutesIn(work.timeZone, new Date(at)) * 60_000;
     const looked: Named[] = [];
     let anew = 0;
@@ -326,7 +429,7 @@ export class MaintenanceAgent {
       const nowMs = Date.now();
       const prompt = maintenancePrompt({
         can: this.can, offsetAt, nowMs, open: work.about && marks.has(work.about), shown, more,
-        before: this.before(answer.id, marks, offsetAt), words: words.text, round,
+        before: this.before(chat, answer.id, marks, offsetAt), words: words.text, round,
       });
       const got = await this.deps.ask({ key: `maintenance:${answer.id}:${round}:${anew}`, prompt, signal, isRight: () => String(this.deps.hidden()) === String(hidden) });
       if ('none' in got) {
@@ -366,11 +469,11 @@ export class MaintenanceAgent {
   }
 
   /**
-   * The conversation before these words, with the short IDs of what it was about. A message that could name something hidden
+   * What was said in this chat before these words, with the short IDs of what it was about. A message that could name something hidden
    * stays out wholly.
    */
-  private before(answerId: string, marks: Marks, offsetAt: (at: number) => number): unknown[] {
-    const turns = this.talk.turns();
+  private before(chat: string, answerId: string, marks: Marks, offsetAt: (at: number) => number): unknown[] {
+    const turns = this.talk.turns(chat);
     const { groups, isOut } = this.sight();
     const isClear = (turn: Turn) => knewNothingOf(turn.work, groups) && !inAnswer(turn).some(isOut);
     const told = turns.slice(0, turns.findIndex(({ answer }) => answer.id === answerId)).filter(isClear).slice(-BEFORE);
@@ -439,7 +542,7 @@ export class MaintenanceAgent {
     const hidden = this.deps.hidden();
     const keep = (outcomes: Outcome[]) => {
       const turn = this.talk.turn(id);
-      // The conversation was emptied while it was done. What was done stays.
+      // The chat was deleted while it was done, and its words are gone. What was done stays.
       if (!turn) return;
       const { work, answer } = turn;
       const lines = outcomes.map((outcome, index) => ({
@@ -515,7 +618,9 @@ export class MaintenanceAgent {
     const got = await this.deps.start({ id, words: work.words, task: work.agent, about: work.about });
     const turn = this.talk.turn(id);
     if (!turn) return;
-    this.save(turn, 'refused' in got ? { done: [...turn.answer.done, lineOf(crypto.randomUUID(), { text: 'No agent started', refused: got.refused })] } : {}, { agent: '' });
+    if ('refused' in got) return this.save(turn, { done: [...turn.answer.done, lineOf(crypto.randomUUID(), { text: 'No agent started', refused: got.refused })] }, { agent: '' });
+    // It was the last thing to do. A stop that came while it started stopped nothing, and the answer must not say that it did.
+    this.save(turn, turn.answer.state === 'stopped' ? { state: 'ready' } : {}, { agent: '' });
   }
 }
 
@@ -527,11 +632,15 @@ const yesOrNo = (yes: string): MaintenanceQuestion => ({
   options: [{ id: YES, label: yes, hint: null }, { id: NO, label: 'No, leave it', hint: null }], picked: null, open: true,
 });
 
+const isUnderWay = ({ answer }: Turn) => answer.state === 'waits' || answer.state === 'reading';
+
 const isSameName = (one: string, other: string) => one.trim().toLowerCase() === other.trim().toLowerCase();
 /** What the person's own words can tell of: what they name, what was in front of them, and all that was done for them. */
-const inWords = ({ words, work }: Turn): Thing[] => [...work.names, ...(words.about ? [words.about] : []), ...Object.values(work.things).flat()];
+const inWords = ({ words, work }: Pick<Turn, 'words' | 'work'>): Thing[] => [...work.names, ...(words.about ? [words.about] : []), ...Object.values(work.things).flat()];
 /** What the answer can tell of. */
 const inAnswer = (turn: Turn): Thing[] => [...inWords(turn), ...turn.work.told, ...(turn.work.about ? [turn.work.about] : [])];
+/** What is out of sight for one message. The group that it hid itself is not. */
+const coverOf = ({ hid }: Work, { isOut }: Sight) => (thing: Thing) => isOut(thing) && !(thing.kind === 'group' && hid.includes(thing.id));
 const thingBehind = (door: Outcome['to']): Thing | null => (door && door.kind !== 'settings' ? door : null);
 /** Whether all that is hidden now was hidden already when the plan wrote its part. Of any other group its words can tell. */
 const knewNothingOf = ({ hidden }: Work, groups: readonly string[]) => groups.every((group) => hidden.includes(group));
