@@ -67,7 +67,8 @@ export const ChatBox = forwardRef<{ focus: () => void }, { reading: string | nul
       ref={box}
       data-maintenance-box
       value={text}
-      onValueChange={write}
+      // Arrow up counts on in the messages of the chat before, and finds none there when another one was opened under the box
+      onValueChange={(words: string | undefined) => { if (words !== undefined) write(words); }}
       onSend={send}
       // The button stops what is being read only while nothing is typed. Words go out at once, and are read next.
       status={reading && !text.trim() ? 'submitted' : 'ready'}

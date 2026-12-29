@@ -11,6 +11,9 @@ export const MAINTENANCE_WORDS_MAX = 4_000;
 /** How many changes one message makes at most. When it takes more of them, it names them and asks first. */
 export const MAINTENANCE_CHANGES_MAX = 25;
 
+/** What these words answer a yes or no question with, when they are nothing but that. Such words are for the question that they were typed under, and for no other. */
+export const yesOrNoIn = (words: string): 'yes' | 'no' | undefined => /^(yes|no)[.!]*$/i.exec(words.trim())?.[1].toLowerCase() as 'yes' | 'no' | undefined;
+
 /** `place`: a project or a repository in the panel of a workstream, by `WorkPlace.id`. */
 export const MAINTENANCE_THINGS = ['card', 'workstream', 'group', 'place'] as const;
 

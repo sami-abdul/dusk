@@ -25,18 +25,22 @@ While there are other chats, a button with a clock SHALL stand in the head of th
 - **THEN** that chat stands there as it was, and "Undo" on a line of it takes the change back
 
 ### Requirement: Words Stay in the Chat They Were Written In
-Words SHALL go into the chat that they were written in and into no other, also when another one is open by the time they are sent or arrive, after a reload, and from a second window or device. The page SHALL say so when they go to a chat that is not the open one. A yes, pressed or typed, SHALL answer the question of its own chat alone, and a typed one SHALL count only from a page that had that question on it. Words SHALL close the open question of their own chat and of no other. When that chat was deleted, the words SHALL stay as not sent and say why. What the person has in the box SHALL come along when they open another chat themselves.
+Words SHALL go into the chat that they were written in and into no other, also when another one is open by the time they are sent or arrive, after a reload, and from a second window or device. The page SHALL say so when they go to a chat that is not the open one. A yes, pressed or typed, SHALL answer the question of its own chat alone, and a typed one SHALL count only for the question that it was typed under, also when another one waits in the same chat by then. Nothing but a typed letter SHALL give the box another question. Words SHALL close the open question of their own chat and of no other. When that chat was deleted, the words SHALL stay as not sent and say why. What the person has in the box SHALL come along when they open another chat themselves, into the one that they pressed and no other. A bare yes or no SHALL NOT come along. Words that a page from before the update left unsent name no chat: they SHALL stand as not sent, with that reason, until the person sends them again.
 
 #### Scenario: Two chats ask
 - **WHEN** the person writes "yes" in one chat while Dusk is away, and another chat that asks too is opened on a second device
 - **THEN** the yes answers the question that stood over it, and the other question stays open
+
+#### Scenario: Back to the same chat
+- **WHEN** the person types "yes" under a question, and by the time they press Enter that question is closed and another one waits there
+- **THEN** nothing is done, the other question stays open, and the words stand as not sent with the reason
 
 #### Scenario: The chat is gone
 - **WHEN** words wait for Dusk and their chat is deleted on another device
 - **THEN** they stand as not sent under the open chat with that reason, and can be changed or removed
 
 ### Requirement: A Chat Can Be Deleted
-Every chat SHALL stay until the person deletes it with the button at the end of its row. It SHALL be gone at once, with "Undo" in the notice, and what is under way in it SHALL be stopped first. When that notice is over, or Dusk stopped in between, its words SHALL be gone for good. What was done SHALL stay done and in Recent activity. Words that a page sends once more SHALL never be carried out a second time, also from a deleted chat.
+Every chat SHALL stay until the person deletes it with the button at the end of its row. It SHALL be gone at once, with "Undo" in the notice, and what is under way in it SHALL be stopped first. When that notice is over, or Dusk stopped in between, its words SHALL be gone for good. What was done SHALL stay done and in Recent activity. An agent that was starting or a change that was under way SHALL be told of in the answer as it came out, also when the chat comes back. Words that a page sends once more SHALL never be carried out a second time, also from a deleted chat. A deleted chat SHALL never begin anew by words that come late, however late, and also when none had reached it before. Only "Undo" SHALL bring it back.
 
 #### Scenario: Undo
 - **WHEN** the person deletes a chat and presses "Undo" in the notice

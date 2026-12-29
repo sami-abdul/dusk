@@ -77,7 +77,8 @@ const turnOf = ({ chat, words_json, answer_json, work_json }: Row): Turn => ({
 /**
  * The chats with the maintenance agent, as they are kept. One of them is open, the same on every device. What an answer still
  * has to do is kept with it, so a restart in the middle goes on where it stopped. A deleted chat can come back until `purge`
- * takes its words. The IDs of its messages stay: words that a page sends once more are never carried out a second time.
+ * takes its words. The IDs of its messages stay for as long as a page can send them again, and its own ID for good: words that
+ * come late never make it anew, also when nothing had been said in it yet.
  */
 export class Conversation {
   constructor(private readonly store: Store) {
@@ -99,6 +100,11 @@ export class Conversation {
     }
     // An older version knows one chat and neither column. What it wrote belongs to the open one, and what it emptied is gone.
     db.prepare('UPDATE maintenance_messages SET chat = ? WHERE chat IS NULL AND words_json IS NOT NULL').run(this.id);
+    db.exec('CREATE TABLE IF NOT EXISTS maintenance_deleted_chats (chat TEXT PRIMARY KEY, is_gone INTEGER NOT NULL DEFAULT 0)');
+    db.prepare(`
+      INSERT OR IGNORE INTO maintenance_deleted_chats (chat, is_gone)
+      SELECT DISTINCT chat, 1 FROM maintenance_messages WHERE words_json IS NULL AND chat IS NOT NULL AND chat <> ?
+    `).run(this.id);
     db.exec('UPDATE maintenance_messages SET deleted_at = said_at WHERE deleted_at IS NULL AND words_json IS NULL');
     db.prepare('DELETE FROM maintenance_messages WHERE words_json IS NULL AND deleted_at < ?').run(new Date(Date.now() - KEPT_MS).toISOString());
     db.exec(`
@@ -149,7 +155,7 @@ export class Conversation {
   }
 
   isDeleted(chat: string): boolean {
-    return this.store.db.prepare('SELECT 1 FROM maintenance_messages WHERE chat = ? AND deleted_at IS NOT NULL').get(chat) !== undefined;
+    return this.store.db.prepare('SELECT 1 FROM maintenance_deleted_chats WHERE chat = ?').get(chat) !== undefined;
   }
 
   /** What was said in one chat, the oldest first. */
@@ -215,9 +221,10 @@ export class Conversation {
     });
   }
 
-  /** Takes a chat away. Its words stay until `purge`, so that it can come back. */
+  /** Takes a chat away, also one that no words have reached yet. Its words stay until `purge`, so that it can come back. */
   delete(chat: string): void {
     this.store.transaction(() => {
+      this.store.db.prepare('INSERT OR IGNORE INTO maintenance_deleted_chats (chat) VALUES (?)').run(chat);
       this.store.db.prepare('UPDATE maintenance_messages SET deleted_at = ? WHERE chat = ? AND deleted_at IS NULL').run(new Date().toISOString(), chat);
       if (chat === this.id) this.open();
       else this.changed();
@@ -226,9 +233,13 @@ export class Conversation {
 
   /** Whether a deleted chat is there again. Not once its words are gone. */
   bringBack(chat: string): boolean {
-    const { changes } = this.store.db.prepare('UPDATE maintenance_messages SET deleted_at = NULL WHERE chat = ? AND deleted_at IS NOT NULL AND words_json IS NOT NULL').run(chat);
-    if (changes) this.changed();
-    return changes > 0;
+    return this.store.transaction(() => {
+      const { changes } = this.store.db.prepare('DELETE FROM maintenance_deleted_chats WHERE chat = ? AND is_gone = 0').run(chat);
+      if (!changes) return false;
+      this.store.db.prepare('UPDATE maintenance_messages SET deleted_at = NULL WHERE chat = ?').run(chat);
+      this.changed();
+      return true;
+    });
   }
 
   /** Forgets the words of a deleted chat for good, or of all deleted ones. Returns the IDs of their answers. */
@@ -236,6 +247,7 @@ export class Conversation {
     const which = { chat: chat ?? null };
     const areGoing = 'deleted_at IS NOT NULL AND words_json IS NOT NULL AND chat = COALESCE($chat, chat)';
     const gone = this.store.db.prepare(`SELECT ${ANSWER_ID} AS answer FROM maintenance_messages WHERE ${areGoing}`).all(which) as { answer: string }[];
+    this.store.db.prepare(`UPDATE maintenance_deleted_chats SET is_gone = 1 WHERE chat IN (SELECT chat FROM maintenance_messages WHERE ${areGoing})`).run(which);
     this.store.db.prepare(`UPDATE maintenance_messages SET words_json = NULL, answer_json = NULL, work_json = NULL WHERE ${areGoing}`).run(which);
     return gone.map(({ answer }) => answer);
   }

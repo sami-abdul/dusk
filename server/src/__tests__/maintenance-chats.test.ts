@@ -225,6 +225,62 @@ describe('a deleted chat', () => {
     expect((await on('delete', id)).body).toMatchObject({ id: expect.not.stringMatching(id), messages: [], previous: false });
   });
 
+  it('takes no words that come late, also when none had reached it before it was deleted', async () => {
+    await tell('Close the invoice');
+    const never = crypto.randomUUID();
+    expect(await on('delete', never)).toMatchObject({ status: 200 });
+    await bench.restart();
+    expect(await say('Move it to Lumen', { chat: never })).toMatchObject({ status: 410 });
+    expect(await list()).toEqual([]);
+    expect(await on('bring-back', never)).toMatchObject({ status: 200 });
+    expect(await say('Move it to Lumen', { chat: never })).toMatchObject({ status: 200 });
+    expect(await list()).toMatchObject([{ id: never, text: 'Move it to Lumen' }]);
+  });
+
+  it('stays deleted when even the IDs of its messages are forgotten', async () => {
+    const { id } = await say('Close the invoice');
+    await done(id);
+    const first = await another();
+    await on('delete', first);
+    const month = new Date(Date.now() - 31 * 86_400_000).toISOString();
+    bench.store.db.prepare('UPDATE maintenance_messages SET deleted_at = ?, said_at = ?').run(month, month);
+    // One start takes the words, the next one the IDs.
+    await bench.restart();
+    await bench.restart();
+    expect(bench.store.db.prepare('SELECT COUNT(*) AS n FROM maintenance_messages').get()).toEqual({ n: 0 });
+    expect(await say('Close the invoice', { id, chat: first })).toMatchObject({ status: 410 });
+    expect(await on('bring-back', first)).toMatchObject({ status: 410 });
+    expect(await list()).toEqual([]);
+  });
+
+  it.each([
+    ['the agent started', { title: 'Close NOR-1' }, { state: 'ready', done: [] }],
+    ['no agent started', { refused: 'T3 is away.' }, { state: 'stopped', done: [{ text: 'No agent started', why: 'T3 is away.' }] }],
+  ])('says after Undo that %s, when that was under way as it was deleted', async (_what, outcome, says) => {
+    const store = new Store(':memory:');
+    let started: (got: typeof outcome) => void = () => undefined;
+    const agent = new MaintenanceAgent({
+      store, hands: [], ask: async () => ({ data: { ...NOTHING, agent: 'Close NOR-1' } }), plan: () => ({ state: 'ready', name: null, provider: null, model: null, line: null }), hidden: () => [], examples: () => [],
+      start: () => new Promise((resolve) => { started = resolve as typeof started; }), started: () => [], forget: () => undefined, changed: () => undefined, told: () => undefined, log: () => undefined,
+    } as unknown as MaintenanceDeps);
+    const { id } = agent.chat();
+    const last = () => agent.chat().messages.at(-1) as MaintenanceAnswer;
+    const say = (text: string, more = {}) => agent.say({ chat: id, id: crypto.randomUUID(), text, about: null, timeZone: 'UTC', ...more });
+    say('Close it');
+    await vi.waitFor(() => expect(last().question?.open).toBe(true));
+    say('Yes', { picks: { answer: last().id, option: 'yes' }, saw: last().id });
+    await vi.waitFor(() => expect(last().state).toBe('reading'));
+    await new Promise((resolve) => setImmediate(resolve));
+    agent.delete(id);
+    started(outcome);
+    await new Promise((resolve) => setImmediate(resolve));
+    agent.bringBack(id);
+    agent.open(id);
+    expect(last()).toMatchObject(says);
+    agent.close();
+    store.close();
+  });
+
   it('forgets its words by itself when nobody takes it back', () => {
     vi.useFakeTimers();
     const store = new Store(':memory:');

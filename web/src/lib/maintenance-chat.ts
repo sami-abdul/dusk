@@ -1,3 +1,5 @@
+import { yesOrNoIn } from '@dusk/shared';
+import { BRAND } from '@dusk/shared/brand';
 import { useSyncExternalStore } from 'react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { newsWords } from '@/components/maintenance/maintenance-words';
@@ -19,14 +21,14 @@ import type { MaintenanceAbout, MaintenanceChat, MaintenanceSay } from './types'
 /** The person's words that the server is not known to have. How far they are is told as it is of a reply to a card. */
 export interface Unsent extends Pick<MaintenanceSay, 'id' | 'text' | 'picks' | 'saw'>, Pick<Outgoing, 'at' | 'since' | 'stopped' | 'mayHaveArrived' | 'reason'> {
   about: MaintenanceAbout | null;
-  /** The chat that they were written in, and they go into no other. Missing until the page has read which one is open. */
-  chat?: string;
+  /** The chat that they were written in, and they go into no other. Null until the page has read which one is open. A page from before the update kept none. */
+  chat?: string | null;
   /** That chat was deleted, so they stand under the one that is open and go nowhere by themselves. */
   gone?: boolean;
 }
 
 /** Where words are written: the chat on the page, and the answer in it whose question waits. */
-type Place = Pick<Unsent, 'chat' | 'saw'>;
+type Place = { chat: string | null } & Pick<Unsent, 'saw'>;
 
 export interface ChatState {
   open: boolean;
@@ -76,11 +78,19 @@ function kept(): Partial<ChatState> {
       .map((key) => read<Unsent>(key))
       // Nobody heard what became of a try that was under way.
       .map((one) => (one.since === undefined ? one : { ...one, since: undefined, mayHaveArrived: true }))
+      .map((one) => (one.chat === undefined ? fromBefore(one) : one))
       .sort((a, b) => a.at - b.at);
     return { open: sessionStorage.getItem(OPEN) !== null, text, wrote, held: text ? held ?? null : undefined, unsent };
   } catch {
     return {};
   }
+}
+
+/** Nobody knows which chat words were written in that a page from before the update left. The person says once more where they go. */
+function fromBefore(words: Unsent): Unsent {
+  // Those that did arrive go once the server says so.
+  if (words.mayHaveArrived) asked.add(words.id);
+  return words.stopped ? words : { ...words, stopped: true, mayHaveArrived: false, reason: `${BRAND.name} was updated before ${words.mayHaveArrived ? 'it was confirmed' : 'it went out'}.` };
 }
 
 function keep(key: string, value: object | null): void {
@@ -150,6 +160,8 @@ export function openChat(about?: MaintenanceAbout): void {
   const { open, calls, text, pressed } = now();
   set({ open: true, listing: false, calls: calls + 1, news: false, pressed: about ?? (open || text ? pressed : null) });
   toast.dismiss(NOTE);
+  missed?.();
+  missed = null;
   followChat();
 }
 export const closeChat = (): void => set({ open: false, listing: false });
@@ -166,7 +178,7 @@ export function showsNow(about: MaintenanceAbout | null): void {
 
 export function write(text: string): void {
   const before = now();
-  const wrote = !text ? undefined : before.chat ? placeNow() : before.wrote;
+  const wrote = !text ? undefined : before.chat ? placeOf(before.chat) : before.wrote;
   // What the words are about is settled with the first letter. The next card may open by itself while the person writes.
   set({ text, wrote, held: !text ? undefined : before.held !== undefined ? before.held : aboutOf({ ...before, pressed: null }) });
 }
@@ -190,15 +202,23 @@ export function followChat(): void {
   void readChat();
 }
 
+/** Presses here that open another chat and are on their way. Nobody needs to be told of what they open. */
+let presses = 0;
+
 function take(chat: MaintenanceChat): void {
+  const { chat: before, text, wrote } = now();
   // An older answer can come after a newer one, also after that of a new conversation
-  if (state.chat && chat.revision < state.chat.revision) return;
+  if (before && chat.revision < before.revision) return;
   const there = new Set([...chat.messages.map(({ id }) => id), ...(chat.elsewhere ?? []).map(({ answer }) => answer.to)]);
   // A deleted chat that is open came back, and what was not sent in it can go there again.
   const isBack = (one: Unsent) => one.gone === true && one.chat === chat.id;
-  const isOther = state.unsent.some((one) => there.has(one.id) || isBack(one));
-  const unsent = state.unsent.filter(({ id }) => !there.has(id)).map((one) => (isBack(one) ? { ...one, gone: undefined, reason: undefined } : one));
-  set({ chat, lost: false, ...(isOther && { unsent }) });
+  const isOther = state.unsent.some((one) => there.has(one.id) || isBack(one) || one.chat === null);
+  const unsent = state.unsent.filter(({ id }) => !there.has(id))
+    .map((one) => (isBack(one) ? { ...one, gone: undefined, reason: undefined } : one.chat === null ? { ...one, chat: chat.id } : one));
+  // What was written before the first chat could be read belongs to that one. It has seen no question.
+  set({ chat, lost: false, ...(isOther && { unsent }), ...(text && !wrote?.chat && { wrote: { chat: chat.id } }) });
+  const left = presses || before?.id === chat.id ? undefined : unsent.find((one) => !one.stopped && one.chat !== chat.id && (!before || one.chat === before.id));
+  if (left?.chat) goesElsewhere(left.chat);
   tell(chat);
 }
 
@@ -214,13 +234,25 @@ function tell({ id, messages, elsewhere = [] }: MaintenanceChat): void {
     if (one.from !== 'agent' || one.state === 'waits' || one.state === 'reading' || !asked.delete(one.to)) continue;
     if ((state.open && !state.listing && chat === id) || one.state === 'stopped') continue;
     const { title, line, press, type } = newsWords(one);
-    if (!state.open) set({ news: true });
-    toast[type](title, { id: NOTE, description: line, action: { label: press, onAction: () => showChat(chat) } });
+    const say = () => toast[type](title, { id: NOTE, description: line, action: { label: press, onAction: () => showChat(chat) } });
+    if (!state.open) {
+      set({ news: true });
+      // The panel opens at the open chat, and says there once more where the answer stands.
+      missed = () => { if (state.chat?.id !== chat) say(); };
+    }
+    say();
   }
 }
 
+/** Tells of news that came to a closed panel, for as long as nobody opened it. */
+let missed: (() => void) | null = null;
+
+const goesElsewhere = (chat: string) =>
+  toast.info('Your message goes to the chat you wrote it in', { id: NOTE, description: 'Another chat was opened meanwhile.', action: { label: 'Open', onAction: () => showChat(chat) } });
+
 /** Opens the panel at a chat, from a notice. */
 function showChat(chat: string): void {
+  missed = null;
   openChat();
   goTo(chat).catch((err: unknown) => toast.error('The chat was not opened', { id: NOTE, description: failedWords(err) }));
 }
@@ -254,23 +286,21 @@ export function say(text: string): void {
   const { chat, wrote } = now();
   const about = aboutOf(now());
   set({ text: '', wrote: undefined, held: undefined, pressed: null });
-  // Another device opened another chat after the last letter. A yes must not answer the question that stands there.
-  const other = wrote?.chat && wrote.chat !== chat?.id ? wrote : undefined;
-  sayAbout(text, about, undefined, other);
-  if (other && chat) {
-    toast.info('Your message goes to the chat you wrote it in', { id: NOTE, description: 'Another chat was opened meanwhile.', action: { label: 'Open', onAction: () => showChat(other.chat!) } });
-  }
+  // Another device can have opened another chat after the last letter, or another question can wait there. A yes is for neither.
+  const place = wrote ?? here();
+  sayAbout(text, about, undefined, place);
+  if (chat && place.chat && place.chat !== chat.id) goesElsewhere(place.chat);
 }
 
-/** Where words are written now. The question that waits there goes along with what is said under it. */
-const placeNow = (): Place => {
-  const { chat } = now();
-  const asks = chat?.messages.findLast((one) => one.from === 'agent' && one.question?.open);
-  return { ...(chat && { chat: chat.id }), ...(asks && { saw: asks.id }) };
+/** Where a letter is typed: the question that waits there goes along with it. Nothing else gives words a question. */
+const placeOf = (chat: MaintenanceChat): Place => {
+  const asks = chat.messages.findLast((one) => one.from === 'agent' && one.question?.open);
+  return { chat: chat.id, ...(asks && { saw: asks.id }) };
 };
+const here = (): Place => ({ chat: now().chat?.id ?? null });
 
 /** Sends words that a button stands for. What is being typed meanwhile stays in the box. */
-export function sayAbout(text: string, about: MaintenanceAbout | null, picks?: MaintenanceSay['picks'], place = placeNow()): void {
+export function sayAbout(text: string, about: MaintenanceAbout | null, picks?: MaintenanceSay['picks'], place: Place = { ...here(), ...(picks && { saw: picks.answer }) }): void {
   // An answer to the same question that was refused has done its part.
   if (picks) set({ unsent: now().unsent.filter((one) => !(one.stopped && one.picks?.answer === picks.answer)) });
   // A clock that was set back must not change the order.
@@ -287,10 +317,10 @@ export const putBack = add;
 
 const change = (id: string, part: Partial<Unsent>) => set({ unsent: now().unsent.map((one) => (one.id === id ? { ...one, ...part } : one)) });
 
-/** Sends words once more that were refused, under the ID that they had. */
+/** Sends words once more that were refused, under the ID that they had and to the question that they were for. */
 export function sayAgain(id: string): void {
-  const [place, words] = [placeNow(), now().unsent.find((one) => one.id === id)];
-  change(id, { stopped: false, reason: undefined, ...(words?.chat === place.chat && place) });
+  const words = now().unsent.find((one) => one.id === id);
+  change(id, { stopped: false, reason: undefined, chat: words?.chat ?? here().chat });
   hurry();
 }
 
@@ -308,9 +338,7 @@ async function bringAll(): Promise<void> {
   if (!isOn || isGoing || !nextOf() || !canReach()) return;
   isGoing = true;
   followChat();
-  // Words that were written before the chat could be read belong to the one that then stands over them.
   if (!state.chat) await (reading ?? readChat());
-  for (const { id, chat } of state.unsent) if (!chat && state.chat) change(id, { chat: state.chat.id });
   let next = nextOf();
   while (isOn && next?.chat && canReach() && (await bring(next, next.chat))) next = nextOf();
   isGoing = false;
@@ -336,6 +364,8 @@ async function bring(words: Unsent, chat: string): Promise<boolean> {
     // Whoever is not let in is asked to sign in, and that says nothing of the words.
     const refused = isAnswer(err) && status !== 401;
     const gone = refused && status === 410;
+    // They went with their chat, which the person deleted here meanwhile.
+    if (!now().unsent.some((one) => one.id === id)) return true;
     change(id, { since: undefined, ...(gone && { gone }), ...(status !== 401 && { stopped: refused, mayHaveArrived: !refused, reason: refused ? err.message : replyFailure(err).error }) });
     if (refused && !(state.open && !state.listing && isHere(now().unsent.find((one) => one.id === id) ?? words, state.chat))) {
       if (!state.open) set({ news: true });
@@ -375,49 +405,76 @@ export function editUnsent(id: string): void {
   const before = now();
   const words = before.unsent.find((one) => one.id === id);
   if (!words) return;
+  const { chat } = words.gone || !words.chat ? here() : { chat: words.chat };
   set({
     unsent: before.unsent.filter((one) => one.id !== id),
     text: [words.text, before.text].filter(Boolean).join('\n'),
-    wrote: placeNow(),
+    wrote: { chat, ...(chat === words.chat && words.saw && { saw: words.saw }) },
     held: words.about,
     pressed: null,
   });
 }
 
 /** What a request about the conversation answers replaces it. A refused one throws. */
-const taken = async (request: Promise<MaintenanceChat>): Promise<void> => take(await request);
-export const undoChanges = (answer: string, changes: string[]) => taken(maintenanceApi.undo(answer, changes));
-export const stopAnswer = (answer: string) => taken(maintenanceApi.stop(answer));
+const taken = async (request: Promise<MaintenanceChat>): Promise<MaintenanceChat> => {
+  const chat = await request;
+  take(chat);
+  return chat;
+};
+export const undoChanges = async (answer: string, changes: string[]): Promise<void> => void (await taken(maintenanceApi.undo(answer, changes)));
+export const stopAnswer = async (answer: string): Promise<void> => void (await taken(maintenanceApi.stop(answer)));
 
 // ---- The other chats ----
 
 export const listChats = (): void => set({ listing: true });
 export const leaveList = (): void => set({ listing: false });
-/** The person went to another chat themselves, and takes along what stands in the box. */
-const arrive = () => set({ listing: false, ...(now().text && { wrote: placeNow() }) });
+
+/** Like `taken`, for a press that opens another chat. */
+async function opened(request: Promise<MaintenanceChat>): Promise<MaintenanceChat> {
+  presses += 1;
+  try {
+    return await taken(request);
+  } finally {
+    presses -= 1;
+  }
+}
+
+/**
+ * The person went to this chat themselves, and what stands in the box comes along. A yes or a no does not: it was for a question
+ * of the chat before. Another chat can be open again by now, so this one is named by the press and not by what is open.
+ */
+function arrive(chat: string): void {
+  const { text, wrote } = now();
+  const isMoved = text !== '' && wrote?.chat !== chat;
+  set({ listing: false, ...(isMoved && (yesOrNoIn(text) ? { text: '', wrote: undefined, held: undefined } : { wrote: { chat } })) });
+}
 
 export async function startOver(): Promise<void> {
-  await taken(maintenanceApi.startOver(now().chat?.id ?? ''));
-  arrive();
+  const { id, messages } = await opened(maintenanceApi.startOver(now().chat?.id ?? ''));
+  // Another device was quicker and opened one with a talk in it. The person did not ask for that one, so their words stay where they were.
+  if (messages.length) set({ listing: false });
+  else arrive(id);
 }
 
 /** Opens a chat, here and on every device. */
 export async function goTo(chat: string): Promise<void> {
   try {
-    if (now().chat?.id !== chat) await taken(maintenanceApi.open(chat));
+    if (now().chat?.id !== chat) await opened(maintenanceApi.open(chat));
   } catch (err) {
     // What was written there and is not through has no other place any more.
     if (err instanceof ApiError && err.status === 410) set({ unsent: now().unsent.map((one) => (one.chat === chat ? { ...one, gone: true, stopped: true, reason: err.message } : one)) });
     throw err;
   }
-  arrive();
+  arrive(chat);
 }
 
-/** Deletes a chat with what was not sent in it, but for a try that is under way. Resolves with how to take that back. */
+/** Deletes a chat with what was not sent in it, or is on its way. Resolves with how to take that back. */
 export async function deleteChat(chat: string): Promise<() => Promise<void>> {
-  await taken(maintenanceApi.remove(chat));
-  const ofIt = now().unsent.filter((one) => one.chat === chat && one.since === undefined);
-  set({ unsent: now().unsent.filter((one) => !ofIt.includes(one)) });
+  const answer = await maintenanceApi.remove(chat);
+  const ofIt = now().unsent.filter((one) => one.chat === chat)
+    .map((one) => ({ ...one, gone: undefined, since: undefined, mayHaveArrived: one.mayHaveArrived || one.since !== undefined }));
+  set({ unsent: now().unsent.filter((one) => one.chat !== chat) });
+  take(answer);
   return async () => {
     await taken(maintenanceApi.bringBack(chat));
     for (const words of ofIt) add(words);
@@ -436,6 +493,7 @@ export function forgetChatForTest(): void {
   isGoing = false;
   reading = null;
   owed = false;
+  missed = null;
   state = START;
   isRead = false;
   readers.clear();

@@ -5,7 +5,7 @@ import type { NotAsked } from '../services/ask-at-once.js';
 import { clockAt } from '../person-words.js';
 import { NO_START, NOT_STARTED, withoutLinksAndKeys } from '../services/automation-llm.js';
 import type { Store } from '../db.js';
-import { MAINTENANCE_CHANGES_MAX } from '@dusk/shared';
+import { MAINTENANCE_CHANGES_MAX, yesOrNoIn } from '@dusk/shared';
 import type {
   MaintenanceAgent as StartedAgent, MaintenanceAnswer, MaintenanceChange, MaintenanceChat, MaintenancePlan, MaintenancePrevious, MaintenanceQuestion, MaintenanceSay,
   MaintenanceThing, MaintenanceUndo, MaintenanceWords,
@@ -194,6 +194,8 @@ export class MaintenanceAgent {
     if (this.talk.isDeleted(chat)) return { refused: DELETED, gone: true };
     const turns = this.talk.turns(chat);
     const picks = pressed ?? typed(turns, text);
+    // A yes or a no is for the question that it was typed under, and another one can wait there by now.
+    if (!pressed && saw && yesOrNoIn(text) && turns.some(({ answer }) => answer.id === saw && !answer.question?.open)) return { refused: PRESSED_ELSEWHERE };
     const plan = this.deps.plan();
     const asked = turns.find(({ answer }) => answer.id === picks?.answer) ?? null;
     // A page from before the update can send an answer along into the chat that is open by now.
@@ -281,15 +283,14 @@ export class MaintenanceAgent {
 
   /** Takes a chat away with all that is under way in it. What was done stays done. Its words are gone for good once nobody can take that back. */
   delete(chat: string): MaintenanceChat {
+    if (this.talk.isDeleted(chat)) return this.chat();
     const turns = this.talk.turns(chat);
-    if (turns.length) {
-      this.deps.store.transaction(() => {
-        for (const turn of turns) this.halt(turn);
-        this.talk.delete(chat);
-      });
-      this.purges.set(chat, setTimeout(() => this.purge(chat), UNDO_MS).unref());
-      this.tell();
-    }
+    this.deps.store.transaction(() => {
+      for (const turn of turns) this.halt(turn);
+      this.talk.delete(chat);
+    });
+    if (turns.length) this.purges.set(chat, setTimeout(() => this.purge(chat), UNDO_MS).unref());
+    this.tell();
     return this.chat();
   }
 
@@ -601,7 +602,9 @@ export class MaintenanceAgent {
     const got = await this.deps.start({ id, words: work.words, task: work.agent, about: work.about });
     const turn = this.talk.turn(id);
     if (!turn) return;
-    this.save(turn, 'refused' in got ? { done: [...turn.answer.done, lineOf(crypto.randomUUID(), { text: 'No agent started', refused: got.refused })] } : {}, { agent: '' });
+    if ('refused' in got) return this.save(turn, { done: [...turn.answer.done, lineOf(crypto.randomUUID(), { text: 'No agent started', refused: got.refused })] }, { agent: '' });
+    // It was the last thing to do. A stop that came while it started stopped nothing, and the answer must not say that it did.
+    this.save(turn, turn.answer.state === 'stopped' ? { state: 'ready' } : {}, { agent: '' });
   }
 }
 
@@ -618,7 +621,7 @@ const isUnderWay = ({ answer }: Turn) => answer.state === 'waits' || answer.stat
 /** A yes or a no to what this agent asked itself in this chat, when it was typed and not pressed. A plan would only have it asked again. */
 function typed(turns: readonly Turn[], text: string): MaintenanceSay['picks'] {
   const asked = turns.find(({ answer, work }) => answer.question?.open && work.proposal);
-  const option = /^(yes|no)[.!]*$/i.exec(text.trim())?.[1].toLowerCase();
+  const option = yesOrNoIn(text);
   return asked && option ? { answer: asked.answer.id, option } : undefined;
 }
 

@@ -346,9 +346,11 @@ describe('the task for an agent in T3', () => {
     const first = await tell('Close both');
     const asked = await tell('Close both, please');
     const yes = { answer: asked.id, option: 'yes' };
-    for (const more of [{ picks: yes }, { picks: yes, saw: first.id }, {}, { saw: first.id }]) {
+    for (const more of [{ picks: yes }, { picks: yes, saw: first.id }, {}]) {
       expect(await say('Yes', more)).toMatchObject({ status: 409, body: { error: expect.stringContaining('did not show the task') } });
     }
+    // Typed under the question before this one, which is closed.
+    for (const words of ['Yes', 'no']) expect(await say(words, { saw: first.id })).toMatchObject({ status: 409, body: { error: 'This question has its answer by now.' } });
     expect((await chat()).messages.at(-1)).toMatchObject({ id: asked.id, task: TASK, question: { open: true } });
     // It got as far as looking for a computer.
     expect((await tell('Yes', { picks: yes, saw: asked.id })).done).toMatchObject([{ text: 'No agent started' }]);
