@@ -110,12 +110,10 @@ const CloseButton = ({ shortcut }: { shortcut?: string }) => (
 
 /** The head over the list of the previous chats. The arrow leads back to the open one, and takes the focus as the list comes. */
 function ListHead({ touch }: { touch: boolean }) {
-  const back = useRef<HTMLButtonElement>(null);
-  useEffect(() => back.current?.focus({ preventScroll: true }), []);
   return (
     <header className="flex shrink-0 items-center gap-1 border-b border-[var(--hairline)] px-2.5 py-2.5">
       <Tooltip content="Back" shortcut={touch ? undefined : 'Esc'}>
-        <Button ref={back} type="button" size="icon-compact" variant="ghost" aria-label="Back to the chat" data-maintenance-back onClick={leaveList}><ArrowLeft /></Button>
+        <Button type="button" size="icon-compact" variant="ghost" aria-label="Back to the chat" data-maintenance-back onClick={leaveList}><ArrowLeft /></Button>
       </Tooltip>
       <h2 className="min-w-0 flex-1 truncate text-[15px] leading-[20px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>{PREVIOUS}</h2>
       <CloseButton />
@@ -196,7 +194,9 @@ export function MaintenanceChat({ phone, covered, onOpen, onOpenPlan }: Maintena
   }, [open]);
   const wasListing = useRef(listing);
   useEffect(() => {
-    if (wasListing.current && !listing && open) takeFocus();
+    // On the panel and not on "Back", whose hint would lie over the first row
+    if (open && listing && !wasListing.current) panel.current?.focus({ preventScroll: true });
+    else if (open && !listing && wasListing.current) takeFocus();
     wasListing.current = listing;
   }, [listing]);
   // Escape closes what lies on top, also when the focus is on the page beside it. A field there keeps its own Escape.

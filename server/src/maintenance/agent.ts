@@ -117,7 +117,7 @@ export class MaintenanceAgent {
     this.closed = true;
     this.going?.stop.abort();
     for (const timer of this.purges.values()) clearTimeout(timer);
-    this.purge();
+    if (this.purges.size) this.purge();
   }
 
   /** The open chat. With it goes what became of these words of the page's, where they stand in another one. */
@@ -302,10 +302,14 @@ export class MaintenanceAgent {
     return this.chat();
   }
 
-  /** Forgets a deleted chat, or all of them. After a stop in between nobody can take a deletion back either. */
+  /** Forgets a deleted chat, or all of them. After a stop in between nobody can take a deletion back either. What cannot be written now, as with a full disk, goes with the next start. */
   private purge(chat?: string): void {
     if (chat) this.purges.delete(chat);
-    this.deps.store.transaction(() => this.deps.forget(this.talk.purge(chat)));
+    try {
+      this.deps.store.transaction(() => this.deps.forget(this.talk.purge(chat)));
+    } catch (error) {
+      this.deps.log(error);
+    }
   }
 
   /** Something that the open chat shows and does not hold itself changed: the plan, an agent in T3, or what is remembered. */

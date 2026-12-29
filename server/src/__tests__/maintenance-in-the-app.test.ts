@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { maintenanceChatSchema, workstreamsAnswerSchema } from '@dusk/shared/schemas';
-import type { InboxCard, MaintenanceAnswer, MaintenanceSay, MaintenanceThing } from '@dusk/shared';
+import type { InboxCard, MaintenanceAnswer, MaintenanceChat, MaintenanceSay, MaintenanceThing } from '@dusk/shared';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Reading } from '../maintenance/question.js';
 import { anotherMachine, cleanUp, dusk, listed, NEEDS, said } from './fixtures/linked-machine.js';

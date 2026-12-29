@@ -229,6 +229,7 @@ describe('a deleted chat', () => {
     vi.useFakeTimers();
     const store = new Store(':memory:');
     try {
+      const UNDO_ENDS = 60_000;
       const forgotten: string[] = [];
       const deps = {
         store, hands: [], ask: () => new Promise(() => undefined), plan: () => ({ state: 'ready', name: null, provider: null, model: null, line: null }), hidden: () => [], examples: () => [],
@@ -247,7 +248,20 @@ describe('a deleted chat', () => {
       expect([words(), forgotten]).toEqual([1, []]);
       vi.advanceTimersByTime(15_000);
       expect([words(), forgotten]).toEqual([0, [said.messages[1].id]]);
-      agent.close();
+
+      // With a store that takes no writes neither the time nor a stop breaks anything. The next start takes the words.
+      for (const wait of [UNDO_ENDS, 0]) {
+        const next = agent.chat().id;
+        agent.say({ chat: next, id: crypto.randomUUID(), text: 'Two', about: null, timeZone: 'UTC' });
+        agent.delete(next);
+        store.db.exec('PRAGMA query_only = ON');
+        vi.advanceTimersByTime(wait);
+        if (!wait) agent.close();
+        store.db.exec('PRAGMA query_only = OFF');
+      }
+      expect([words(), forgotten.length]).toEqual([2, 1]);
+      new MaintenanceAgent(deps).start();
+      expect([words(), forgotten.length]).toEqual([0, 3]);
     } finally {
       store.close();
       vi.useRealTimers();
