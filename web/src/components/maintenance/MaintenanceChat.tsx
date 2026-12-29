@@ -108,7 +108,7 @@ const CloseButton = ({ shortcut }: { shortcut?: string }) => (
   </Tooltip>
 );
 
-/** The head over the list of the previous chats. The arrow leads back to the open one, and takes the focus as the list comes. */
+/** The head over the list of the previous chats. The arrow leads back to the open one. */
 function ListHead({ touch }: { touch: boolean }) {
   return (
     <header className="flex shrink-0 items-center gap-1 border-b border-[var(--hairline)] px-2.5 py-2.5">

@@ -402,6 +402,58 @@ describe('words and the chat that they were written in', () => {
     await settled();
     expect(stateForTest().chat).toMatchObject({ id: 'one' });
   });
+
+  it('ask for an answer that was under way when another device opened another chat', async () => {
+    openChat();
+    await settled();
+    http.mockImplementationOnce(takes(2));
+    say('Close the invoice');
+    await settled();
+    const id = sent()[0].id as string;
+    expect(stateForTest().chat?.messages).toMatchObject([{ id }]);
+    // The answer came and the other chat was opened before this page read anything again.
+    gives(chat([], { id: 'two', revision: 10, previous: true, elsewhere: [{ chat: 'one', answer: answer(id, { text: 'Closed.' }) }] }));
+    await readChat();
+    expect(http.mock.calls.at(-1)![0]).toBe(`/api/maintenance?asked=${id}`);
+    expect(said).toMatchObject([{ description: 'Closed.' }]);
+  });
+
+  it('can be sent again once their deleted chat is back', async () => {
+    openChat();
+    await settled();
+    gives(410);
+    say('Move it to Lumen.');
+    await settled();
+    expect(stateForTest().unsent).toMatchObject([{ gone: true }]);
+    gives(chat([], { id: 'two', revision: 9, previous: true }));
+    await readChat();
+    gives(chat([], { id: 'one', revision: 10 }));
+    await goTo('one');
+    expect(stateForTest().unsent).toMatchObject([{ chat: 'one', stopped: true, gone: undefined }]);
+  });
+
+  it('go with a deleted chat also while they wait for another try', async () => {
+    openChat();
+    await settled();
+    http.mockImplementation(silence);
+    say('Move it to Lumen.');
+    await settled();
+    expect(stateForTest().unsent).toMatchObject([{ stopped: false }]);
+    http.mockReset().mockImplementation(async () => answers[0]());
+    gives(chat([], { id: 'two', revision: 9 }));
+    await deleteChat('one');
+    expect(stateForTest().unsent).toEqual([]);
+  });
+
+  it('are told of when they are refused while the list stands there', async () => {
+    openChat();
+    await settled();
+    gives(409);
+    say('Move it to Lumen.');
+    listChats();
+    await settled();
+    expect(said).toMatchObject([{ title: 'Your message was not sent' }]);
+  });
 });
 
 it('never lets an older answer replace a newer one', async () => {

@@ -190,7 +190,7 @@ export class MaintenanceAgent {
 
   /** Takes a message into the chat that it was written in, whichever is open by now. Each ID counts once. */
   say({ chat, id, text, about, picks: pressed, saw, timeZone }: MaintenanceSay): MaintenanceChat | NotTaken {
-    if (this.talk.knows(id)) return this.chat();
+    if (this.talk.knows(id)) return this.chat([id]);
     if (this.talk.isDeleted(chat)) return { refused: DELETED, gone: true };
     const turns = this.talk.turns(chat);
     const picks = pressed ?? typed(turns, text);

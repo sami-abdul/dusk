@@ -297,3 +297,11 @@ it('keeps the talk from before the update as the open chat, and what an older ve
   await bench.restart();
   expect(await chat()).toMatchObject({ id: now, messages: [{ text: 'What waits for me?' }, {}, { text: 'Written there' }, {}] });
 });
+
+it('says what became of words that come once more, when another chat is open by then', async () => {
+  const { id } = await say('Close the invoice');
+  await done(id);
+  const first = await another();
+  const { body } = await say('Close the invoice', { id, chat: first });
+  expect(body).toMatchObject({ messages: [], elsewhere: [{ chat: first, answer: { to: id, state: 'ready' } }] });
+});

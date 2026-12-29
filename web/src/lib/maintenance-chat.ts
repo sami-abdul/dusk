@@ -194,8 +194,11 @@ function take(chat: MaintenanceChat): void {
   // An older answer can come after a newer one, also after that of a new conversation
   if (state.chat && chat.revision < state.chat.revision) return;
   const there = new Set([...chat.messages.map(({ id }) => id), ...(chat.elsewhere ?? []).map(({ answer }) => answer.to)]);
-  const unsent = state.unsent.filter(({ id }) => !there.has(id));
-  set({ chat, lost: false, ...(unsent.length !== state.unsent.length && { unsent }) });
+  // A deleted chat that is open came back, and what was not sent in it can go there again.
+  const isBack = (one: Unsent) => one.gone === true && one.chat === chat.id;
+  const isOther = state.unsent.some((one) => there.has(one.id) || isBack(one));
+  const unsent = state.unsent.filter(({ id }) => !there.has(id)).map((one) => (isBack(one) ? { ...one, gone: undefined, reason: undefined } : one));
+  set({ chat, lost: false, ...(isOther && { unsent }) });
   tell(chat);
 }
 
@@ -235,8 +238,8 @@ export function readChat(): Promise<void> {
     while (owed) {
       owed = false;
       try {
-        const here = new Set(state.chat?.messages.map(({ id }) => id));
-        take(await maintenanceApi.read([...asked].filter((id) => !here.has(id)).slice(-ASKED_AT_ONCE)));
+        // Also of those in the chat on this page: another one can be open by now, and their answer there
+        take(await maintenanceApi.read([...asked].slice(-ASKED_AT_ONCE)));
       } catch {
         set({ lost: true });
       }
@@ -334,7 +337,7 @@ async function bring(words: Unsent, chat: string): Promise<boolean> {
     const refused = isAnswer(err) && status !== 401;
     const gone = refused && status === 410;
     change(id, { since: undefined, ...(gone && { gone }), ...(status !== 401 && { stopped: refused, mayHaveArrived: !refused, reason: refused ? err.message : replyFailure(err).error }) });
-    if (refused && !(state.open && isHere(now().unsent.find((one) => one.id === id) ?? words, state.chat))) {
+    if (refused && !(state.open && !state.listing && isHere(now().unsent.find((one) => one.id === id) ?? words, state.chat))) {
       if (!state.open) set({ news: true });
       toast.error('Your message was not sent', { id: NOTE, description: err.message, action: { label: 'Open', onAction: () => (gone ? openChat() : showChat(chat)) } });
     }
@@ -410,10 +413,10 @@ export async function goTo(chat: string): Promise<void> {
   arrive();
 }
 
-/** Deletes a chat with what was not sent in it. Resolves with how to take that back. */
+/** Deletes a chat with what was not sent in it, but for a try that is under way. Resolves with how to take that back. */
 export async function deleteChat(chat: string): Promise<() => Promise<void>> {
   await taken(maintenanceApi.remove(chat));
-  const ofIt = now().unsent.filter((one) => one.chat === chat && one.stopped);
+  const ofIt = now().unsent.filter((one) => one.chat === chat && one.since === undefined);
   set({ unsent: now().unsent.filter((one) => !ofIt.includes(one)) });
   return async () => {
     await taken(maintenanceApi.bringBack(chat));
