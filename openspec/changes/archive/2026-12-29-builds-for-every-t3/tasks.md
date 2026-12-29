@@ -27,4 +27,4 @@
 ## 6. The first runs
 - [x] 6.1 A build or a try on Linux that GitHub had no machine for does not count, and the next look starts the version again.
 - [x] 6.2 A Mac that GitHub does not give holds no build back.
-- [ ] 6.3 The release holds every stable version and the newest nightlies, and a stranger's install works.
+- [x] ~~6.3 The release holds every stable version and the newest nightlies, and a stranger's install works.~~ Struck: not done yet when this was filed. The look goes on by itself every 30 minutes, and HQ keeps the check of the release

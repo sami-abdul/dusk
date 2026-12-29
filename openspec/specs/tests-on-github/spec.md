@@ -61,8 +61,8 @@ A push to `main` that holds exactly the files with which a commit has passed, in
 - **THEN** its status is green at once and says `The same files as the tested` and the short name of that commit
 
 #### Scenario: It brings other packages
-- **WHEN** such a push to `main` brings a lock file whose packages no run on `main` has put aside yet
-- **THEN** everything runs, because every branch takes its packages from there
+- **WHEN** such a push to `main` brings another lock file
+- **THEN** it is left out all the same, because every run fetches its own packages
 
 #### Scenario: Main comes into a branch that has passed
 - **WHEN** somebody merges `main` into a branch that has passed, and git needs no help with it
@@ -146,3 +146,10 @@ Once a day and on demand, GitHub's machines SHALL install, build, test and start
 #### Scenario: A version breaks
 - **WHEN** one of these fails
 - **THEN** the status `dusk/versions` on the newest commit of `main` is red and names the version and the step
+
+### Requirement: No Cache Between Runs
+No workflow of this repository SHALL keep a cache or take anything out of one. A job without rights can write into a cache, and whatever takes it out later would run it as its own.
+
+#### Scenario: Other people's code leaves something behind
+- **WHEN** a job that runs other people's code writes a cache under a name of ours
+- **THEN** no run of the tests, and no other run, ever takes it
