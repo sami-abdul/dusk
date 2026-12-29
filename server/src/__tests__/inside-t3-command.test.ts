@@ -9,7 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 /* What `scripts/inside-t3.sh` does with T3's source and its own folder. The build itself needs T3's real source. */
 
 const REPO = path.resolve(import.meta.dirname, '../../..');
-const { putIn, urlHere } = await import(path.join(REPO, 'scripts/lib/inside-t3.mjs'));
+const { urlHere } = await import(path.join(REPO, 'scripts/lib/inside-t3.mjs'));
+const { putIn } = await import(path.join(REPO, 'scripts/lib/inside-t3-pieces.mjs'));
 const SIDEBAR = 'apps/web/src/components/sidebar/SidebarChrome.tsx';
 /** The two places in T3's sidebar that the entry goes after. */
 const PLACES = `import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
