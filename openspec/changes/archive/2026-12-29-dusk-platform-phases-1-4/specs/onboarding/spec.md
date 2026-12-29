@@ -49,7 +49,7 @@ The connect screen SHALL list this device, every machine in Settings, Connection
 - **THEN** nothing on it pairs or changes a machine
 
 ### Requirement: Setup Only Reads T3
-Reading T3 for setup SHALL NOT change anything in T3, and the scan SHALL refuse any statement that could write. Background cleanup SHALL use a subscription the operator already has in T3, ranked by the quota it has left, and SHALL NOT ask for another API key.
+Reading T3 for setup SHALL NOT change anything in T3, and the scan SHALL refuse any statement that could write. Background cleanup SHALL run on the subscription in T3 that the operator picked, and SHALL NOT ask for another API key. The quota each has left SHALL only decide in which order they are offered or stand in.
 
 #### Scenario: Operator leaves before the end
 - **WHEN** the operator closes setup on the screen with their workstreams

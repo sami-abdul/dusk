@@ -32,11 +32,11 @@ Within seconds of new waiting messages being stored, Dusk SHALL batch eligible c
 
 #### Scenario: Voice note, unread WhatsApp media, or truncated open evidence stays waiting
 - **WHEN** a chat has an unread voice note or WhatsApp media from original senders, or open inbound evidence was omitted by the 24-message/30-day window or clipped past 2,000 characters, and the plan returns `waits: "no"`
-- **THEN** code checks override the verdict so the conversation stays waiting
+- **THEN** code checks override the verdict so the conversation stays waiting, except for a long mail as "A Mail That Wants No Answer Asks for None" in `background-tidying` says
 
 #### Scenario: Multi-chat batch clear of a direct question is rechecked alone
 - **WHEN** a multi-chat batch returns `waits: "no"` for a chat containing an open direct question
-- **THEN** code checks refuse the batch clear and recheck that chat alone in an isolated single-chat prompt, and a solitary unanswered direct question in a 1-on-1 non-Cc chat SHALL NOT be cleared
+- **THEN** code checks refuse the batch clear and recheck that chat alone in an isolated single-chat prompt, and a solitary unanswered direct question in a 1-on-1 non-Cc chat SHALL NOT be cleared, except in a mail from a sender the person never wrote to, as the same requirement of `background-tidying` says
 
 #### Scenario: Tool and user identity decisions stay authoritative
 - **WHEN** a chat is from a tool-authoritative channel (such as WhatsApp Mac or a linked account) or the operator marked a sender as "This is not me"

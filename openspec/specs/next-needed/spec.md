@@ -37,7 +37,7 @@ Every workstream SHALL say when the person is needed there next and for what, or
 - **THEN** the workstream says that it is needed for that review, without a date
 
 ### Requirement: Needed Today Or Later
-A workstream SHALL need the person when what needs them first is overdue, is for today, or waits now. In every other case it SHALL stand as it does apart from what needs them: done, moving, waiting or quiet. It SHALL say how it stands apart from that in any case, so that a page can go by a clock of its own. The line that says where it stands SHALL name what waits for the person only while it needs them, and the next step SHALL be what needs them first then. A question for a later day SHALL be in neither. The number beside Workstreams in the sidebar SHALL count one that is done and needs the person only on a later day.
+A workstream SHALL need the person when what needs them first is overdue, is for today, or waits now. In every other case it SHALL stand as it does apart from what needs them: done, moving, waiting or quiet. It SHALL say how it stands apart from that in any case, so that a page can go by a clock of its own. The line that says where it stands SHALL name what waits for the person only while it needs them, and the next step SHALL be what needs them first then. A question for a later day SHALL be in neither. The green dot beside Workstreams in the sidebar SHALL stand also for one that is done and needs the person only on a later day.
 
 #### Scenario: A question for next week
 - **WHEN** the only question in a workstream is for next Tuesday, and an agent works there

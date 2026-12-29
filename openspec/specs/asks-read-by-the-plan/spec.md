@@ -38,11 +38,11 @@ When the picked plan has read a conversation in which an agent asks for somethin
 
 #### Scenario: The thread does not hold it
 - **WHEN** an agent asks the person to send Nora the text, and no message of the thread holds one
-- **THEN** the item says that the agent did not give the text, and one press asks the agent for it. The item stays open
+- **THEN** the item says that Dusk found no text for Nora in the messages it read, and one press asks the agent for it. The item stays open
 
 #### Scenario: The text is somebody else's
 - **WHEN** the plan gives a mail that the agent cites, or a text of another agent, as the one that the person is to send
-- **THEN** the item does not show it as that text, and says that the agent did not give one
+- **THEN** the item does not show it as that text, and says that Dusk found none
 
 #### Scenario: A piece of it is hidden
 - **WHEN** a link or a text to send lost a piece before Dusk got it, because the piece looked like a key
