@@ -3,14 +3,14 @@ import { T3, TAG } from './names.mjs';
 
 const { GITHUB_API_URL = 'https://api.github.com', GITHUB_REPOSITORY, GITHUB_TOKEN } = process.env;
 
-async function ask(url, { method = 'GET', body, type = 'application/json', missing = false } = {}) {
+async function ask(url, { method = 'GET', body, type = 'application/json', accept = 'application/vnd.github+json', missing = false } = {}) {
   for (let tries = 4; ; tries--) {
     // What changes something is told once: whether it arrived is seen in what comes after.
     const last = tries === 1 || method !== 'GET';
     try {
       const answer = await fetch(url, {
         method, body, signal: AbortSignal.timeout(180_000),
-        headers: { accept: 'application/vnd.github+json', 'user-agent': 'generic-client', ...(GITHUB_TOKEN ? { authorization: `Bearer ${GITHUB_TOKEN}` } : {}), ...(body ? { 'content-type': type } : {}) },
+        headers: { accept, 'user-agent': 'generic-client', ...(GITHUB_TOKEN ? { authorization: `Bearer ${GITHUB_TOKEN}` } : {}), ...(body ? { 'content-type': type } : {}) },
       });
       if (answer.ok) return answer;
       if (answer.status === 404 && missing) return null;
@@ -43,7 +43,7 @@ export function ours(repository = GITHUB_REPOSITORY) {
         if (some.length < 100) return all;
       }
     },
-    read: async ({ url }) => (await fetch(url, { headers: { accept: 'application/octet-stream', 'user-agent': 'generic-client', ...(GITHUB_TOKEN ? { authorization: `Bearer ${GITHUB_TOKEN}` } : {}) }, signal: AbortSignal.timeout(60_000) }).then((answer) => (answer.ok ? answer.text() : Promise.reject(new Error(`GitHub answered ${answer.status} for a file of the release`))))),
+    read: async ({ url }) => (await ask(url, { accept: 'application/octet-stream' })).text(),
     upload: async (release, name, bytes, type) => (await ask(`${release.upload_url.replace(/\{.*$/, '')}?name=${encodeURIComponent(name)}`, { method: 'POST', body: bytes, type })).json(),
     rename: ({ id }, name) => api(`${repository}/releases/assets/${id}`, { method: 'PATCH', body: { name } }),
     remove: ({ id }) => api(`${repository}/releases/assets/${id}`, { method: 'DELETE' }),
@@ -56,8 +56,16 @@ export function ours(repository = GITHUB_REPOSITORY) {
 /** The list in the release as it is now, or null while there is none. */
 export async function listNow(gh, release) {
   if (!release) return null;
-  const all = (await gh.files(release.id)).filter((one) => one.state === 'uploaded');
-  // A run that ended between taking the old list away and naming the new one leaves only the new one.
-  const file = all.find((one) => one.name === 'builds.json') ?? all.find((one) => one.name === 'builds.json.new');
-  return file ? gh.read(file) : null;
+  for (let tries = 3; ; tries--) {
+    const all = (await gh.files(release.id)).filter((one) => one.state === 'uploaded');
+    // A run that ended between taking the old list away and naming the new one leaves only the new one.
+    const file = all.find((one) => one.name === 'builds.json') ?? all.find((one) => one.name === 'builds.json.new');
+    try {
+      return file ? await gh.read(file) : null;
+    } catch (err) {
+      // Another run can put a new list in its place at this moment.
+      if (tries === 1) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
+  }
 }

@@ -23,7 +23,7 @@ const SHOWS = {
 export const WORDS = {
   name: APP.toLowerCase(),
   title: APP,
-  tagline: 'Everything your agents need from you, in one list inside T3 Code. Unofficial, and it needs a Dusk that runs.'.replace('Dusk', APP),
+  tagline: `Everything your agents need from you, in one list inside T3 Code. Unofficial, and it needs a ${APP} that runs.`,
   description: [
     `${UNOFFICIAL} It is T3 Code's own interface, built from its public source, with one more entry in the sidebar.`,
     `You need ${APP} itself: a free program with open source that runs on your computer, next to T3 Code. Without it the entry only tells you how to get it. ${REPOSITORY} says how.`,

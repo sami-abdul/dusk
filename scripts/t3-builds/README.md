@@ -16,7 +16,7 @@ GitHub stops a workflow that runs by the clock when nobody pushed to the reposit
 
 | Step | What | Rights |
 |---|---|---|
-| look | Which versions have no build, or one from before the last change to what we add. Stable ones from 0.1.16 on and the 20 newest nightlies, at most six a run, the newest first. With nothing to do the run ends here, in seconds. | reads |
+| look | Which versions have no build, or one from before the last change to what we add. Stable ones from 0.1.16 on and the 20 newest nightlies, at most six a run, the newest first. It also sees whether a run broke off while it wrote the lists, which the last step then mends. With nothing to do the run ends here, in seconds. | reads |
 | build | T3's source at the tag, our pieces, T3's own build, and the archive | none |
 | try | T3's real app of that version starts twice, first as it comes and then with the archive. The entry is there, a made-up page answers in it, a thread opens, the window reports no error that T3 alone does not, and the number of requests shows. Stable versions also on a Mac. | none |
 | gather | Both lists as they would be, and an installation with the public directory's own tool | reads |
@@ -36,7 +36,7 @@ The release has the tag `t3-interface`. It is marked as a trial, so GitHub never
 
 Stable versions stay. Nightlies beyond the newest 20 go, and so does an archive that was replaced, one change of the list later. Files that the workflow did not make are left alone.
 
-A version where the entry has no place is given up at once, any other failure after the third time. One issue names them. It is the same one each time, and it closes when none is left. A given-up version is tried again when what we add changes, or on request.
+A version where the entry has no place is given up at once, any other failure after the third time. When it was a machine that gave no answer, it is tried again six hours later. One issue names them. It is the same one each time, and it closes when none is left. A given-up version is tried again when what we add changes, or on request.
 
 ## The public directory
 

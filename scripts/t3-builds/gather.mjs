@@ -21,7 +21,7 @@ const plan = JSON.parse(process.env.PLAN);
 const now = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 const gh = ours();
 const results = collect(folder, plan, now);
-const { list, files } = listsAfter(readList(await listNow(gh, await gh.release())), results, plan, now);
+const { files } = listsAfter(readList(await listNow(gh, await gh.release())), results, plan, now);
 fs.mkdirSync(out, { recursive: true });
 for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(out, name), text);
 
@@ -35,7 +35,9 @@ if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_S
 
 // ---- The directory's own tool ----
 
-const listed = results.made.filter((one) => list.builds.some(({ file }) => file === one.file));
+// The directory takes no more than its share, so the oldest nightlies can be in `builds.json` alone.
+const { builds: described } = JSON.parse(files['dusk.json'] ?? '{"install":{"builds":{}}}').install;
+const listed = results.made.filter((one) => described[one.t3]?.sha256 === one.sha256);
 if (listed.length) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'directory-'));
   const tool = async (...args) => (await promisify(execFile)('node', [path.join(process.env.TOOLS, 'node_modules/t3extensions/bin/t3ext.mjs'), ...args], { cwd: home, env: { PATH: process.env.PATH, HOME: home, T3EXT_HOME: path.join(home, 'tool') } })).stdout;

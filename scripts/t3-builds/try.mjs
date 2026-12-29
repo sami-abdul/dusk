@@ -76,8 +76,10 @@ try {
     console.log(`No thread could be made here: ${err.message.split('\n')[0]}`);
   }
   const { environmentId } = await t3.identity();
+  // An address of no thread, when none could be made. T3 by itself is sent there too, so what it says of that is known.
+  const shownThread = thread ?? crypto.randomUUID();
   const walk = async () => {
-    for (const hash of ['#/settings/general', '#/', ...(thread ? [`#/${environmentId}/${thread}`] : [])]) {
+    for (const hash of ['#/settings/general', '#/', `#/${environmentId}/${shownThread}`]) {
       await page.evaluate((to) => { location.hash = to; }, hash);
       await sleep(2_500);
     }
@@ -107,7 +109,7 @@ try {
     await page.screenshot({ path: path.join(out, 'entry.png') });
   });
   await point('A thread opens', async () => {
-    const id = thread ?? crypto.randomUUID();
+    const id = shownThread;
     await page.evaluate(() => {
       window.been = [];
       const note = () => window.been.push(location.href);

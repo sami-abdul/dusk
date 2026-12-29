@@ -14,4 +14,4 @@
 - [x] 3.2 A script for the pictures.
 
 ## 4. Proof
-- [ ] 4.1 Runs on this branch built, tried and packed every stable version since 0.1.16 and the ten newest nightlies.
+- [x] 4.1 Runs on this branch built, tried and packed every stable version since 0.1.16 and the ten newest nightlies.

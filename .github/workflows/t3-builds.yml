@@ -35,9 +35,9 @@ on:
 
 permissions: {}
 
-# A run that waits gives way to a newer one, which finds the same work. What a person asked for waits in a line of its own.
+# A run that waits gives way to a newer one, which finds the same work. What a person asked for waits for nobody.
 concurrency:
-  group: t3-builds-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && 'asked' || 'by-itself' }}
+  group: t3-builds-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'by-itself' }}
   cancel-in-progress: false
 
 jobs:
@@ -52,6 +52,7 @@ jobs:
       plan: ${{ steps.look.outputs.plan }}
       builds: ${{ steps.look.outputs.builds }}
       macs: ${{ steps.look.outputs.macs }}
+      mend: ${{ steps.look.outputs.mend }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -189,14 +190,14 @@ jobs:
 
   publish:
     needs: [look, build, linux, mac]
-    if: ${{ !cancelled() && needs.look.outputs.builds != '' && vars.T3_BUILDS == 'on' && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && (needs.look.outputs.builds != '' || needs.look.outputs.mend != '') && vars.T3_BUILDS == 'on' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
-    # Two runs that write at once would lose a build of one of them.
+    # Two runs that write at once would lose a build of one of them. All that wait get their turn.
     concurrency:
       group: t3-builds-publish
-      cancel-in-progress: false
+      queue: max
     permissions:
       contents: write
       issues: write

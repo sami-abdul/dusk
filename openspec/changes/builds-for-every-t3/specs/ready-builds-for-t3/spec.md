@@ -41,10 +41,10 @@ Archives SHALL be uploaded before `builds.json` and `dusk.json`, which name them
 
 #### Scenario: Cut off in the middle
 - **WHEN** a run ends after it uploaded an archive and before it wrote the list
-- **THEN** the list still names only files that are there, and the next run goes on
+- **THEN** the list still names only files that are there, and the next run goes on, also with nothing to build
 
 ### Requirement: A Version That Does Not Fit
-A version where the entry has no place SHALL be named as unfit with one plain line. One that fails in another way SHALL be tried three times first. It SHALL be tried again when what Dusk adds changed, or when a person asks. One issue SHALL name all of them, the same one each time, and SHALL be closed when none is left. The run itself SHALL NOT fail for it.
+A version where the entry has no place SHALL be named as unfit with one plain line. One that fails in another way SHALL be tried three times first, and again some hours later when it was a machine that gave no answer. It SHALL be tried again when what Dusk adds changed, or when a person asks. One issue SHALL name all of them, the same one each time, and SHALL be closed when none is left. The run itself SHALL NOT fail for it.
 
 #### Scenario: T3 moved the place
 - **WHEN** a version of T3 has changed where the entry goes

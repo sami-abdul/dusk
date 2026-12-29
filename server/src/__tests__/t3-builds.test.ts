@@ -11,7 +11,7 @@ const REPO = path.resolve(import.meta.dirname, '../../..');
 const lib = (name: string) => import(path.join(REPO, 'scripts/t3-builds/lib', name));
 const { afterRun, candidates, EMPTY, issueText, leftOver, listing, nameOf, newestFirst, plain, readList, readName, versionsIn, whatToBuild } = await lib('rules.mjs');
 const { naming, pack, PAPERS, problemOf, sha256 } = await lib('archive.mjs');
-const { publish } = await lib('publishing.mjs');
+const { isInOrder, publish } = await lib('publishing.mjs');
 const { addressOf, WORDS } = await lib('names.mjs');
 
 const NOW = '2026-12-29T12:00:00Z';
@@ -86,6 +86,14 @@ describe('the lists after a run', () => {
     const counts = [1, 2, 3].map(() => (now = after(now, { failed: [{ t3: '0.1.18', why: 'It broke.' }] })).unfit.length);
     expect(counts).toEqual([0, 0, 1]);
     expect(after(now, { made: [build('0.1.18')] })).toMatchObject({ unfit: [], tried: [], builds: [{ t3: '0.1.18' }] });
+  });
+
+  it('try a version again after some hours when it was a machine that gave no answer', () => {
+    let now = list();
+    for (let i = 0; i < 3; i++) now = after(now, { failed: [{ t3: '0.1.18', why: 'The machine gave no answer.', lost: true }] });
+    expect(now.unfit).toHaveLength(1);
+    const names = (at: string) => whatToBuild({ list: now, released: ['0.1.18'], parts: 'now', now: at }).builds.length;
+    expect([names('2026-12-29T17:59:00Z'), names('2026-12-29T18:00:00Z')]).toEqual([0, 1]);
   });
 
   it('do not call a version unfit that still has the build before', () => {
@@ -339,7 +347,12 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     const described = state.files.find((one) => one.name === 'dusk.json');
     for (const { url } of Object.values(JSON.parse(described?.bytes.toString() ?? '{"install":{"builds":{}}}').install.builds) as { url: string }[]) expect(state.files.map((one) => one.name)).toContain(path.basename(url));
     state.stopAt = '';
-    await publish(gh, folder, planOf(planned('0.1.17')), '2026-12-29T14:00:00Z');
+    // What the next look finds: with the list in force there is nothing to build, and yet something to do.
+    expect(await isInOrder(gh, state.release, planOf())).toBe(false);
+    const isInForce = state.files.some((one) => one.name === 'builds.json') && builds().builds.length === 2;
+    await publish(gh, folder, isInForce ? planOf() : planOf(planned('0.1.17')), '2026-12-29T14:00:00Z');
+    expect(await isInOrder(gh, state.release, planOf())).toBe(true);
+    expect(JSON.parse(state.files.find((one) => one.name === 'dusk.json')!.bytes.toString()).t3Versions).toEqual(['0.1.18', '0.1.17']);
     expect(builds().builds.map((one: { t3: string }) => one.t3)).toEqual(['0.1.18', '0.1.17']);
     expect(state.files.filter((one) => one.name.endsWith('.new'))).toEqual([]);
     for (const { file } of builds().builds) expect(state.files.some((one) => one.name === file)).toBe(true);

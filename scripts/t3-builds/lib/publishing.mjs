@@ -40,19 +40,35 @@ async function tell(gh, list) {
   else if (issue.state !== 'open' || issue.body !== body) await gh.changeIssue(issue, { state: 'open', body });
 }
 
+/** An upload that broke off leaves a file with nothing in it. */
+const isBroken = (one) => one.state !== 'uploaded' && one.uploader?.login === 'github-actions[bot]';
+
 /** Ends a change of lists that was cut off. While the old list is there, the new one was not whole or not yet in force. */
 async function settle(gh, release) {
   const all = [];
   for (const one of await gh.files(release.id)) {
-    // An upload that broke off leaves a file with nothing in it.
-    if (one.state === 'uploaded') all.push(one);
-    else if (one.uploader?.login === 'github-actions[bot]') await gh.remove(one);
+    if (isBroken(one)) await gh.remove(one);
+    else all.push(one);
   }
   for (const next of all.filter((one) => one.name.endsWith('.json.new'))) {
     const name = next.name.slice(0, -'.new'.length);
     if (all.some((one) => one.name === name)) await gh.remove(next);
     else await gh.rename(next, name);
   }
+}
+
+/** Whether both lists are whole and say what they would say after a run without builds. If not, a run without builds mends them. */
+export async function isInOrder(gh, release, plan) {
+  if (!release) return true;
+  const there = await gh.files(release.id);
+  if (there.some((one) => isBroken(one) || one.name.endsWith('.json.new'))) return false;
+  const { files } = listsAfter(readList(await listNow(gh, release)), { made: [], failed: [] }, plan, '');
+  for (const [name, text] of Object.entries(files)) {
+    const file = there.find((one) => one.name === name);
+    // One that another run takes away at this moment is not in order either.
+    if (!file || await gh.read(file).catch(() => null) !== text) return false;
+  }
+  return true;
 }
 
 /** One run at a time comes here, which the workflow sees to. It goes by the list as it is now, not as the run found it at its start. */

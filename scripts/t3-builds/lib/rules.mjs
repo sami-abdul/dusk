@@ -4,13 +4,15 @@
  */
 
 /** The first version of T3 whose app takes an interface of one's own. */
-const FIRST = '0.1.16';
+export const FIRST = '0.1.16';
 /** This many of the newest nightlies have a build. */
 export const NIGHTLIES = 20;
 /** One run makes no more than this. The next one goes on, so a new version never waits behind all the others. */
 export const PER_RUN = 6;
 /** A version that went wrong this often waits until what we add changes, or until somebody asks for it. */
 export const TRIES = 3;
+/** When the last time went wrong before the build had a say, such as with a machine that gave no answer, it is tried again after so long. */
+const REST_MS = 6 * 3_600_000;
 /** What the public directory takes in one listing. */
 const LISTED = 32;
 
@@ -55,19 +57,19 @@ export function readList(text) {
 }
 
 /** Whether a version went wrong too often with what we add now. */
-const givenUp = (list, version, parts) => list.tried.some((one) => one.t3 === version && one.parts === parts && one.count >= TRIES);
+const givenUp = (list, version, parts, now) => list.tried.some((one) => one.t3 === version && one.parts === parts && one.count >= TRIES && !(Date.parse(one.again) <= Date.parse(now)));
 
 /**
  * What a run has to do, the most urgent first: the two newest stable versions and the four newest nightlies,
  * then the others. `released` are the versions that T3 has published, the newest first. `asked` are those that
  * a person named: they are built in any case.
  */
-export function whatToBuild({ list, released, parts, asked = null }) {
+export function whatToBuild({ list, released, parts, now, asked = null }) {
   const stable = released.filter((version) => !isNightly(version));
   const nightlies = released.filter(isNightly).slice(0, NIGHTLIES);
   const isFirst = new Set([...stable.slice(0, 2), ...nightlies.slice(0, 4)]);
   const wanted = asked ?? [...stable, ...nightlies]
-    .filter((version) => !list.builds.some((one) => one.t3 === version && one.parts === parts) && !givenUp(list, version, parts))
+    .filter((version) => !list.builds.some((one) => one.t3 === version && one.parts === parts) && !givenUp(list, version, parts, now))
     .sort((a, b) => isFirst.has(b) - isFirst.has(a) || newestFirst(a, b)).slice(0, PER_RUN);
   return {
     stay: nightlies,
@@ -83,7 +85,7 @@ export function plain(text) {
 
 /**
  * The lists after a run. `made` are the builds that passed everything, as `builds.json` names them, and `failed`
- * the versions that did not, with `why` and `misfit` when the entry has no place there.
+ * the versions that did not, with `why`, `misfit` when the entry has no place there, and `lost` when a machine gave no answer.
  */
 export function afterRun(list, { made, failed, stay, parts, now }) {
   // `stay` is from the start of the run. A nightly that came out since is newer than all of them.
@@ -92,9 +94,9 @@ export function afterRun(list, { made, failed, stay, parts, now }) {
   const added = made.filter((one) => stays(one.t3) && isNew(one));
   const builds = [...added, ...list.builds.filter((old) => stays(old.t3) && !added.some((one) => one.t3 === old.t3))].sort((a, b) => newestFirst(a.t3, b.t3));
 
-  const again = failed.filter((one) => stays(one.t3)).map(({ t3, why, misfit }) => {
+  const again = failed.filter((one) => stays(one.t3)).map(({ t3, why, misfit, lost }) => {
     const before = list.tried.find((one) => one.t3 === t3 && one.parts === parts);
-    return { t3, parts, count: misfit ? TRIES : (before?.count ?? 0) + 1, why: plain(why), since: before?.since ?? now };
+    return { t3, parts, count: misfit ? TRIES : (before?.count ?? 0) + 1, why: plain(why), since: before?.since ?? now, ...(lost ? { again: new Date(Date.parse(now) + REST_MS).toISOString() } : {}) };
   });
   const settled = new Set([...added, ...again].map((one) => one.t3));
   const tried = [...again, ...list.tried.filter((one) => stays(one.t3) && !settled.has(one.t3))].sort((a, b) => newestFirst(a.t3, b.t3));

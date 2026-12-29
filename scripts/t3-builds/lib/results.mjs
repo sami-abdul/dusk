@@ -10,7 +10,7 @@ function answerIn(folder) {
     const { ok, why, misfit, commit } = JSON.parse(fs.readFileSync(path.join(folder, 'result.json'), 'utf8'));
     return { ok: ok === true, why, misfit: misfit === true, commit };
   } catch {
-    return { ok: false, why: 'The machine gave no answer.' };
+    return { ok: false, lost: true, why: 'The machine gave no answer.' };
   }
 }
 
@@ -27,7 +27,7 @@ export function collect(folder, { builds, parts, dusk }, now) {
     const isFile = !wrong && fs.lstatSync(at, { throwIfNoEntry: false })?.isFile();
     const bytes = isFile ? fs.readFileSync(at) : null;
     const problem = wrong ? null : bytes ? problemOf(bytes) : 'it is not there';
-    if (wrong || problem) failed.push({ t3, why: wrong ? wrong.why : `The archive is not right: ${problem}.`, misfit: wrong?.misfit });
+    if (wrong || problem) failed.push({ t3, why: wrong ? wrong.why : `The archive is not right: ${problem}.`, misfit: wrong?.misfit, lost: wrong?.lost });
     else made.push({ t3, n, commit, dusk, parts, file, sha256: sha256(bytes), bytes: bytes.length, made: now });
   }
   return { made, failed };
