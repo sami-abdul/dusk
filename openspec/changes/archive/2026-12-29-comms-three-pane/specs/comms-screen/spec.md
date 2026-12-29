@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: One Row Per Person
-Comms SHALL list one row per person and workspace over all channels, with initials, name, the last line of the conversation, who has the next move and since when. A line the operator wrote SHALL start with "You:". The list SHALL offer search, a channel and workspace filter, and sorting by newest or by longest wait. With one channel picked, a tab SHALL list only the people for whom it is true on that channel.
+Comms SHALL list one row per person and workspace, as the settings file has them, over all channels, and under each group that one of their conversations stands in. The row SHALL have initials, name, the last line of the conversation, who has the next move and since when. A line the operator wrote SHALL start with "You:". The list SHALL offer search, a channel and group filter, and sorting by newest or by longest wait. With one channel picked, a tab SHALL list only the people for whom it is true on that channel.
 
 #### Scenario: One person on two channels
 - **WHEN** a person wrote on WhatsApp and by email in one workspace
@@ -20,7 +20,7 @@ Comms SHALL list one row per person and workspace over all channels, with initia
 - **THEN** the list says so and offers to clear the search
 
 ### Requirement: Counts Agree
-The counts on "Waiting on you", "Drafts" and "All" SHALL be numbers of people, and the Comms badge SHALL equal the count on "Waiting on you" for the same workspace filter. Search and the channel filter SHALL NOT change these counts.
+The counts on "Waiting on you", "Drafts" and "All" SHALL be numbers of people, and the Comms badge SHALL equal the count on "Waiting on you" for the same group filter. Search and the channel filter SHALL NOT change these counts.
 
 #### Scenario: One person waits twice
 - **WHEN** one person has an unanswered message on two channels
