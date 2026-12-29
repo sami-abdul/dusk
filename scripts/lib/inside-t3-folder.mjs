@@ -19,7 +19,7 @@ export function placesIn(folder) {
     folder, mark: at('.made-by-inside-t3'), lock: at('.running'), source: at('source'), ready: at('interface'), old: at('interface.old'),
     packages: at('packages'), receipt: at('made.json'), next: at('made.json.new'), log: at('last-build.log'),
     // Ready builds as they were fetched, and one that is being unpacked. What a run that was cut off left in there goes.
-    archives: at('archives'), unpacked: at('interface.new'),
+    archives: at('archives'), unpacked: at('interface.new'), prepared: at('interface.new.json'),
   };
 }
 
@@ -96,14 +96,17 @@ const filesIn = (folder) => (there(folder) ? fs.readdirSync(folder, { recursive:
 
 const stopFor = (file) => new Stop(`${file} is not from this command, and this would remove it. Nothing was changed. Move it away, or name another folder with --folder.`);
 
+/** Stops when a folder holds a file that is not one of ours. */
+export function checkFiles(folder, isMade) {
+  const other = filesIn(folder).find((name) => !isMade(name));
+  if (other) throw stopFor(path.join(folder, other));
+}
+
 /** Stops when a file of someone else is among the builds. The receipt names what came with this one and with the one before. */
 export function checkBuilds(p) {
   const { files = [], before = [] } = readJson(p.receipt) ?? {};
   const made = new Set([...files, ...before]);
-  for (const folder of [p.ready, p.old]) {
-    const other = filesIn(folder).find((name) => !made.has(name));
-    if (other) throw stopFor(path.join(folder, other));
-  }
+  for (const folder of [p.ready, p.old]) checkFiles(folder, (name) => made.has(name));
 }
 
 /** Left in the source while git changes its files, with the tag that it changes them to. */
@@ -139,15 +142,17 @@ export async function changeSource(p, git, tag) {
 
 /**
  * Puts a whole build in place of the one before. T3 keeps the folder, not what is in it, and loads the new one by
- * itself. The build before comes back when anything goes wrong, and `settle` ends what was cut off.
+ * itself. The build before comes back when anything goes wrong, and `settle` ends what was cut off. `check` can still
+ * end it: it comes after all that a busy disk can hold up, and right before anything moves.
  */
-export function publish(p, made, about) {
+export function publish(p, made, about, check = () => {}) {
   checkBuilds(p);
   const files = filesIn(made);
   fs.rmSync(p.old, { recursive: true, force: true });
   try {
     // Before anything moves, because a full disk shows here.
     fs.writeFileSync(p.next, JSON.stringify({ ...about, files, before: readJson(p.receipt)?.files ?? [] }), { flush: true });
+    check();
     if (there(p.ready)) fs.renameSync(p.ready, p.old);
     fs.renameSync(made, p.ready);
     fs.renameSync(p.next, p.receipt);
@@ -166,14 +171,14 @@ export function publish(p, made, about) {
   }
 }
 
-/** Removes all that the command made, and the folder when nothing else is in it. A file of someone else stops it before. Gives back whether the folder is gone. */
-export async function takeAway(p, checkTheSource) {
+/** Removes all that the command made, and the folder when nothing else is in it. A file of someone else stops it before, and `check` looks for one outside the builds. Gives back whether the folder is gone. */
+export async function takeAway(p, check) {
   await alone(p, async () => {
     settle(p);
     checkBuilds(p);
-    if (there(p.source)) await checkTheSource();
+    await check();
     // The receipt last: until then another run knows whose files these are.
-    for (const file of [p.old, p.unpacked, p.ready, p.archives, p.source, p.packages, p.log, p.next, p.receipt]) fs.rmSync(file, { recursive: true, force: true });
+    for (const file of [p.old, p.unpacked, p.prepared, p.ready, p.archives, p.source, p.packages, p.log, p.next, p.receipt]) fs.rmSync(file, { recursive: true, force: true });
   });
   for (const file of [p.lock, `${p.lock}-journal`, p.mark, path.join(p.folder, NOBODYS)]) fs.rmSync(file, { force: true });
   try {

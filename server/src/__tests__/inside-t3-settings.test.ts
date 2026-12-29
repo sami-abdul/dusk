@@ -30,6 +30,7 @@ const run = async (args: readonly string[]): Promise<Said> => {
   else if (args[0] === '--ahead') {
     look.newest = [...offered];
     look.fetched = offered.filter((one) => args[1].split(',').includes(one.version));
+    look.prepared = look.fetched.findLast((one) => one.version !== look.inPlace?.version || one.n > look.inPlace.n!) ?? null;
   } else if (args[0] !== '--address') {
     if (!args.includes('--saved')) look.newest = [...offered];
     const version = args.includes('--version') ? args[args.indexOf('--version') + 1] : look.runs!;
@@ -51,7 +52,7 @@ beforeEach(() => {
   dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'inside-')));
   fs.mkdirSync(path.join(dir, '.dusk-inside-t3/interface'), { recursive: true });
   now = Date.parse('2026-12-29T12:00:00Z');
-  look = { listing: 'https://example.test/dusk.json', path: path.join(dir, '.dusk-inside-t3/interface'), ours: false, openApps: 1, apps: [], runs: '0.1.18', inPlace: null, fetched: [], newest: [], unfit: [] };
+  look = { listing: 'https://example.test/dusk.json', path: path.join(dir, '.dusk-inside-t3/interface'), ours: false, openApps: 1, apps: [], runs: '0.1.18', inPlace: null, fetched: [], prepared: null, newest: [], unfit: [] };
   asked = [];
   fail = null;
   hold = null;
@@ -232,7 +233,7 @@ describe('In step with T3', () => {
     expect(look.inPlace!.version).toBe('0.1.18');
     asked = [];
     await inside.heard(says({ app: '0.1.19' }));
-    expect(asked[0]).toBe('--saved --version 0.1.19');
+    expect(asked[0]).toBe(`--saved --version 0.1.19 --until ${now - 1_000 + FRESH_MS}`);
     expect(look.inPlace!.version).toBe('0.1.19');
     expect(await inside.state()).toMatchObject({ phase: 'used', t3: '0.1.19', better: null });
     // The window that T3 loads again for it says so once more, and nothing happens.
@@ -257,9 +258,9 @@ describe('In step with T3', () => {
     const inside = await inUse();
     offered.push({ version: '0.1.19', n: 1 });
     await inside.heard(says({ app: '0.1.19', opened: null }));
-    fail = { why: 'two', words: 'Two are open.' };
+    fail = { why: 'disk', words: 'The disk is full.' };
     await inside.setUp();
-    expect(await inside.state()).toMatchObject({ phase: 'used', problem: 'Two are open.' });
+    expect(await inside.state()).toMatchObject({ phase: 'used', problem: 'The disk is full.' });
     fail = null;
     now += BETTER_MS;
     await inside.lookAgain();
@@ -282,13 +283,31 @@ describe('In step with T3', () => {
     expect(await inside.state()).toMatchObject({ problem: null, better: { is: 'here' } });
   });
 
+  it('says nothing of a build that came too late for this start, and has one unpacked that was not', async () => {
+    const inside = await inUse();
+    offered.push({ version: '0.1.19', n: 1 });
+    await inside.heard(says({ app: '0.1.19', opened: null }));
+    fail = { why: 'late', words: 'Next time.' };
+    await inside.heard(says({ app: '0.1.19' }));
+    expect(await inside.state()).toMatchObject({ problem: null, better: { is: 'here' } });
+    fail = null;
+    look.prepared = null;
+    now += 60_000;
+    asked = [];
+    await inside.heard(says({ app: '0.1.19', opened: null }));
+    expect(asked).toEqual(['--ahead 0.1.19']);
+    now += 60_000;
+    await inside.heard(says({ app: '0.1.19', opened: null }));
+    expect(asked).toHaveLength(1);
+  });
+
   it('takes back what failed by itself once T3 opens and nothing is in the way', async () => {
     const inside = await inUse();
     offered.push({ version: '0.1.19', n: 1 });
     await inside.heard(says({ app: '0.1.19', opened: null }));
-    fail = { why: 'two', words: 'Two are open.' };
+    fail = { why: 'disk', words: 'The disk is full.' };
     await inside.heard(says({ app: '0.1.19' }));
-    expect((await inside.state()).problem).toBe('Two are open.');
+    expect((await inside.state()).problem).toBe('The disk is full.');
     fail = null;
     await inside.heard(says());
     expect(await inside.state()).toMatchObject({ phase: 'used', problem: null, better: null });

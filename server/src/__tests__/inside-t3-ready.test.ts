@@ -5,7 +5,8 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FRESH_MS, InsideT3 } from '../inside-t3/index.js';
 
 /* What `scripts/inside-t3.sh` does with a ready build: the list, the download, the archive and the folder. */
 
@@ -129,25 +130,22 @@ describe('A ready build', () => {
     expect(read('interface/index.html')).toBe('0.1.19 1');
   });
 
-  it.runIf(process.platform === 'linux')('stays as it is while two T3 apps are open', async () => {
+  it.runIf(process.platform === 'linux')('goes in place also while a command of T3 runs from another copy of its program', async () => {
     offer([{ t3: '0.1.18' }, { t3: '0.1.19' }]);
     await run(['--version', '0.1.18']);
-    const open = (name: string) => {
+    // As an AppImage does it: each start has the program at a place of its own.
+    const programs = ['window', 'command'].map((name) => {
       const program = path.join(dir, name, 't3code');
       fs.mkdirSync(path.dirname(program), { recursive: true });
-      if (!fs.existsSync(program)) fs.copyFileSync(process.execPath, program, fs.constants.COPYFILE_FICLONE);
-      return spawn(program, ['-e', 'setTimeout(() => {}, 60_000)'], { argv0: name, stdio: 'ignore' });
-    };
-    // One app, and a helper of its own that has another name.
-    const apps = [open('stable')];
-    apps.push(spawn(apps[0].spawnfile, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore' }));
+      fs.copyFileSync(process.execPath, program, fs.constants.COPYFILE_FICLONE);
+      return spawn(program, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore' });
+    });
     try {
-      expect(await last('--version', '0.1.18', '--again')).toEqual({ done: true });
-      apps.push(open('nightly'));
-      expect((await last('--version', '0.1.19')).stop).toMatchObject({ why: 'two' });
-      expect(read('interface/index.html')).toBe('0.1.18 1');
+      expect((await last('--look')).look.openApps).toBe(2);
+      expect(await last('--version', '0.1.19')).toEqual({ done: true });
+      expect(read('interface/index.html')).toBe('0.1.19 1');
     } finally {
-      for (const app of apps) app.kill();
+      for (const one of programs) one.kill();
     }
   });
 
@@ -169,6 +167,8 @@ describe('A ready build', () => {
     await run(['--for-page', '--ahead', '0.1.18,0.1.19']);
     const file = at('archives', 'dusk-for-t3-0.1.19-1.tar.gz');
     fs.writeFileSync(file, Buffer.alloc(fs.statSync(file).size));
+    // Also what was unpacked from it, which a power cut can leave empty.
+    fs.writeFileSync(at('interface.new/index.html'), '');
     expect((await last('--saved', '--version', '0.1.19')).stop.why).toBe('none');
     expect(fs.existsSync(file)).toBe(false);
     expect(read('interface/index.html')).toBe('0.1.18 1');
@@ -221,6 +221,87 @@ describe('A ready build', () => {
   });
 });
 
+describe('On a busy disk', () => {
+  /** A `sync` that takes as long as the disk needs, and notes each time it is asked. */
+  const slowDisk = (seconds: number) => {
+    fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'bin/sync'), `#!/bin/sh\necho x >> ${dir}/synced\nsleep ${seconds}\n`, { mode: 0o755 });
+  };
+  const synced = () => fs.readFileSync(path.join(dir, 'synced'), 'utf8').length / 2;
+  /** The server with the real command, and T3's window, which opened so long ago. */
+  const windowOpens = async (opened: number) => {
+    const meta = new Map<string, string>();
+    const data = path.join(dir, 'userdata');
+    fs.mkdirSync(data, { recursive: true });
+    fs.writeFileSync(path.join(data, 'desktop-settings.json'), JSON.stringify({ customFrontend: { directory: at('interface') } }));
+    const inside = new InsideT3({
+      run: async (args, hear) => {
+        const { out } = await run(['--for-page', ...args], { PATH: `${dir}/bin:${path.dirname(process.execPath)}:/usr/bin:/bin` });
+        const said = out.trim().split('\n').map((line) => JSON.parse(line));
+        said.forEach((one) => hear?.(one));
+        return said.at(-1);
+      },
+      hasApp: () => true, t3DataDir: data, timers: false, home: dir,
+      store: { getMeta: (key) => meta.get(key) ?? null, setMeta: (key, value) => void meta.set(key, value), deleteMeta: (key) => void meta.delete(key), recordAudit: () => ({}) as never },
+    });
+    await inside.heard({ app: '0.1.19', next: null, interface: '0.1.18', key: receipt().key, opened });
+    return inside.state();
+  };
+
+  it('leaves T3\'s window alone once somebody can type there, and goes in at the next start', async () => {
+    offer([{ t3: '0.1.18' }, { t3: '0.1.19' }]);
+    await run(['--version', '0.1.18']);
+    await run(['--for-page', '--ahead', '0.1.19']);
+    // Fetched, and not unpacked yet.
+    for (const name of ['interface.new', 'interface.new.json']) fs.rmSync(at(name), { recursive: true, force: true });
+    slowDisk(4);
+    const now = await windowOpens(FRESH_MS - 3_000);
+    expect(synced()).toBe(1);
+    expect(read('interface/index.html')).toBe('0.1.18 1');
+    expect(receipt()).toMatchObject({ version: '0.1.18' });
+    expect(now).toMatchObject({ problem: null, version: '0.1.18', better: { version: '0.1.19', is: 'here' } });
+    // What the disk took so long for is done, so nothing waits for it again.
+    expect(await windowOpens(1_000)).toMatchObject({ version: '0.1.19', better: null });
+    expect(synced()).toBe(1);
+  }, 60_000);
+
+  it('goes in at once when it was fetched ahead', async () => {
+    offer([{ t3: '0.1.18' }, { t3: '0.1.19' }]);
+    await run(['--version', '0.1.18']);
+    await run(['--for-page', '--ahead', '0.1.18,0.1.19']);
+    expect((await last('--look')).look.prepared).toEqual({ version: '0.1.19', n: 1 });
+    slowDisk(60);
+    expect(await windowOpens(1_000)).toMatchObject({ version: '0.1.19', better: null });
+    expect(fs.existsSync(path.join(dir, 'synced'))).toBe(false);
+  }, 30_000);
+
+  it('goes in on a press however long that takes', async () => {
+    offer([{ t3: '0.1.18' }, { t3: '0.1.19' }]);
+    await run(['--version', '0.1.18']);
+    slowDisk(1);
+    expect((await run(['--for-page', '--version', '0.1.19'], { PATH: `${dir}/bin:${path.dirname(process.execPath)}:/usr/bin:/bin` })).out).toContain('{"done":true}');
+    expect(synced()).toBe(1);
+    expect(read('interface/index.html')).toBe('0.1.19 1');
+  });
+
+  it('is not taken for unpacked when that was cut off', async () => {
+    offer([{ t3: '0.1.18' }, { t3: '0.1.19' }]);
+    await run(['--version', '0.1.18']);
+    slowDisk(60);
+    const child = spawn(process.execPath, [path.join(REPO, 'scripts/lib/inside-t3.mjs'), '--for-page', '--folder', at(), '--ahead', '0.1.19'], {
+      env: { HOME: dir, PATH: `${dir}/bin:/usr/bin:/bin`, COMMAND_INBOX_PORT: '1', COMMAND_INBOX_T3_BUILDS: base }, stdio: 'ignore',
+    });
+    const ended = new Promise((resolve) => child.on('close', resolve));
+    await vi.waitFor(() => expect(synced()).toBe(1), 10_000);
+    child.kill('SIGTERM');
+    await ended;
+    expect((await last('--look')).look).toMatchObject({ prepared: null, fetched: [{ version: '0.1.18' }, { version: '0.1.19' }] });
+    fs.rmSync(path.join(dir, 'bin'), { recursive: true });
+    expect(await last('--saved', '--version', '0.1.19')).toEqual({ done: true });
+    expect(read('interface/index.html')).toBe('0.1.19 1');
+  }, 30_000);
+});
+
 describe('What is no good', () => {
   const kept = async () => {
     offer([{ t3: '0.1.18' }]);
@@ -243,6 +324,7 @@ describe('What is no good', () => {
     ['a path outside in a pax name', [{ name: 'index.html', text: 'x' }, { name: 'pax', kind: 'x', text: '19 path=../outside\n' }, { name: 'plain', text: 'x' }]],
     ['one file twice', [{ name: 'index.html', text: 'x' }, { name: './index.html', text: 'y' }]],
     ['no index.html', [{ name: 'web/index.html', text: 'x' }]],
+    ['an index.html that is a folder', [{ name: 'index.html/', kind: '5' }, { name: 'index.html/app.js', text: 'x' }]],
   ])('refuses an archive with %s', async (_, entries) => {
     await kept();
     offer([{ t3: '0.1.19', bytes: archive(entries) }]);
@@ -311,6 +393,21 @@ describe('Taking it away', () => {
     fs.rmSync(at('note'));
     await run(['--version', '0.1.18']);
     await run(['--take-away']);
+    expect(fs.existsSync(at())).toBe(false);
+  });
+
+  it.each(['archives/note', 'archives/dusk-for-t3-notes.tar.gz', 'interface.new/note'])('keeps %s, which is the person\'s, and says so', async (mine) => {
+    offer([{ t3: '0.1.18' }, { t3: '0.1.19' }, { t3: '0.1.20' }]);
+    await run(['--version', '0.1.18']);
+    await run(['--for-page', '--ahead', '0.1.19']);
+    fs.writeFileSync(at(mine), 'mine');
+    for (const args of [['--take-away'], ['--version', '0.1.20']]) {
+      expect((await last(...args)).stop?.words, args[0]).toContain(`${mine} is not from this command`);
+      expect(read(mine)).toBe('mine');
+      expect(read('interface/index.html')).toBe('0.1.18 1');
+    }
+    fs.rmSync(at(mine));
+    expect(await last('--take-away')).toEqual({ done: true });
     expect(fs.existsSync(at())).toBe(false);
   });
 });

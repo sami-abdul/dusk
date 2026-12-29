@@ -224,16 +224,17 @@ export class InsideT3 {
     if (this.problemByItself) this.fail(null);
     if (this.kept().leaving) return;
     // The one it needs now goes first: the window has only just opened.
-    if (isFresh()) await this.putFetched(window.app, isFresh);
+    if (isFresh()) await this.putFetched(window.app, openedAt + FRESH_MS);
     await this.fetchMissing();
-    if (isFresh()) await this.putFetched(window.app, isFresh);
+    if (isFresh()) await this.putFetched(window.app, openedAt + FRESH_MS);
   }
 
-  private async putFetched(version: string | null, isFresh: () => boolean): Promise<void> {
+  /** Puts a fetched build in place before `until`. The command looks at the time once more, since a busy disk can hold it up. */
+  private async putFetched(version: string | null, until: number): Promise<void> {
     if (this.better(await this.look(), version)?.is !== 'here') return;
-    const stop = await this.do(['--saved', '--version', version!], () => isFresh() && !this.kept().leaving);
-    // One that turned out damaged is fetched again.
-    if (stop && stop.why !== 'none') this.fail(stop.words, true);
+    const stop = await this.do(['--saved', '--version', version!, '--until', String(until)], () => this.now() < until && !this.kept().leaving);
+    // One that turned out damaged is fetched again, and one that came too late waits for the next start of T3.
+    if (stop && !['none', 'late'].includes(stop.why)) this.fail(stop.words, true);
   }
 
   /** Fetches the builds for the version that runs and the next one. Says nothing when that fails: it tries again. */
@@ -245,7 +246,10 @@ export class InsideT3 {
     const has = (builds: readonly Build[], version: string) => (newest(builds, version) ?? 0) >= (newest(look.newest, version) ?? 1);
     const isMissing = versions.some((version) => !has(look.fetched, version)
       && !(look.inPlace?.version === version && (look.inPlace.n === null || has([{ version, n: look.inPlace.n }], version))));
-    if (!versions.length || (!isMissing && !always)) return;
+    // Fetched, and cut off before it was unpacked: that would take its time once T3 opens.
+    const waits = look.fetched.filter((one) => versions.includes(one.version) && this.better(look, one.version)?.is === 'here');
+    const isStillPacked = waits.length > 0 && !waits.some((one) => one.version === look.prepared?.version && one.n === look.prepared.n);
+    if (!versions.length || (!isMissing && !isStillPacked && !always)) return;
     // Two reloads of T3's window ask once. A version that T3 only just named is asked for at once.
     const { askedAt = -Infinity } = this.kept();
     const named = versions.join();

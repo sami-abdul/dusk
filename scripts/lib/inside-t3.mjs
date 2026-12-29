@@ -3,9 +3,11 @@
  * runs this too, for the buttons in Settings, with options that the help leaves out:
  *   --for-page          says each thing as a line of JSON
  *   --look              only says what is here
- *   --ahead <versions>  only fetches the builds for these versions, and removes the archives of others
+ *   --ahead <versions>  only fetches the builds for these versions, unpacks the one that goes in place next, and
+ *                       removes the archives of others
  *   --address           names the address of this copy in the build that is in place, and nothing else
  *   --saved             takes a build that was fetched ahead, and asks the network nothing
+ *   --until <time>      changes nothing any more from then on, in milliseconds since 1970
  *   --t3 <folder>       T3's data folder
  */
 import crypto from 'node:crypto';
@@ -16,7 +18,7 @@ import path from 'node:path';
 import { build, envFor, fetchSource, gitIn, T3 } from './inside-t3-build.mjs';
 import { alone, buildIn, checkBuilds, checkSource, claim, isOurs, placesIn, publish, settle, takeAway } from './inside-t3-folder.mjs';
 import { fingerprint, OWN, putIn, wordsFor } from './inside-t3-pieces.mjs';
-import { fetchBuild, fetchList, isHere, isVersion, keepOnly, LISTING, newestFor, noneFor, savedList, stopFor, unpack } from './inside-t3-ready.mjs';
+import { checkFetched, COMPANION, fetchBuild, fetchList, isHere, isPrepared, isVersion, keepOnly, LISTING, newestFor, noneFor, prepare, savedList, stopFor, toDisk, waiting } from './inside-t3-ready.mjs';
 import { megabytes, roomProblem } from './make.mjs';
 import { again, APP, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
 import { address } from './settings.mjs';
@@ -147,22 +149,14 @@ async function frameProblem(url) {
 
 // ---- What is in place ----
 
-/** Whether an app of T3's shows a build from here now, and another one is open too. Both load their window again when it changes. */
-async function mayChange(p) {
-  if (buildIn(p) && (await openPrograms()).length > 1) {
-    throw stopFor('two', 'Two T3 Code apps are open, and both would load their window again. Close one of them, then try again.');
-  }
-}
-
-const COMPANION = 'companion.json';
-
-/** Puts a whole build in place, with the address of this copy in it. The word in it stays the same for the life of the folder. */
-async function putInPlace(p, made, about, url) {
+/** Puts a whole build in place that is on the disk, with the address of this copy in it. The word in it stays the same for the life of the folder. */
+function putInPlace(p, made, about, url, until) {
   const key = buildIn(p)?.key ?? crypto.randomBytes(16).toString('hex');
-  fs.writeFileSync(path.join(made, COMPANION), JSON.stringify({ address: url, key }));
-  // A power cut after the change must not find files that never reached the disk.
-  await run('sync', []).catch(() => {});
-  publish(p, made, { ...about, address: url, key });
+  fs.writeFileSync(path.join(made, COMPANION), JSON.stringify({ address: url, key }), { flush: true });
+  publish(p, made, { ...about, address: url, key }, () => {
+    // T3 loads its window again now, and by then somebody may type in it.
+    if (until !== undefined && !(Date.now() < Number(until))) throw stopFor('late', 'It goes in place when T3 Code opens the next time.');
+  });
 }
 
 /** Names another address in the build that is in place. T3 loads its window again only for a new index.html, so it reads this at its next start. */
@@ -174,7 +168,7 @@ function nameAddress(p, url) {
 }
 
 /** Puts the ready build for a version in place. False when there is none and the person may build one here. */
-async function takeReady(p, version, url, { again: anyway, saved }) {
+async function takeReady(p, version, url, { again: anyway, saved, until }) {
   fs.mkdirSync(p.archives, { recursive: true });
   const list = saved ? savedList(p) : await fetchList(p);
   const one = newestFor(list, version);
@@ -186,24 +180,26 @@ async function takeReady(p, version, url, { again: anyway, saved }) {
     return;
   }
   if (!one) throw noneFor(list ?? { unfit: [] }, version);
-  if (saved && !isHere(p, one)) {
+  const isReady = isPrepared(p, one);
+  if (saved && !isReady && !isHere(p, one)) {
     // One with the right size and other bytes would count as fetched for ever.
     fs.rmSync(path.join(p.archives, one.file), { force: true });
     throw stopFor('none', `The build for T3 Code ${version} is not here yet.`);
   }
   checkBuilds(p);
-  await mayChange(p);
-  const fetching = () => fetchBuild(p, one, progress(version));
-  await (forPage || isHere(p, one) ? fetching() : step(`Fetching the ready build, ${megabytes(one.bytes)}`, fetching));
-  const made = unpack(p, one);
-  // It can have taken minutes, and the other app may be open by now.
-  await mayChange(p);
-  await putInPlace(p, made, { version, n: one.n, commit: one.commit, added: one.parts }, url);
+  checkFetched(p);
+  if (!isReady) {
+    const fetching = () => fetchBuild(p, one, progress(version));
+    await (forPage || isHere(p, one) ? fetching() : step(`Fetching the ready build, ${megabytes(one.bytes)}`, fetching));
+    await prepare(p, one);
+  }
+  putInPlace(p, p.unpacked, { version, n: one.n, commit: one.commit, added: one.parts }, url, until);
+  fs.rmSync(p.prepared, { force: true });
   // One that was fetched ahead stays, and so does the one for T3's other app.
   keepOnly(p, [one], 2);
 }
 
-/** Fetches the builds for these versions, for when T3 runs in one of them. */
+/** Fetches the builds for these versions, for when T3 runs in one of them. The last one is the one that T3 runs in next. */
 async function fetchAhead(p, versions) {
   fs.mkdirSync(p.archives, { recursive: true });
   const list = await fetchList(p);
@@ -211,6 +207,8 @@ async function fetchAhead(p, versions) {
   for (const one of builds) if (one) await fetchBuild(p, one, progress(one.t3));
   const inPlace = buildIn(p);
   keepOnly(p, [...builds, inPlace && newestFor(list, inPlace.version)], 1);
+  const next = builds.findLast((one) => one && !(inPlace?.version === one.t3 && (!inPlace.n || inPlace.n >= one.n)));
+  if (next) await prepare(p, next);
 }
 
 /** All that the server wants to know of this computer, without the network. */
@@ -227,6 +225,7 @@ async function look(p, given) {
       listing: LISTING, path: p.ready, ours: isOurs(p), openApps: open.length,
       apps: apps.map((one) => ({ ...one, open: open.includes(one.app) })), runs: process.platform === 'darwin' ? null : versionThatRuns(given.t3),
       inPlace: receipt && { version: receipt.version, n: receipt.n ?? null, key: receipt.key ?? null, address: receipt.address ?? null },
+      prepared: isOurs(p) ? waiting(p) : null,
       fetched: list ? list.builds.filter((one) => size(one) === one.bytes).map(({ t3, n }) => ({ version: t3, n })) : [],
       newest: list ? list.builds.map(({ t3, n }) => ({ version: t3, n })) : [],
       unfit: list ? list.unfit.map(({ t3, why }) => ({ version: t3, why: why.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 200) })) : [],
@@ -249,7 +248,6 @@ async function buildFor(p, version, url, anyway) {
     return say(`It was built already, from commit ${before.commit}.`);
   }
   checkBuilds(p);
-  await mayChange(p);
   const problem = roomProblem(p.folder, fs.existsSync(path.join(p.source, 'node_modules')) ? ROOM_AGAIN : ROOM);
   if (problem) throw new Stop(problem);
   if (!find('git')) throw new Stop('This needs git, and there is none on this computer. Install it, then run this again.');
@@ -266,8 +264,8 @@ async function buildFor(p, version, url, anyway) {
     const misfit = putIn(p.source, wordsFor({ version, commit }));
     if (misfit) throw new Stop(`The entry does not fit T3 Code ${version}: ${misfit}.${kept || ' Nothing was built.'}`);
     const made = await build(p.source, version, env);
-    await mayChange(p);
-    await putInPlace(p, made, { version, commit, added }, url);
+    await toDisk();
+    putInPlace(p, made, { version, commit, added }, url);
   } catch (err) {
     if (err instanceof Stop) throw err;
     let where = '';
@@ -332,13 +330,16 @@ async function make(p, given) {
 async function remove(p) {
   if (!isOurs(p)) return line(`There is nothing of this command in ${p.folder}.`);
   line('If T3 Code still shows it, choose View > Restore Bundled Frontend there.');
-  const gone = await takeAway(p, () => checkSource(p, gitIn(p, envFor(p.folder)), T3, OWN));
+  const gone = await takeAway(p, async () => {
+    checkFetched(p);
+    if (fs.existsSync(p.source)) await checkSource(p, gitIn(p, envFor(p.folder)), T3, OWN);
+  });
   line(gone ? `${p.folder} is gone.` : `${p.folder} has other files in it, and those stay.`);
 }
 
 const KNOWN = {
   '--app': 'value', '--version': 'value', '--folder': 'value', '--again': true, '--build': true, '--take-away': true,
-  '--for-page': true, '--look': true, '--address': true, '--ahead': 'value', '--saved': true, '--t3': 'value',
+  '--for-page': true, '--look': true, '--address': true, '--ahead': 'value', '--saved': true, '--until': 'value', '--t3': 'value',
 };
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === import.meta.filename) await main(async () => {

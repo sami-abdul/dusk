@@ -14,6 +14,8 @@ export interface Look {
   runs: string | null;
   inPlace: { version: string; n: number | null; key: string | null; address: string | null } | null;
   fetched: Build[];
+  /** The one that waits unpacked, on the disk. */
+  prepared: Build | null;
   newest: Build[];
   unfit: { version: string; why: string }[];
 }

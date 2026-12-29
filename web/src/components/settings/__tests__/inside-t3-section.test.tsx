@@ -58,7 +58,7 @@ describe('"In T3" in Settings', () => {
       [here({ phase: 'used', ...placed, better: { version: '0.1.19', is: 'here', why: null } }), ['Load it now', 'Take it away']],
       [here({ phase: 'used', ...placed, better: { version: '0.1.19', is: 'coming', why: null } }), ['Take it away']],
       [here({ phase: 'none', problem: 'This computer does not reach GitHub.' }), ['Try again']],
-      [here({ phase: 'used', ...placed, problem: 'Two T3 Code apps are open.' }), ['Take it away', 'Try again']],
+      [here({ phase: 'used', ...placed, problem: 'The disk is full.' }), ['Take it away', 'Try again']],
       [here({ phase: 'leaving', ...placed, tells: false, problem: 'A file is in the way.' }), ['Keep it', 'Try again']],
       [here({ phase: 'waiting' }), ['Take it away']],
       [here({ phase: 'leaving', ...placed }), ['Keep it']],
