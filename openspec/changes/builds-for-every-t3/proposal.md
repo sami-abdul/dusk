@@ -1,0 +1,23 @@
+## Why
+
+Whoever wants Dusk in the window of T3's desktop app has to build T3's interface on their own computer: its source, its packages and 3 GB of room, and again after each update. T3 brings out up to four versions a day. The interface has to be made for exactly the version that runs, so somebody else should make it, once, for everybody.
+
+## What Changes
+
+- A workflow on GitHub looks every 30 minutes which versions of T3 have no build, builds them, tries each in T3's real desktop app and puts it into one release of this repository, with a list that a program can read.
+- The same workflow builds again when what Dusk adds to T3's interface changed.
+- A version that does not fit is named in that list and in one issue, and is not tried for ever.
+- A description of Dusk for the public directory of T3 extensions lies beside the builds. Nothing is sent there.
+- Nothing is published until the repository's variable `T3_BUILDS` is `on`.
+
+## Capabilities
+
+### New Capabilities
+
+- `ready-builds-for-t3` covers which versions get a build, how it is tried, what is in it and what is published.
+
+## Impact
+
+- `.github/workflows/t3-builds.yml` and `scripts/t3-builds/`, which people who install Dusk do not get.
+- `scripts/lib/inside-t3-build.mjs`: the source and the build, moved out of `scripts/lib/inside-t3.mjs`, and where the ready builds are.
+- `server/src/__tests__/checks-on-github.test.ts`: one job of one workflow may write releases and issues.

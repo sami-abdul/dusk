@@ -1,0 +1,17 @@
+## 1. The source and the build
+- [x] 1.1 Move them out of `scripts/lib/inside-t3.mjs` into a file of their own, unchanged.
+
+## 2. The workflow
+- [ ] 2.1 Look: which versions need a build, the newest first, and nothing to do ends in seconds.
+- [ ] 2.2 Build and pack without any right, secret or cache.
+- [ ] 2.3 Try the packed archive in T3's real desktop app, on Linux, and a stable version also on a Mac.
+- [ ] 2.4 Publish: checks, archives first and the lists last, no build lost, old nightlies taken away.
+- [ ] 2.5 What does not fit: the list, one issue, three tries.
+- [ ] 2.6 Tests with made-up answers of GitHub.
+
+## 3. The directory
+- [ ] 3.1 The listing and the namespace file, checked with the directory's own tool.
+- [ ] 3.2 A script for the pictures.
+
+## 4. Proof
+- [ ] 4.1 Runs on this branch built, tried and packed every stable version since 0.1.16 and the ten newest nightlies.
