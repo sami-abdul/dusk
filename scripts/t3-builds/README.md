@@ -47,7 +47,7 @@ A file that a person put there is never deleted. When one stands where a list be
 
 The list heals by itself. An entry in `builds.json` counts only when it is whole and the release holds the archive that it names, with its size and checksum. Any other is as if it were not there, and a list that is gone or broken is an empty one. The next looks build what is missing, under new numbers, and the old archives stay until their replacements have been there for an hour. When GitHub does not answer, the run ends and changes nothing, and the next look goes on.
 
-A version where the entry has no place is given up at once, any other failure after the third time. From then on it gets one more try a day, since GitHub or npm can have been at fault. When GitHub has no machine to build it or to try it on Linux, the version counts as if there had been no run, and the next look starts it again. One issue names those that were given up, also before anything was ever published. It is the same one each time, and it closes when none is left. Both are tried again when what we add changes, or on request.
+A version where the entry has no place is given up at once, any other failure after the third time, with at least half an hour between the tries. From then on it gets one more try a day, since GitHub or npm can have been at fault. When GitHub has no machine to build it or to try it on Linux, the version counts as if there had been no run, and the next look starts it again. One issue names those that were given up, also before anything was ever published. It is the same one each time, and it closes when none is left. Both are tried again when what we add changes, or on request.
 
 ## The public directory
 

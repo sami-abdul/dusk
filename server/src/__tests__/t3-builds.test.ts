@@ -388,16 +388,19 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     expect((await publish(gh, folder, planOf({ t3: '9.9.9', n: 1 }), NOW)).failed).toMatchObject([{ t3: '9.9.9', why: expect.stringContaining('another commit') }]);
   });
 
-  it('counts three tries before anything was ever published, and says it in the issue', async () => {
+  it('counts three tries before anything was ever published, half an hour apart however many looks come, and says it in the issue', async () => {
     const { gh, state, builds } = madeUpGitHub();
     leave('built-0.1.18', { ok: false, why: 'It broke.' });
-    const starts = () => whatToBuild({ list: builds(), released: ['0.1.18'], parts: 'now', now: NOW }).builds.length;
+    const after = (minutes: number) => new Date(Date.parse(NOW) + minutes * 60_000).toISOString();
+    const starts = (minutes: number, asked: string[] | null = null) => whatToBuild({ list: builds(), released: ['0.1.18'], parts: 'now', now: after(minutes), asked }).builds.length;
     const left = [];
-    for (let i = 0; i < 3; i++) {
-      await publish(gh, folder, planOf(planned('0.1.18')), NOW);
-      left.push([starts(), state.issues.length]);
+    for (const minutes of [0, 30, 60]) {
+      await publish(gh, folder, planOf(planned('0.1.18')), after(minutes));
+      left.push([starts(minutes + 1), starts(minutes + 29), starts(minutes + 30), starts(minutes + 24 * 60), state.issues.length]);
     }
-    expect(left).toEqual([[1, 0], [1, 0], [0, 1]]);
+    expect(left).toEqual([[0, 0, 1, 1, 0], [0, 0, 1, 1, 0], [0, 0, 0, 1, 1]]);
+    // A person need not wait.
+    expect(starts(61, ['0.1.18'])).toBe(1);
   });
 
   /** What the next looks do, each with the runs that it starts, until one finds nothing to do. Nobody helps. */

@@ -15,6 +15,8 @@ export const LINES = 4;
 export const TRIES = 3;
 /** From then on it is tried again after so long, since GitHub or npm can have been at fault. One where the entry has no place waits for a change. */
 const REST_MS = 24 * 3_600_000;
+/** The tries before that are this far apart, since a look comes with every push, and an outage lasts longer than a few of them. */
+const GAP_MS = 1_800_000;
 /** What the public directory takes in one listing. */
 const LISTED = 32;
 /** An archive that was replaced stays longer than this. */
@@ -97,8 +99,8 @@ export function readList(text, files) {
   };
 }
 
-/** Whether a version went wrong too often with what we add now. */
-const givenUp = (list, version, parts, now) => list.tried.some((one) => one.t3 === version && one.parts === parts && one.count >= TRIES && !(Date.parse(one.again) <= Date.parse(now)));
+/** Whether a version that went wrong with what we add now waits: until its next try, or for good when it has none. */
+const isResting = (list, version, parts, now) => list.tried.some((one) => one.t3 === version && one.parts === parts && (one.again ? Date.parse(one.again) > Date.parse(now) : one.count >= TRIES));
 
 /**
  * What a look starts, the most urgent first: the two newest stable versions and the four newest nightlies,
@@ -112,7 +114,7 @@ export function whatToBuild({ list, released, parts, now, asked = null, active =
   const isFirst = new Set([...stable.slice(0, 2), ...nightlies.slice(0, 4)]);
   const isActive = (version) => active.some((one) => one.t3 === version);
   const wanted = asked?.filter((version) => !isActive(version)) ?? [...stable, ...nightlies].filter((version) => !isActive(version))
-    .filter((version) => !list.builds.some((one) => one.t3 === version && one.parts === parts) && !givenUp(list, version, parts, now))
+    .filter((version) => !list.builds.some((one) => one.t3 === version && one.parts === parts) && !isResting(list, version, parts, now))
     .sort((a, b) => isFirst.has(b) - isFirst.has(a) || newestFirst(a, b)).slice(0, Math.max(0, PER_LOOK - active.length));
   const numbers = (version) => [...list.builds, ...files.map(readName).filter(Boolean)].filter((one) => one.t3 === version).map((one) => one.n);
   const lines = Array.from({ length: LINES }, (_, i) => active.filter((one) => one.line === i + 1).length);
@@ -151,7 +153,7 @@ export function afterRun(list, { made, failed, stay, parts, now }) {
   const again = failed.filter((one) => lacks(one.t3)).map(({ t3, why, misfit, mac }) => {
     const before = list.tried.find((one) => one.t3 === t3 && one.parts === parts);
     const count = misfit ? TRIES : (before?.count ?? 0) + 1;
-    return { t3, parts, count, why: plain(why), since: before?.since ?? now, ...(mac || before?.mac === true ? { mac: true } : {}), ...(misfit || count < TRIES ? {} : { again: new Date(Date.parse(now) + REST_MS).toISOString() }) };
+    return { t3, parts, count, why: plain(why), since: before?.since ?? now, ...(mac || before?.mac === true ? { mac: true } : {}), ...(misfit ? {} : { again: new Date(Date.parse(now) + (count < TRIES ? GAP_MS : REST_MS)).toISOString() }) };
   });
   const settled = new Set([...added, ...again].map((one) => one.t3));
   const tried = [...again, ...list.tried.filter((one) => stays(one.t3) && !settled.has(one.t3))].sort((a, b) => newestFirst(a.t3, b.t3));

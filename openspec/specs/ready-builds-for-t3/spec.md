@@ -90,7 +90,7 @@ An entry of `builds.json` SHALL count only when it has all its fields in their f
 - **THEN** nothing in the release changes, no issue is opened, and the next look goes on
 
 ### Requirement: A Version That Does Not Fit
-A version where the entry has no place SHALL be named as unfit with one plain line. One that fails in another way SHALL be tried three times first, and after that once a day, also before anything was published. It SHALL be tried again when what Dusk adds changed, or when a person asks. A run where GitHub had no machine to build or to try on Linux SHALL count as if there had been none, however often that happens. One issue SHALL name all of them, the same one each time, and SHALL be closed when none is left. The run itself SHALL NOT fail for it. Words of other people's code SHALL stand in the issue as plain text, without any address.
+A version where the entry has no place SHALL be named as unfit with one plain line. One that fails in another way SHALL be tried three times first, at least half an hour apart, and after that once a day, also before anything was published. It SHALL be tried again when what Dusk adds changed, or when a person asks. A run where GitHub had no machine to build or to try on Linux SHALL count as if there had been none, however often that happens. One issue SHALL name all of them, the same one each time, and SHALL be closed when none is left. The run itself SHALL NOT fail for it. Words of other people's code SHALL stand in the issue as plain text, without any address.
 
 #### Scenario: T3 moved the place
 - **WHEN** a version of T3 has changed where the entry goes

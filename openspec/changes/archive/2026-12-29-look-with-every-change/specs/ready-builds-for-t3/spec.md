@@ -18,3 +18,14 @@ While the repository's variable `T3_BUILDS` is `on`, GitHub's machines SHALL loo
 #### Scenario: Switched off
 - **WHEN** `T3_BUILDS` is not `on`
 - **THEN** no run starts by itself, and one that a person starts leaves its builds with the run and publishes nothing
+
+### Requirement: A Version That Does Not Fit
+A version where the entry has no place SHALL be named as unfit with one plain line. One that fails in another way SHALL be tried three times first, at least half an hour apart, and after that once a day, also before anything was published. It SHALL be tried again when what Dusk adds changed, or when a person asks. A run where GitHub had no machine to build or to try on Linux SHALL count as if there had been none, however often that happens. One issue SHALL name all of them, the same one each time, and SHALL be closed when none is left. The run itself SHALL NOT fail for it. Words of other people's code SHALL stand in the issue as plain text, without any address.
+
+#### Scenario: T3 moved the place
+- **WHEN** a version of T3 has changed where the entry goes
+- **THEN** the list says so in one line, the issue is open, and every other version is built as usual
+
+#### Scenario: GitHub has no machine
+- **WHEN** GitHub gives up looking for a machine to build a version or to try it on Linux, for the fifth time
+- **THEN** the version is neither counted as tried nor named as unfit, no issue is opened, and the next look starts it again
