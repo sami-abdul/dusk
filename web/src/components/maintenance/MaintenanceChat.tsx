@@ -1,6 +1,6 @@
 import { BRAND } from '@dusk/shared/brand';
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronRight, Loader2, MessageCircle, RotateCw, SquarePen, Unplug, X } from 'lucide-react';
+import { ArrowLeft, ChevronRight, History, Loader2, MessageCircle, RotateCw, SquarePen, Unplug, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { CenterState } from '@/components/center-state';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -17,18 +17,27 @@ import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { failedWords } from '@/lib/access-api';
 import { useAgainWhenBack } from '@/lib/away';
 import { lazyPart } from '@/lib/chunk-recovery';
-import { closeChat, followChat, readChat, startOver, useMaintenanceChat } from '@/lib/maintenance-chat';
+import { closeChat, followChat, isHere, leaveList, listChats, readChat, startOver, useMaintenanceChat } from '@/lib/maintenance-chat';
 import { spring } from '@/lib/springs';
 import type { MaintenanceDoor, MaintenancePlan } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { ChatBox } from './ChatBox';
-import { AGENT, HIDDEN_WORDS, planTrouble } from './maintenance-words';
+import { AGENT, HIDDEN_WORDS, planTrouble, PREVIOUS } from './maintenance-words';
 
 const Conversation = lazyPart(() => import('./Conversation').then((m) => ({ default: m.Conversation })));
+const PreviousChats = lazyPart(() => import('./PreviousChats').then((m) => ({ default: m.PreviousChats })));
 const AWAY = { x: '104%' };
 
 /** The name of the agent, and the plan that answers. A press on it leads to the choice in Settings. */
-function Head({ plan, fresh, touch, onOpenPlan, onGone }: { plan: MaintenancePlan | null; fresh: boolean; touch: boolean; onOpenPlan: () => void; onGone: () => void }) {
+function Head({ plan, fresh, others, touch, onOpenPlan, onGone }: {
+  plan: MaintenancePlan | null;
+  fresh: boolean;
+  /** Whether there are previous chats. */
+  others: boolean;
+  touch: boolean;
+  onOpenPlan: () => void;
+  onGone: () => void;
+}) {
   const [busy, setBusy] = useState(false);
   const logo = plan?.provider ? planLogo(plan.provider) : null;
   const again = async () => {
@@ -36,7 +45,7 @@ function Head({ plan, fresh, touch, onOpenPlan, onGone }: { plan: MaintenancePla
     try {
       await startOver();
     } catch (err) {
-      toast.error('The conversation stays', { description: failedWords(err) });
+      toast.error('No new chat began', { description: failedWords(err) });
     } finally {
       setBusy(false);
     }
@@ -64,13 +73,18 @@ function Head({ plan, fresh, touch, onOpenPlan, onGone }: { plan: MaintenancePla
         )}
       </div>
       <TooltipGroup>
+        {others && (
+          <Tooltip content={PREVIOUS}>
+            <Button type="button" size="icon-compact" variant="ghost" aria-label={PREVIOUS} data-maintenance-chats onClick={listChats}><History /></Button>
+          </Tooltip>
+        )}
         {!fresh && (
-          <Tooltip content="New conversation">
+          <Tooltip content="New chat">
             <Button
               type="button"
               size="icon-compact"
               variant="ghost"
-              aria-label="New conversation"
+              aria-label="New chat"
               loading={busy}
               data-maintenance-new
               onClick={() => {
@@ -82,17 +96,36 @@ function Head({ plan, fresh, touch, onOpenPlan, onGone }: { plan: MaintenancePla
             </Button>
           </Tooltip>
         )}
-        <Tooltip content="Close" shortcut={touch ? undefined : 'Esc'}>
-          <Button type="button" size="icon-compact" variant="ghost" aria-label="Close" data-maintenance-close onClick={closeChat}><X /></Button>
-        </Tooltip>
+        <CloseButton shortcut={touch ? undefined : 'Esc'} />
       </TooltipGroup>
+    </header>
+  );
+}
+
+const CloseButton = ({ shortcut }: { shortcut?: string }) => (
+  <Tooltip content="Close" shortcut={shortcut}>
+    <Button type="button" size="icon-compact" variant="ghost" aria-label="Close" data-maintenance-close onClick={closeChat}><X /></Button>
+  </Tooltip>
+);
+
+/** The head over the list of the previous chats. The arrow leads back to the open one, and takes the focus as the list comes. */
+function ListHead({ touch }: { touch: boolean }) {
+  const back = useRef<HTMLButtonElement>(null);
+  useEffect(() => back.current?.focus({ preventScroll: true }), []);
+  return (
+    <header className="flex shrink-0 items-center gap-1 border-b border-[var(--hairline)] px-2.5 py-2.5">
+      <Tooltip content="Back" shortcut={touch ? undefined : 'Esc'}>
+        <Button ref={back} type="button" size="icon-compact" variant="ghost" aria-label="Back to the chat" data-maintenance-back onClick={leaveList}><ArrowLeft /></Button>
+      </Tooltip>
+      <h2 className="min-w-0 flex-1 truncate text-[15px] leading-[20px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>{PREVIOUS}</h2>
+      <CloseButton />
     </header>
   );
 }
 
 function Reads() {
   return (
-    <div role="status" aria-label="Reading the conversation" className="flex min-h-0 flex-1 items-center justify-center text-[var(--ink-tertiary)]">
+    <div role="status" aria-label="Reading the chat" className="flex min-h-0 flex-1 items-center justify-center text-[var(--ink-tertiary)]">
       <Loader2 className="size-4 motion-safe:animate-spin" aria-hidden />
     </div>
   );
@@ -116,16 +149,19 @@ export function MaintenanceChat({ phone, covered, onOpen, onOpenPlan }: Maintena
   const touch = useFinger();
   // One by one, so that a letter in the box draws only the box
   const open = useMaintenanceChat((now) => now.open);
+  const listing = useMaintenanceChat((now) => now.listing);
   const calls = useMaintenanceChat((now) => now.calls);
   const chat = useMaintenanceChat((now) => now.chat);
   const lost = useMaintenanceChat((now) => now.lost);
-  const unsent = useMaintenanceChat((now) => now.unsent);
+  const allUnsent = useMaintenanceChat((now) => now.unsent);
+  const unsent = useMemo(() => allUnsent.filter((one) => isHere(one, chat)), [allUnsent, chat]);
   const panel = useRef<HTMLElement>(null);
   const [box, setBox] = useState<{ focus: () => void } | null>(null);
   const cameFrom = useRef<HTMLElement | null>(null);
   const area = useVisualViewport(open && phone);
   useFocusTrap(open && phone, panel, { autoFocus: false });
   useBackLayer(BACK.window, open && phone, closeChat);
+  useBackLayer(BACK.menu, open && phone && listing, leaveList);
   useAgainWhenBack(lost, () => void readChat());
 
   // Open already after a reload
@@ -158,6 +194,11 @@ export function MaintenanceChat({ phone, covered, onOpen, onOpenPlan }: Maintena
     }
     wasOpen.current = open;
   }, [open]);
+  const wasListing = useRef(listing);
+  useEffect(() => {
+    if (wasListing.current && !listing && open) takeFocus();
+    wasListing.current = listing;
+  }, [listing]);
   // Escape closes what lies on top, also when the focus is on the page beside it. A field there keeps its own Escape.
   useEffect(() => {
     if (!open || covered) return;
@@ -168,11 +209,12 @@ export function MaintenanceChat({ phone, covered, onOpen, onOpenPlan }: Maintena
       if (!inside && target?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="listbox"]')) return;
       event.preventDefault();
       event.stopPropagation();
-      closeChat();
+      if (listing) leaveList();
+      else closeChat();
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [open, covered]);
+  }, [open, covered, listing]);
 
   const messages = chat?.messages ?? [];
   const trouble = chat ? planTrouble(chat.plan) : null;
@@ -204,9 +246,20 @@ export function MaintenanceChat({ phone, covered, onOpen, onOpenPlan }: Maintena
               : 'top-[calc(var(--away-height,0px)+max(8px,var(--edge-top,env(safe-area-inset-top))))] right-[max(8px,env(safe-area-inset-right))] bottom-[max(8px,env(safe-area-inset-bottom))] w-[400px] max-w-[calc(100vw-16px)] rounded-2xl shadow-[var(--shadow-6)]'
           )}
         >
-          <Head plan={chat?.plan ?? null} fresh={messages.length === 0} touch={touch} onOpenPlan={onOpenPlan} onGone={takeFocus} />
-          {!chat && lost ? (
-            <CenterState data-maintenance-lost="" icon={Unplug} tone="care" title="The conversation could not be read" line={`What you typed is kept. It comes back by itself once ${BRAND.name} answers.`}>
+          {listing ? <ListHead touch={touch} /> : (
+            <Head
+              plan={chat?.plan ?? null}
+              fresh={messages.length === 0}
+              others={chat !== null && (chat.previous || unsent.length < allUnsent.length)}
+              touch={touch}
+              onOpenPlan={onOpenPlan}
+              onGone={takeFocus}
+            />
+          )}
+          {listing ? (
+            <Suspense fallback={<Reads />}><PreviousChats onGone={() => panel.current?.focus({ preventScroll: true })} /></Suspense>
+          ) : !chat && lost ? (
+            <CenterState data-maintenance-lost="" icon={Unplug} tone="care" title="The chat could not be read" line={`What you typed is kept. It comes back by itself once ${BRAND.name} answers.`}>
               <Button type="button" size="default" variant="secondary" leadingIcon={RotateCw} onClick={() => void readChat()}>Try again</Button>
             </CenterState>
           ) : noPlan && messages.length === 0 && unsent.length === 0 ? (

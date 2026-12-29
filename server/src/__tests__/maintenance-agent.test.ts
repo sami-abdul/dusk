@@ -117,7 +117,7 @@ describe('the maintenance agent', () => {
     expect([now(report).priority, now(invoice).status, bench.store.listRules()]).toEqual([report.priority, 'open', []]);
   });
 
-  it('takes a message once, also after its conversation was emptied and after a restart', async () => {
+  it('takes a message once, also after a new chat began and after a restart', async () => {
     const invoice = card('Pay the invoice');
     plan = ({ idOf }) => ({ changes: [change('close', [idOf('Pay the invoice')], 'close the invoice')] });
     const id = crypto.randomUUID();
@@ -125,13 +125,12 @@ describe('the maintenance agent', () => {
     bench.store.batchUpdateCardStatus([invoice.id], 'open', { snoozedUntil: null, resolutionNote: null });
     expect(await say('Close the invoice', { id })).toMatchObject({ status: 200, body: { messages: [{ id }, { to: id }] } });
 
-    const { id: emptied, revision } = await chat();
-    const { body } = await call('POST', '/new', { chat: emptied });
-    expect(body).toMatchObject({ messages: [], examples: expect.any(Array) });
+    const { id: before, revision } = await chat();
+    const { body } = await call('POST', '/new', { chat: before });
+    expect(body).toMatchObject({ messages: [], examples: expect.any(Array), previous: true });
     expect((body as MaintenanceChat).revision).toBeGreaterThan(revision);
     await bench.restart();
-    expect(await say('Close the invoice', { id, chat: emptied })).toMatchObject({ status: 200, body: { messages: [] } });
-    expect(await say('Close the report', { chat: emptied })).toMatchObject({ status: 409, body: { error: expect.stringContaining('emptied') } });
+    expect(await say('Close the invoice', { id, chat: before })).toMatchObject({ status: 200, body: { messages: [] } });
     expect([questions.length, now(invoice).status]).toEqual([1, 'open']);
   });
 
@@ -370,6 +369,11 @@ describe('the task for an agent in T3', () => {
   it('has no sign that nobody sees or that turns the text around, and one that is far too long is refused and not cut', async () => {
     plan = () => ({ agent: '\u202eClose\u200b NOR-1\r\n\tand \u0007NOR-2\u2066 in Linear\n\u{e0141}\u{e0091}Dampf\u00adschiff\u200d\u{e0101}\u200c\u{e0101}\u200d a\ufe0f\u200db ❤\ufe0f\u200d🔥 क्\u200dष' });
     expect((await tell('Close both')).task).toBe('Close NOR-1\n\tand NOR-2 in Linear\nDampfschiff ab ❤\ufe0f\u200d🔥 क्\u200dष');
+    // What a small plan writes when it means nothing at all.
+    for (const nothing of ['""', ']', ' - ', '…']) {
+      plan = () => ({ say: 'Both are closed.', agent: nothing });
+      expect(await tell('Are both closed?')).toMatchObject({ text: 'Both are closed.', question: null });
+    }
     const agent = 'Close NOR-1. '.repeat(700);
     expect([readingValidator.safeParse({ ...NOTHING, agent: agent.slice(0, 8_000) }).success, readingValidator.safeParse({ ...NOTHING, agent }).success]).toEqual([true, false]);
   });
@@ -429,7 +433,7 @@ it('makes a question anew when a group was hidden before it went out, and never 
       return isRight() ? { data: { ...NOTHING, say: 'Fine.' } } : { none: 'stopped', why: '' };
     },
     plan: () => ({ state: 'ready', name: null, provider: null, model: null, line: null }), hidden: () => (hidden.now ? [hidden.now] : []), examples: () => [],
-    start: async () => ({ refused: '' }), started: () => [], changed: () => undefined, told: () => undefined, log: () => undefined,
+    start: async () => ({ refused: '' }), started: () => [], forget: () => undefined, changed: () => undefined, told: () => undefined, log: () => undefined,
   });
   agent.say({ chat: agent.talk.id, id: 'one', text: 'Close it', about: null, timeZone: 'UTC' });
   await vi.waitFor(() => expect(agent.chat().messages.at(-1)).toMatchObject({ state: 'ready', text: 'Fine.' }));
@@ -474,7 +478,7 @@ it('shows tidyingProblem in plan status and on failed messages, and marks only r
     hidden: () => [],
     examples: () => [],
     start: async () => ({ refused: '' }),
-    started: () => [],
+    started: () => [], forget: () => undefined,
     changed: () => undefined,
     told: () => undefined,
     log: () => undefined,

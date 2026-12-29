@@ -151,31 +151,53 @@ export interface MaintenancePlan {
   line: string | null;
 }
 
-/** `GET /api/maintenance`, and what every request about the conversation answers with. There is one, the same on every device. */
+/** `GET /api/maintenance`, and what every request about a chat answers with: the open one, the same on every device. */
 export interface MaintenanceChat {
-  /** Another one with every "New conversation". */
+  /** Another one with every "New chat", and with every previous one that is opened. */
   id: string;
-  /** Goes up with every change and never down, so that an older answer does not replace a newer one. */
+  /** Goes up with every change of any chat and never down, so that an older answer does not replace a newer one. */
   revision: number;
   messages: MaintenanceMessage[];
   plan: MaintenancePlan;
-  /** Three things to write, made from the person's own list. Only while the conversation is empty. */
+  /** Three things to write, made from the person's own list. Only while the chat is empty. */
   examples: string[];
+  /** Whether there are other chats. */
+  previous: boolean;
+  /** What became of words that the page asks about with `?asked=<id>`, when they stand in a chat that is not the open one. */
+  elsewhere?: { chat: string; answer: MaintenanceAnswer }[];
+}
+
+/** A chat that is not the open one. */
+export interface MaintenancePreviousChat {
+  id: string;
+  /** Its first words, in one line. */
+  text: string;
+  /** When something was last said in it. */
+  at: string;
+  /** `asks`: a question in it waits for the person. `works`: an answer in it is under way. */
+  state: 'asks' | 'works' | null;
+}
+
+/** `GET /api/maintenance/chats`. The chat that something was said in last comes first. */
+export interface MaintenancePrevious {
+  revision: number;
+  chats: MaintenancePreviousChat[];
 }
 
 /**
  * `POST /api/maintenance/say`. It answers as soon as the server has the words, and the rest comes live. The same `id` again
  * is the same message, so a page can send it again when the answer got lost. Status 409 when the plan is not ready or the
- * conversation is another one by now: the words stay in the box then.
+ * question has its answer, and 410 when the chat was deleted: nothing is taken then.
  */
 export interface MaintenanceSay {
+  /** The chat that the words were written in. They go there, also when another one is open by now. */
   chat: string;
   id: string;
   text: string;
   about: MaintenanceThing | null;
   /** The option that was pressed, and the answer it stands in. */
   picks?: { answer: string; option: string };
-  /** The answer whose `task` stood on the page when the person said this. A yes to a task counts only with it, also a typed one. */
+  /** The answer whose question stood on the page when the person said this. A yes to a task counts only with it, and so does a typed one. */
   saw?: string;
   /** The time zone of the device, such as `Europe/Berlin`. "Tomorrow at nine" is meant there. */
   timeZone: string;
@@ -192,7 +214,10 @@ export interface MaintenanceUndo {
   changes: string[];
 }
 
-/** `POST /api/maintenance/new`: empties the conversation of this ID, so that two devices do not empty two. */
+/**
+ * `POST /api/maintenance/new` begins a new chat in place of this one, so that two devices do not begin two. With the same body
+ * `/open` opens a chat, `/delete` takes one away and `/bring-back` takes that back, for as long as its notice stands.
+ */
 export interface MaintenanceNew {
   chat: string;
 }
@@ -223,7 +248,7 @@ export interface RememberedAnswer {
  */
 export type RememberedNew = Pick<RememberedSentence, 'id' | 'text'>;
 
-/** `maintenance` on the live stream: the conversation or what is remembered changed. An open window reads again what it shows. */
+/** `maintenance` on the live stream: a chat or what is remembered changed. An open window reads again what it shows. */
 export interface MaintenanceEvent {
   revision: number;
 }

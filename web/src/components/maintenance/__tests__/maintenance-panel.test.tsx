@@ -8,10 +8,11 @@ import type { MaintenanceAnswer, MaintenanceChat as Chat, MaintenanceMessage, Ma
 import { Answer } from '../AnswerParts';
 import { ChatBox } from '../ChatBox';
 import { Conversation, type ConversationProps } from '../Conversation';
+import { PreviousChats, rowsOf } from '../PreviousChats';
 import { MaintenanceChat, type MaintenanceChatProps } from '../MaintenanceChat';
 
 const ready: MaintenancePlan = { state: 'ready', name: 'Studio Max', provider: 'claudeAgent', model: 'Opus 5.6', line: null };
-const chat = (messages: MaintenanceMessage[] = [], rest: Partial<Chat> = {}): Chat => ({ id: 'one', revision: 1, messages, examples: [], plan: ready, ...rest });
+const chat = (messages: MaintenanceMessage[] = [], rest: Partial<Chat> = {}): Chat => ({ id: 'one', revision: 1, messages, examples: [], plan: ready, previous: false, ...rest });
 const mine = (id: string, text: string, about: { kind: 'card'; id: string; name: string } | null = null): MaintenanceMessage => ({ from: 'you', id, at: '2026-12-24T09:00:00.000Z', text, about });
 const answer = (to: string, rest: Partial<MaintenanceAnswer> = {}): MaintenanceAnswer => ({
   from: 'agent', id: `a-${to}`, to, at: '2026-12-24T09:00:01.000Z', state: 'ready', text: '', done: [], question: null, agents: [], opens: [], ...rest,
@@ -78,8 +79,8 @@ describe('the chat with the maintenance agent', () => {
     openChat();
     const page = await show();
     expect(words(page.markup())).toContain('Tell me what is wrong or what you want changed.');
-    // There is no conversation to empty yet
-    expect(page.markup()).not.toContain('aria-label="New conversation"');
+    // It is new already, and there is no other one
+    expect(page.markup()).not.toMatch(/aria-label="(New chat|Previous chats)"/);
     const welcome = await saidOf(page, 'Welcome');
     await call(byAttr(welcome.view(), 'data-maintenance-example', '1').onPress);
     expect(stateForTest()).toMatchObject({ text: 'What waits for me today?', unsent: [] });
@@ -105,7 +106,7 @@ describe('the chat with the maintenance agent', () => {
     expect(onOpenPlan).toHaveBeenCalledOnce();
   });
 
-  it('begins a new conversation, and says so when that did not work', async () => {
+  it('begins a new chat, and says so when that did not work', async () => {
     gives(chat([mine('w1', 'Hide both.'), answer('w1', { text: 'Done.' })]));
     openChat();
     const head = await partOf((await show()).view(), 'Head');
@@ -113,12 +114,72 @@ describe('the chat with the maintenance agent', () => {
     const said = vi.spyOn(toast, 'error').mockReturnValue('id');
     await click(byAttr(head.view(), 'data-maintenance-new'));
     await settle();
-    expect(said.mock.calls).toMatchObject([['The conversation stays', {}]]);
+    expect(said.mock.calls).toMatchObject([['No new chat began', {}]]);
     gives(chat([], { id: 'two' }));
     await click(byAttr(head.view(), 'data-maintenance-new'));
     await settle();
     expect(http.mock.calls.at(-1)).toMatchObject(['/api/maintenance/new', { method: 'POST', body: '{"chat":"one"}' }]);
     expect(stateForTest().chat).toMatchObject({ id: 'two', messages: [] });
+  });
+
+  it('lists the previous chats from the empty one too, each with how it stands, and opens one', async () => {
+    const [asks, works, rests] = [
+      { id: 'a', text: 'Close all the old cards', at: '2026-12-23T09:00:00.000Z', state: 'asks' as const },
+      { id: 'b', text: 'What waits for me?', at: '2026-12-22T09:00:00.000Z', state: 'works' as const },
+      { id: 'c', text: 'Hide both', at: '2026-12-21T09:00:00.000Z', state: null },
+    ];
+    gives(chat([], { previous: true }));
+    openChat();
+    const page = await show();
+    const head = await partOf(page.view(), 'Head');
+    expect(head.markup()).toContain('aria-label="Previous chats"');
+    expect(head.markup()).not.toContain('aria-label="New chat"');
+    await click(byAttr(head.view(), 'data-maintenance-chats'));
+    expect([hasAttr(page.view(), 'data-maintenance-foot'), words(page.markup())]).toEqual([false, expect.stringMatching(/^Previous chats/)]);
+
+    answers = [() => Response.json({ revision: 2, chats: [asks, works, rests] })];
+    const list = await mount(() => PreviousChats({ onGone: () => undefined }));
+    await settle();
+    expect(http.mock.calls.at(-1)![0]).toBe('/api/maintenance/chats');
+    expect(words(list.markup())).toMatch(/Close all the old cards\n.*\n· Needs you\nWhat waits for me\?\n.*\n· Working\nHide both\n[^·]*$/);
+    gives(chat([mine('w1', 'Hide both')], { id: 'c', revision: 3, previous: true }));
+    const rows = findAll(list.view(), ({ props }) => props['data-maintenance-open'] !== undefined);
+    await call(rows[2].props.onPress);
+    await settle();
+    expect(http.mock.calls.filter(([, init]) => init?.method === 'POST')).toMatchObject([['/api/maintenance/open', { body: '{"chat":"c"}' }]]);
+    expect(stateForTest()).toMatchObject({ listing: false, chat: { id: 'c' } });
+  });
+
+  it('deletes a previous chat with Undo in the notice', async () => {
+    gives(chat([], { previous: true }));
+    openChat();
+    await show();
+    answers = [() => Response.json({ revision: 2, chats: [{ id: 'c', text: 'Hide both', at: '2026-12-21T09:00:00.000Z', state: null }] })];
+    const list = await mount(() => PreviousChats({ onGone: () => undefined }));
+    await settle();
+    gives(chat([], { revision: 3 }));
+    await click(byAttr(list.view(), 'data-maintenance-delete'));
+    await settle();
+    expect(http.mock.calls.filter(([, init]) => init?.method === 'POST')).toMatchObject([['/api/maintenance/delete', { body: '{"chat":"c"}' }]]);
+  });
+
+  it('leads from the list back to the chat with Escape, and closes with the next one', async () => {
+    gives(chat([], { previous: true }));
+    openChat();
+    const page = await show();
+    await click(byAttr((await partOf(page.view(), 'Head')).view(), 'data-maintenance-chats'));
+    await escape();
+    expect(stateForTest()).toMatchObject({ open: true, listing: false });
+    await escape();
+    expect(stateForTest().open).toBe(false);
+  });
+
+  it('finds a chat that holds nothing but words which never got through', () => {
+    const unsent = { id: 'u1', text: 'Move it to Lumen.', at: Date.parse('2026-12-24T09:00:00.000Z'), about: null, stopped: true };
+    const known = { id: 'c', text: 'Hide both', at: '2026-12-21T09:00:00.000Z', state: 'asks' as const };
+    expect(rowsOf([known], [{ ...unsent, chat: 'new' }, { ...unsent, chat: 'c' }])).toEqual([
+      { id: 'new', text: 'Move it to Lumen.', at: '2026-12-24T09:00:00.000Z', state: 'unsent' }, { ...known, state: 'unsent' },
+    ]);
   });
 
   it('asks for a plan first where none is picked, and has no box then', async () => {
@@ -194,7 +255,7 @@ describe('the chat with the maintenance agent', () => {
     http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     openChat();
     const page = await show();
-    expect(words(page.markup())).toContain('The conversation could not be read');
+    expect(words(page.markup())).toContain('The chat could not be read');
     await click(findAll(page.view(), ({ props }) => props.children === 'Try again')[0].props);
     await settle();
     expect(words(page.markup())).toContain('Tell me what is wrong or what you want changed.');
@@ -204,7 +265,7 @@ describe('the chat with the maintenance agent', () => {
     answers = [() => new Promise(() => {})];
     openChat();
     const page = await show();
-    expect(page.markup()).toContain('Reading the conversation');
+    expect(page.markup()).toContain('Reading the chat');
     expect(byType(page.view(), ChatBox)).toBeTruthy();
   });
 

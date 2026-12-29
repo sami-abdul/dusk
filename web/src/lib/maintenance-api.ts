@@ -1,5 +1,5 @@
 import { apiFetch } from './api';
-import type { MaintenanceChat, MaintenanceNew, MaintenanceSay, MaintenanceStop, MaintenanceUndo, RememberedAnswer, RememberedNew, RememberedSentence } from './types';
+import type { MaintenanceChat, MaintenanceNew, MaintenancePrevious, MaintenancePreviousChat, MaintenanceSay, MaintenanceStop, MaintenanceUndo, RememberedAnswer, RememberedNew, RememberedSentence } from './types';
 
 const base = '/api/maintenance';
 const at = (...parts: string[]) => [base, ...parts.map(encodeURIComponent)].join('/');
@@ -25,16 +25,27 @@ function whole(answer: MaintenanceChat): MaintenanceChat {
 const ask = async (url: string, method = 'GET', body?: object): Promise<MaintenanceChat> =>
   whole(await apiFetch<MaintenanceChat>(url, { method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(WITHIN_MS) }));
 
-/** The conversation with the maintenance agent. Each request answers with the whole of it as it is afterwards. */
+/** The chats with the maintenance agent. Each request but `previous` answers with the whole of the open one as it is afterwards. */
 export const maintenanceApi = {
-  read: () => ask(base),
+  /** `asked` are words of this page's. What became of those that stand in another chat comes along. */
+  read: (asked: readonly string[] = []) => ask(asked.length ? `${base}?${asked.map((id) => `asked=${encodeURIComponent(id)}`).join('&')}` : base),
   say: (words: MaintenanceSay) => ask(at('say'), 'POST', words),
   /** Calls off an answer that is still being read. What it did before stays. */
   stop: (answer: string) => ask(at('stop'), 'POST', { answer } satisfies MaintenanceStop),
   /** Takes things back that an answer did. Each says afterwards how that went. */
   undo: (answer: string, changes: string[]) => ask(at('undo'), 'POST', { answer, changes } satisfies MaintenanceUndo),
-  /** Empties the conversation. It names the one that is meant, so two devices do not empty two. */
+  /** Begins a new chat. It names the one that is open here, so two devices do not begin two. */
   startOver: (chat: string) => ask(at('new'), 'POST', { chat } satisfies MaintenanceNew),
+  /** Opens a chat on every device. */
+  open: (chat: string) => ask(at('open'), 'POST', { chat } satisfies MaintenanceNew),
+  remove: (chat: string) => ask(at('delete'), 'POST', { chat } satisfies MaintenanceNew),
+  bringBack: (chat: string) => ask(at('bring-back'), 'POST', { chat } satisfies MaintenanceNew),
+  /** All chats but the open one, the newest first. */
+  previous: async (): Promise<MaintenancePreviousChat[]> => {
+    const { chats } = await apiFetch<MaintenancePrevious>(at('chats'), { signal: AbortSignal.timeout(WITHIN_MS) });
+    if (!Array.isArray(chats)) throw new Error('Incomplete answer from the server');
+    return chats;
+  },
 };
 
 const list = async (url: string, method = 'GET', body?: object): Promise<RememberedSentence[]> => {

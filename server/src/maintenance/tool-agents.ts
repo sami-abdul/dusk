@@ -118,6 +118,12 @@ export class ToolAgents {
     return { refused: got.refused ?? got.error ?? 'T3 did not start it.' };
   }
 
+  /** Forgets what was kept for these answers. */
+  forget(answerIds: readonly string[]): void {
+    const drop = this.deps.store.db.prepare('DELETE FROM maintenance_agents WHERE answer_id = ?');
+    for (const id of answerIds) drop.run(id);
+  }
+
   /** The agent of an answer, as it stands now. */
   of(answerId: string): StartedAgent[] {
     const row = this.row(answerId);

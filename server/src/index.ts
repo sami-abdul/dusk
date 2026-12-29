@@ -6876,6 +6876,7 @@ export async function createApp(opts?: {
     },
     start: (request) => toolAgents.start(request),
     started: (answerId) => toolAgents.of(answerId),
+    forget: (answerIds) => toolAgents.forget(answerIds),
     changed: () => {
       sync.emitSnapshot();
       foundWorkstreams.announce();

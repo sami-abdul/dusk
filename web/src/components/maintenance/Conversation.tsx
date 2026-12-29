@@ -124,7 +124,7 @@ function Talk({ messages, unsent, planReady = true, onOpen, onWrite, onGone }: O
   const edit = ({ id, mayHaveArrived }: Unsent) => {
     editUnsent(id);
     onWrite();
-    if (mayHaveArrived) toast.info('It may already have arrived', { description: `The conversation shows it once ${BRAND.name} answers.` });
+    if (mayHaveArrived) toast.info('It may already have arrived', { description: `The chat shows it once ${BRAND.name} answers.` });
   };
   const remove = (words: Unsent) => {
     dropUnsent(words.id);
@@ -150,7 +150,7 @@ function Talk({ messages, unsent, planReady = true, onOpen, onWrite, onGone }: O
       />
       {held.map(({ words, delivery }) => (
         <OutgoingRow key={words.id} id={words.id} at={words.at} text={words.text} delivery={delivery} footer={words.about && <AboutTag about={words.about} />}>
-          {words.stopped && planReady && (
+          {words.stopped && !words.gone && planReady && (
             <Button
               type="button"
               size="compact"
@@ -175,7 +175,7 @@ function Talk({ messages, unsent, planReady = true, onOpen, onWrite, onGone }: O
 /** What was said, and before that what can be said. The code of it comes on demand, the box below is there before. */
 export function Conversation({ messages, unsent, examples, planReady = true, onOpen, onWrite, onGone }: ConversationProps) {
   return (
-    <MessageScroller label="Conversation" className="min-h-0 flex-1" viewportClassName="flex flex-col px-3 pb-3">
+    <MessageScroller label="Chat" className="min-h-0 flex-1" viewportClassName="flex flex-col px-3 pb-3">
       {/* It fills the window and grows beyond it. With a base of 0 its rows would stick out at the top, where nothing scrolls to */}
       <MessageScrollerContent className="flex-[1_0_auto] justify-end" aria-busy={messages.some((one) => one.from === 'agent' && one.state === 'reading')}>
         {messages.length === 0 && unsent.length === 0 ? (
