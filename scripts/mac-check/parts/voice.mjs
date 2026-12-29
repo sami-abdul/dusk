@@ -8,7 +8,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { APP } from '../../lib/product.mjs';
-import { api, BASE, job } from '../lib/app.mjs';
+import { api, askAnew, BASE, job } from '../lib/app.mjs';
 import { installBrowsers, openPage, walkSetup } from '../lib/browsers.mjs';
 import { agree, said, takeAway } from '../lib/commands.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
@@ -74,7 +74,7 @@ export default async function run(report, { repo, out, home, temp }) {
     const { output } = await running;
     const form = new FormData();
     form.append('file', new Blob([Buffer.alloc(1000)]), 'voice.webm');
-    const { status } = await fetch(`${BASE}/api/voice/transcribe`, { method: 'POST', body: form });
+    const { status } = await askAnew(`${BASE}/api/voice/transcribe`, { method: 'POST', body: form });
     const story = `stopped after ${((Date.now() - from) / 1000).toFixed(0)} s. A recording then gets the answer ${status}.\n${output.split('\n').slice(-8).join('\n')}`;
     check(onItsWay && status === 503, `${onItsWay ? '' : 'It was not on its way any more.\n'}${story}`);
     return story;
@@ -187,7 +187,7 @@ export default async function run(report, { repo, out, home, temp }) {
     const form = new FormData();
     form.append('file', new Blob([fs.readFileSync(sound('mp4'))], { type: 'audio/mp4' }), 'voice.webm');
     const from = Date.now();
-    const response = await fetch(`${BASE}/api/voice/transcribe`, { method: 'POST', body: form, signal: AbortSignal.timeout(200_000) });
+    const response = await askAnew(`${BASE}/api/voice/transcribe`, { method: 'POST', body: form, signal: AbortSignal.timeout(200_000) });
     const answer = await response.json();
     check(response.ok, `It answered ${response.status}: ${JSON.stringify(answer)}`);
     return heard(answer.text, from);

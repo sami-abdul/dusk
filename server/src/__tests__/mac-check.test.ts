@@ -25,6 +25,7 @@ const { lookAtScreen } = await load('screen.mjs');
 const { chatsFile, writeChats } = await load('whatsapp-file.mjs');
 const { runWatched } = await load('watched.mjs');
 const { Terminal } = await load('terminal.mjs');
+const { answers, api } = await load('app.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
 
 describe('the README the Mac check types', () => {
@@ -205,6 +206,20 @@ describe('what the Mac check gets from outside', () => {
     expect(insist(npm, { pauseMs: 1 })).toBe('installed');
     expect(vi.mocked(console.log).mock.calls).toEqual(Array(2).fill(['Trying again in 0.001 seconds: ENOTFOUND']));
     expect(() => insist(npm, { pauseMs: 1 })).toThrow('ENOTFOUND');
+  });
+});
+
+describe('a question of the Mac check to the app', () => {
+  it('has a connection of its own, since macOS drops one that was not used for long', async () => {
+    let connections = 0;
+    const server = http.createServer((_request, response) => response.end('{}')).on('connection', () => { connections += 1; }).listen(0, '127.0.0.1');
+    onTestFinished(() => void server.close());
+    await once(server, 'listening');
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    await api('/api/health', { base });
+    await api('/api/health', { method: 'POST', body: {}, base });
+    expect(await answers(base)).toBe(true);
+    expect(connections).toBe(3);
   });
 });
 

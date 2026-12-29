@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
-import { api, BASE, buildApp, INSTALL, job, UNINSTALL, waitFor } from '../lib/app.mjs';
+import { api, askAnew, BASE, buildApp, INSTALL, job, UNINSTALL, waitFor } from '../lib/app.mjs';
 import { goToStep, installBrowsers, openPage } from '../lib/browsers.mjs';
 import { takeAway } from '../lib/commands.mjs';
 import { installApp, openApp } from '../lib/mac-apps.mjs';
@@ -42,7 +42,7 @@ export default async function run(report, { repo, out, home, temp }) {
     let screen = null;
     let others = true;
     if (!done) {
-      others = await fetch(`${BASE}/api/health`, { signal: AbortSignal.timeout(4000) }).then((r) => r.ok, () => false);
+      others = await askAnew(`${BASE}/api/health`, { signal: AbortSignal.timeout(4000) }).then((r) => r.ok, () => false);
       const { text, missing } = tryToLook(path.join(out, `while-waiting-${Date.now()}.jpg`), { temp, secret: true });
       screen = text || missing.trim();
     }
