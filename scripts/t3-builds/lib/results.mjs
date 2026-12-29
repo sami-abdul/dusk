@@ -1,0 +1,41 @@
+/** What the jobs of a run left behind, checked. Every word and file in there comes from a machine that ran other people's code. */
+import fs from 'node:fs';
+import path from 'node:path';
+import { problemOf, sha256 } from './archive.mjs';
+import { addressOf, OWNER, pictures, REPOSITORY, WORDS } from './names.mjs';
+import { afterRun, listing, nameOf } from './rules.mjs';
+
+function answerIn(folder) {
+  try {
+    const { ok, why, misfit } = JSON.parse(fs.readFileSync(path.join(folder, 'result.json'), 'utf8'));
+    return { ok: ok === true, why, misfit: misfit === true };
+  } catch {
+    return { ok: false, why: 'The machine gave no answer.' };
+  }
+}
+
+/** Sorts the versions of the plan into builds that passed everything and those that did not. Whatever is not in the plan is not looked at. */
+export function collect(folder, { builds, parts, dusk }, now) {
+  const made = [];
+  const failed = [];
+  for (const { t3, n, commit, mac } of builds) {
+    const steps = [`built-${t3}`, `tried-${t3}-linux`, ...(mac ? [`tried-${t3}-mac`] : [])];
+    const wrong = steps.map((name) => answerIn(path.join(folder, name))).find((one) => !one.ok);
+    const file = nameOf(t3, n);
+    const at = path.join(folder, steps[0], file);
+    const isFile = !wrong && fs.lstatSync(at, { throwIfNoEntry: false })?.isFile();
+    const bytes = isFile ? fs.readFileSync(at) : null;
+    const problem = wrong ? null : bytes ? problemOf(bytes) : 'it is not there';
+    if (wrong || problem) failed.push({ t3, why: wrong ? wrong.why : `The archive is not right: ${problem}.`, misfit: wrong?.misfit });
+    else made.push({ t3, n, commit, dusk, parts, file, sha256: sha256(bytes), bytes: bytes.length, made: now });
+  }
+  return { made, failed };
+}
+
+/** Both lists of the release after a run, as the text of each file. */
+export function listsAfter(before, results, plan, now) {
+  const list = afterRun(before, { ...results, stay: plan.stay, parts: plan.parts, now });
+  const about = listing(list, { words: { ...WORDS, screenshots: pictures() }, repository: REPOSITORY, owner: OWNER, addressOf });
+  const text = (value) => `${JSON.stringify(value, null, 2)}\n`;
+  return { list, files: { ...(about ? { 'dusk.json': text(about) } : {}), 'builds.json': text(list) } };
+}

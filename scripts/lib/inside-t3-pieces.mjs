@@ -1,4 +1,5 @@
 /** What goes into T3 Code's interface, and where. */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP, CODE } from './product.mjs';
@@ -42,7 +43,14 @@ export function putIn(source, words) {
   return null;
 }
 
-export async function wordsFor(url) {
+export async function wordsFor(about) {
+  const url = typeof about === 'string' ? about : 'http://127.0.0.1:8470';
   const { renderLogoSvg } = await import(path.join(CODE, 'packages/shared/src/brand.ts'));
   return { NAME: APP, ADDRESS: url, MARK: `data:image/svg+xml;base64,${Buffer.from(renderLogoSvg()).toString('base64')}` };
+}
+
+/** Stands in until the pieces bring their own. */
+export async function fingerprint() {
+  const files = Object.keys(NEW_FILES).map((name) => fs.readFileSync(path.join(CODE, 'scripts', 'inside-t3', name), 'utf8'));
+  return crypto.createHash('sha256').update(JSON.stringify([await wordsFor(''), PIECES, ...files])).digest('hex');
 }

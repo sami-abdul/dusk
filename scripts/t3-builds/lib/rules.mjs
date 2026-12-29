@@ -1,0 +1,132 @@
+/**
+ * Which versions of T3 get a build, and what the lists of the release say after a run. Nothing here asks
+ * GitHub or touches a file, so every rule can be tested.
+ */
+
+/** The first version of T3 whose app takes an interface of one's own. */
+const FIRST = '0.1.16';
+/** This many of the newest nightlies have a build. */
+export const NIGHTLIES = 20;
+/** One run makes no more than this. The next one goes on, so a new version never waits behind all the others. */
+export const PER_RUN = 6;
+/** A version that went wrong this often waits until what we add changes, or until somebody asks for it. */
+export const TRIES = 3;
+/** What the public directory takes in one listing. */
+const LISTED = 32;
+
+const VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-nightly\.(\d{8})\.(\d+))?$/;
+export const isVersion = (text) => typeof text === 'string' && VERSION.test(text);
+export const isNightly = (version) => version.includes('-');
+export const nameOf = (version, n) => `dusk-for-t3-${version}-${n}.tar.gz`;
+/** The version and the number in the name of an archive, or null for a file that is not from here. */
+export function readName(name) {
+  const [, t3, n] = /^dusk-for-t3-(.+)-(\d{1,6})\.tar\.gz$/.exec(name) ?? [];
+  return isVersion(t3) ? { t3, n: Number(n) } : null;
+}
+
+/** Sorts the newest first. A stable version is newer than its own nightlies. */
+export function newestFirst(a, b) {
+  const [left, right] = [a, b].map((version) => VERSION.exec(version).slice(1).map((part) => (part === undefined ? Infinity : Number(part))));
+  const at = left.findIndex((part, i) => part !== right[i]);
+  return at < 0 ? 0 : right[at] > left[at] ? 1 : -1;
+}
+
+/** The versions and their commits, out of what `git ls-remote --tags` prints. A tag with words of its own names its commit in a second line. */
+export function versionsIn(printed) {
+  const found = new Map();
+  for (const line of printed.split('\n')) {
+    const [, commit, version] = /^([0-9a-f]{40})\s+refs\/tags\/v(.+?)(?:\^\{\})?$/.exec(line) ?? [];
+    if (isVersion(version)) found.set(version, commit);
+  }
+  return found;
+}
+
+/** All versions that can have a build, the newest first. */
+export const candidates = (versions) => [...versions].filter((version) => isNightly(version) || newestFirst(version, FIRST) <= 0).sort(newestFirst);
+
+export const EMPTY = { format: 1, builds: [], unfit: [], tried: [] };
+/** What the release says now. Anything that is no list of ours stops the run, or it would write over it. */
+export function readList(text) {
+  if (text === null) return EMPTY;
+  const list = JSON.parse(text);
+  if (list?.format !== 1 || !Array.isArray(list.builds) || !Array.isArray(list.unfit)) throw new Error('builds.json is not in the form that this workflow writes.');
+  return { ...EMPTY, ...list };
+}
+
+/** Whether a version went wrong too often with what we add now. */
+const givenUp = (list, version, parts) => list.tried.some((one) => one.t3 === version && one.parts === parts && one.count >= TRIES);
+
+/**
+ * What a run has to do, the most urgent first: the two newest stable versions and the four newest nightlies,
+ * then the others. `released` are the versions that T3 has published, the newest first. `asked` are those that
+ * a person named: they are built in any case.
+ */
+export function whatToBuild({ list, released, parts, asked = null }) {
+  const stable = released.filter((version) => !isNightly(version));
+  const nightlies = released.filter(isNightly).slice(0, NIGHTLIES);
+  const isFirst = new Set([...stable.slice(0, 2), ...nightlies.slice(0, 4)]);
+  const wanted = asked ?? [...stable, ...nightlies]
+    .filter((version) => !list.builds.some((one) => one.t3 === version && one.parts === parts) && !givenUp(list, version, parts))
+    .sort((a, b) => isFirst.has(b) - isFirst.has(a) || newestFirst(a, b)).slice(0, PER_RUN);
+  return {
+    stay: nightlies,
+    builds: wanted.map((t3) => ({ t3, n: 1 + Math.max(0, ...list.builds.filter((one) => one.t3 === t3).map((one) => one.n)), mac: !isNightly(t3) })),
+  };
+}
+
+/** One line of plain text. What a build or T3's window said is a stranger's text, and it goes into an issue. */
+export function plain(text) {
+  const line = String(text ?? '').replace(/\s+/g, ' ').replace(/[^\w .,:;()'"/+-]/g, '').replace(/https?:\/\/\S+/g, 'an address').trim();
+  return line.length > 200 ? `${line.slice(0, 197)}...` : line || 'It ended without a word.';
+}
+
+/**
+ * The lists after a run. `made` are the builds that passed everything, as `builds.json` names them, and `failed`
+ * the versions that did not, with `why` and `misfit` when the entry has no place there.
+ */
+export function afterRun(list, { made, failed, stay, parts, now }) {
+  const stays = (version) => !isNightly(version) || stay.includes(version);
+  const isNew = (one) => !list.builds.some((old) => old.t3 === one.t3 && old.n >= one.n);
+  const added = made.filter((one) => stays(one.t3) && isNew(one));
+  const builds = [...added, ...list.builds.filter((old) => stays(old.t3) && !added.some((one) => one.t3 === old.t3))].sort((a, b) => newestFirst(a.t3, b.t3));
+
+  const again = failed.filter((one) => stays(one.t3)).map(({ t3, why, misfit }) => {
+    const before = list.tried.find((one) => one.t3 === t3 && one.parts === parts);
+    return { t3, parts, count: misfit ? TRIES : (before?.count ?? 0) + 1, why: plain(why), since: before?.since ?? now };
+  });
+  const settled = new Set([...added, ...again].map((one) => one.t3));
+  const tried = [...again, ...list.tried.filter((one) => stays(one.t3) && !settled.has(one.t3))].sort((a, b) => newestFirst(a.t3, b.t3));
+  const unfit = tried.filter((one) => one.count >= TRIES && !builds.some((build) => build.t3 === one.t3)).map(({ t3, why, since }) => ({ t3, why, since }));
+  return { format: 1, builds, unfit, tried };
+}
+
+/** The files of the release that may go: archives of ours that neither the list before this run nor the one after it names. */
+export function leftOver(assets, before, after) {
+  const named = new Set([...before.builds, ...after.builds].map((one) => one.file));
+  return assets.filter(({ name, uploader }) => readName(name) && uploader?.login === 'github-actions[bot]' && !named.has(name));
+}
+
+/** What the one issue says, or null when every version has its build. How often each was tried stays out, so the text changes only with the facts. */
+export function issueText(list) {
+  const stuck = list.tried.filter((one) => one.count >= TRIES);
+  if (!stuck.length) return null;
+  const line = ({ t3, why, since }) => `- **${t3}**, since ${since.slice(0, 10)}${list.builds.some((one) => one.t3 === t3) ? ', the build before stays' : ', no build'}: ${why}`;
+  return `The workflow \`t3 builds\` makes no build for these versions of T3 Code now:\n\n${stuck.map(line).join('\n')}\n\nIt tries them again when what we add to T3's interface changes, or on request:\n\n\`\`\`\ngh workflow run t3-builds.yml -f versions=${stuck[0].t3}\n\`\`\`\n\nThis page is written by the workflow, and it closes it when none is left.`;
+}
+
+/** The description for the public directory, by https://t3extensions.com/schema/frontend.json. */
+export function listing(list, { words, repository, owner, addressOf }) {
+  const listed = [...list.builds.filter((one) => !isNightly(one.t3)), ...list.builds.filter((one) => isNightly(one.t3))].slice(0, LISTED);
+  const [first] = listed;
+  if (!first) return null;
+  const at = ({ file, sha256 }) => ({ url: addressOf(file), sha256 });
+  return {
+    $schema: 'https://t3extensions.com/schema/frontend.json',
+    ...words,
+    author: { name: owner, handle: `@${owner}`, url: `https://github.com/${owner}` },
+    repo: repository,
+    t3Versions: listed.map((one) => one.t3),
+    install: { type: 'github-release', ...at(first), builds: Object.fromEntries(listed.map((one) => [one.t3, at(one)])) },
+    updatedAt: listed.map((one) => one.made).sort().at(-1).slice(0, 10),
+  };
+}

@@ -343,17 +343,29 @@ describe.skipIf(!fs.existsSync(workflowFolder))('the workflows of a public repos
     expect(text).not.toMatch(/\bsecrets\b|pull_request|workflow_run|issue_comment/);
   });
 
-  it.each(workflows)('%s starts from no permissions and gives every job a time limit', (_name, text) => {
+  it.each(workflows)('%s starts from no permissions and gives every job a time limit', (name, text) => {
     expect(text).toMatch(/^permissions: \{\}$/m);
     expect(jobsOf(text).length).toBeGreaterThan(0);
     for (const job of jobsOf(text)) {
       expect(job).toMatch(/^ {4}timeout-minutes: \d+$/m);
       const granted = job.match(/^ {4}permissions:\n((?: {6}.*\n)*)/m)?.[1].trim().split(/\s*\n\s*/) ?? [];
-      expect(['actions: read', 'contents: read', 'statuses: read', 'statuses: write', 'actions: write']).toEqual(expect.arrayContaining(granted));
+      // The one job that puts the builds of T3's interface into a release.
+      const publishes = name === 't3-builds.yml' && job.startsWith('publish:') ? ['contents: write', 'issues: write'] : [];
+      expect(['actions: read', 'contents: read', 'statuses: read', 'statuses: write', 'actions: write', ...publishes]).toEqual(expect.arrayContaining(granted));
       expect(job).not.toMatch(/permissions: \S/);
       // Only a job that installs nothing may write.
       if (granted.some((right) => right.endsWith(': write'))) expect(job).not.toMatch(/(?<![\w-])(?:pnpm|npm|npx|corepack)(?![\w-])/);
     }
+  });
+
+  it('t3-builds.yml publishes only on main and only when it was switched on, and gives other people\'s code no rights', () => {
+    const jobs = new Map(jobsOf(workflows.find(([name]) => name === 't3-builds.yml')?.[1] ?? '').map((job) => [job.slice(0, job.indexOf(':')), job]));
+    for (const name of ['build', 'linux', 'mac']) {
+      expect(jobs.get(name)).toMatch(/steps:/);
+      expect(jobs.get(name)).not.toMatch(/permissions:|github\.token|actions\/cache/);
+    }
+    expect(jobs.get('publish')).toContain("vars.T3_BUILDS == 'on' && github.ref == 'refs/heads/main'");
+    expect(jobs.get('look')).toContain("(vars.T3_BUILDS == 'on' || github.event_name == 'workflow_dispatch')");
   });
 
   it.each(workflows.filter(([name]) => ['tests.yml', 'commands.yml'].includes(name)))('%s runs everything unless its look says that nothing is needed', (name, text) => {
