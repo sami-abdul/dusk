@@ -166,7 +166,7 @@ export function permissionSteps(help: FullDiskAccessHelp, here: boolean): StepWo
       button: 'Copy path',
       again: 'Copy again',
     } : null,
-    here ? {
+    here && !isInsideT3() ? {
       id: 'open',
       title: 'Open Full Disk Access',
       lines: [
@@ -178,7 +178,7 @@ export function permissionSteps(help: FullDiskAccessHelp, here: boolean): StepWo
     } : {
       id: 'open',
       title: 'Open Full Disk Access',
-      lines: ['Open **System Settings** there. Press **Privacy & Security**, then **Full Disk Access**.'],
+      lines: [`Open **System Settings**${here ? '' : ' there'}. Press **Privacy & Security**, then **Full Disk Access**.`],
       button: 'It is open',
       again: 'Show again',
     },
