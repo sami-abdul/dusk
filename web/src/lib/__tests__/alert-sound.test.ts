@@ -258,6 +258,18 @@ describe('the notification while the page is closed', () => {
     };
   });
 
+  it('says so to the server by the word that came with it, and only once it is shown', async () => {
+    const said: unknown[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      said.push([url, init.method, JSON.parse(String(init.body)), shown.length]);
+      throw new TypeError('Failed to fetch');
+    });
+    await comes({ silent: true, cardId: 'card-1' });
+    expect(said).toEqual([]);
+    await comes({ silent: true, cardId: 'card-1', shown: 'a-word' });
+    expect(said).toEqual([['/api/push/shown', 'POST', { word: 'a-word' }, 2]]);
+  });
+
   it.each([
     ['says so', { silent: true, cardId: 'card-1' }],
     // The computer rings for none that came from an older version.

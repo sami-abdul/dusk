@@ -11,6 +11,8 @@
 - [x] 3.1 Send one notice for one request when nothing else on the computer told of it, and take it back once it is dealt with.
 - [x] 3.2 Tell a computer once: keep the browsers on the same computer apart from the others on the server.
 - [x] 3.3 Let the choice in Settings speak of T3's window there.
+- [x] 3.4 Let a browser keep T3's window quiet only once it says that it showed the notification.
+- [x] 3.5 Send every notice to T3's window, and show the page's own only when that window gives it back.
 
 ## 4. Links, files and proof
 - [x] 4.1 Open web links in the browser.

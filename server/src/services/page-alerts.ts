@@ -11,6 +11,10 @@ const ANSWER_MS = 2_000;
 const BURST_MS = 10_000;
 /** So many rings are remembered, by browser and ask. */
 const RINGS = 500;
+/** How long a page in T3's window waits for a browser to say that it showed a notification. */
+const SHOWS_WITHIN_MS = 4_000;
+/** After this long nobody asks what a browser showed. */
+const SHOWN_KEPT_MS = 15_000;
 
 const NOTHING: PageAlertVerdict = { due: [], sound: null, notified: false };
 
@@ -31,6 +35,17 @@ export interface Heard {
   inUse: ReadonlySet<string>;
   /** At least one page answered. */
   answered: boolean;
+  /** The browsers whose word a page in T3's window waits for. */
+  unsureOf: ReadonlySet<string>;
+}
+
+/** The cards that a page in T3's window tells of itself, unless one of these browsers shows them first. */
+interface Unsure {
+  browsers: ReadonlySet<string>;
+  cards: Set<Asked>;
+  allShown: () => void;
+  /** Settles once all of them were shown. */
+  done: Promise<void>;
 }
 
 interface Round {
@@ -56,6 +71,10 @@ export class PageAlerts {
   /** When each browser rang last, and for which asks it rang. */
   private readonly rangAt = new Map<string, number>();
   private readonly rang = new Set<string>();
+  /** By the alert and the browser of the page. */
+  private readonly unsure = new Map<string, Unsure>();
+  /** What a browser says once it showed a notification, and which cards that was for. */
+  private readonly words = new Map<string, { browser: string; cards: readonly Asked[] }>();
 
   /**
    * `waits` says whether a card still asks what it asked, `notifies` whether a notification of these cards goes to a browser,
@@ -97,7 +116,7 @@ export class PageAlerts {
 
   /** Tells every open page of these cards. Once all have answered or the time is up, each of them hears what it does. */
   tell(cards: readonly Asked[], mayRing: boolean): Promise<Heard> {
-    if (!this.pages?.size) return Promise.resolve({ inUse: new Set(), answered: false });
+    if (!this.pages?.size) return Promise.resolve({ inUse: new Set(), answered: false, unsureOf: new Set() });
     if (!this.next) {
       const round: Round = { alerts: [], mayRing, heard: this.last.then(() => this.run(round)) };
       this.next = round;
@@ -113,6 +132,44 @@ export class PageAlerts {
     return new Promise((decide) => this.open!.hears({ ...answer, computer, decide }));
   }
 
+  /** The word that this browser gives once it showed a notification of these cards. Nobody can guess it, and it says nothing else. */
+  wordFor(browser: string, cards: readonly Asked[]): string {
+    const word = crypto.randomUUID();
+    this.words.set(word, { browser, cards });
+    setTimeout(() => this.words.delete(word), SHOWN_KEPT_MS).unref();
+    return word;
+  }
+
+  /** A browser showed a notification. A word that nobody knows, or that comes too late, changes nothing. */
+  shown(word: string): void {
+    const said = this.words.get(word);
+    if (!said) return;
+    this.words.delete(word);
+    for (const { browsers, cards, allShown } of this.unsure.values()) {
+      if (!browsers.has(said.browser)) continue;
+      for (const card of said.cards) cards.delete(card);
+      if (cards.size === 0) allShown();
+    }
+  }
+
+  /** The cards of an alert that no browser on the computer of this page showed in time, or null for an alert that nobody knows any more. */
+  async unshown(id: string, browser: string): Promise<string[] | null> {
+    const unsure = this.unsure.get(`${id} ${browser}`);
+    if (!unsure) return null;
+    let late: NodeJS.Timeout | undefined;
+    await Promise.race([unsure.done, new Promise((over) => { late = setTimeout(over, SHOWS_WITHIN_MS); })]);
+    clearTimeout(late);
+    return [...unsure.cards].map((card) => card.id);
+  }
+
+  private awaitWord({ id, browser }: Said, browsers: readonly string[], cards: readonly Asked[]): void {
+    const key = `${id} ${browser}`;
+    let allShown = () => {};
+    const done = new Promise<void>((all) => { allShown = all; });
+    this.unsure.set(key, { browsers: new Set(browsers), cards: new Set(cards), allShown, done });
+    setTimeout(() => this.unsure.delete(key), SHOWN_KEPT_MS).unref();
+  }
+
   /** The browsers that a page speaks for: its own, and in T3's window also those of the same computer that get notifications. */
   private browsersOf({ browser, inT3, computer }: Said): string[] {
     return inT3 && computer !== null ? [browser, ...this.signedUpOn(computer)] : [browser];
@@ -123,21 +180,27 @@ export class PageAlerts {
     this.next = null;
     const said = await this.ask(round.alerts.flat());
     const verdicts = new Map<Said, PageAlertVerdict>();
+    const unsureOf = new Set<string>();
     try {
       const alerts = round.alerts.map((cards) => cards.filter(this.waits)).filter(({ length }) => length > 0);
       const due = alerts.flat();
       if (due.length > 0) {
         for (const page of said) {
           const browsers = this.browsersOf(page);
-          const notified = alerts.every((cards) => browsers.some((browser) => this.notifies(browser, cards))) || this.isToldBeside(page, said);
-          verdicts.set(page, { due: due.map(({ id }) => id), sound: null, notified });
+          const isBeside = this.isToldBeside(page, said);
+          const notified = isBeside || alerts.every((cards) => browsers.some((browser) => this.notifies(browser, cards)));
+          const unsure = Boolean(page.inT3) && notified && !isBeside && !page.inUse;
+          verdicts.set(page, { due: due.map(({ id }) => id), sound: null, notified, ...(unsure && { unsure }) });
+          if (!unsure) continue;
+          this.awaitWord(page, browsers, due);
+          for (const browser of browsers) unsureOf.add(browser);
         }
         if (round.mayRing) this.ring(said, due, verdicts);
       }
     } finally {
       for (const page of said) page.decide(verdicts.get(page) ?? NOTHING);
     }
-    return { inUse: new Set(said.filter(({ inUse }) => inUse).flatMap((page) => this.browsersOf(page))), answered: said.length > 0 };
+    return { inUse: new Set(said.filter(({ inUse }) => inUse).flatMap((page) => this.browsersOf(page))), answered: said.length > 0, unsureOf };
   }
 
   /**
