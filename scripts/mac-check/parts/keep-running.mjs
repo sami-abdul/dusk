@@ -163,7 +163,11 @@ export default async function run(report, { repo, out, home, temp }) {
   }
 
   // From here on the last window is used, with Node.js from its site, as the README has it.
-  const terminal = await openWindow('rest');
+  let terminal;
+  const rest = 'A new Terminal window opens for the rest';
+  await report.point(rest, async () => {
+    terminal = await openWindow('rest');
+  }, { needs: BUILT });
   await report.point('Remove and install right away, ten times', async () => {
     const lines = [];
     let bad = 0;
@@ -180,7 +184,7 @@ export default async function run(report, { repo, out, home, temp }) {
     }
     check(bad === 0, `${bad} of 10 went wrong.\n${lines.join('\n')}`);
     return lines.join('\n');
-  }, { needs: BUILT });
+  }, { needs: rest });
 
   const restarts = async () => {
     const before = await api('/api/restart');
@@ -273,11 +277,11 @@ export default async function run(report, { repo, out, home, temp }) {
       check(again.status === 0 && back !== null && job(), `The page says: ${command}\n${said(again)}`);
       return `It answers after ${seconds.toFixed(1)} s. Once it is stopped and out of the login, the page's own command brings it back: ${command}`;
     } finally {
-      if (job()) await window.run(UNINSTALL, { timeoutMs: 90_000 });
+      if (job()) await (window ?? terminal).run(UNINSTALL, { timeoutMs: 90_000 });
       await window?.close();
       fs.renameSync(spaced, folder);
     }
-  }, { needs: BUILT });
+  }, { needs: rest });
 
   await report.point(`Install while ${APP} still runs in a Terminal window`, async () => {
     const window = await openWindow('still-runs');
@@ -300,27 +304,28 @@ export default async function run(report, { repo, out, home, temp }) {
       await window.close();
       await terminal.run(UNINSTALL, { timeoutMs: 90_000 });
     }
-  }, { needs: BUILT });
+  }, { needs: rest });
 
   await report.point('Install while a copy in another folder has the port', async () => {
     const other = path.join(home, 'Other copy');
     // The same files once more, which take no room on this disk.
     const copied = spawnSync('cp', ['-cR', folder, other], { encoding: 'utf8' });
     check(copied.status === 0, copied.stderr);
-    const window = await openWindow('other-copy', other);
-    // The way a person starts it, which also names the folder in the list of what runs.
-    const started = await window.start('sh scripts/start.sh', ADDRESS);
+    let window;
     try {
+      window = await openWindow('other-copy', other);
+      // The way a person starts it, which also names the folder in the list of what runs.
+      const started = await window.start('sh scripts/start.sh', ADDRESS);
       check(started.ready, started.output);
       const installed = await terminal.run(INSTALL, { timeoutMs: 90_000 });
       check(installed.status === 1 && installed.output.includes(`already runs from ${other}`), said(installed));
       check(!fs.existsSync(plist) && job() === null, `It made the service all the same.\n${said(installed)}`);
       return said(installed);
     } finally {
-      await window.interrupt();
-      await window.close();
+      await window?.interrupt();
+      await window?.close();
       fs.rmSync(other, { recursive: true, force: true });
     }
-  }, { needs: BUILT });
-  await terminal.close();
+  }, { needs: rest });
+  await terminal?.close();
 }

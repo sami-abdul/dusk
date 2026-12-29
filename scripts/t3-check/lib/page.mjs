@@ -141,8 +141,16 @@ export class Page {
     return this.browser.cdp.evalJs(`(document.querySelector('[data-card-detail], article') ?? document.body).innerText.replace(/\\n{2,}/g, '\\n').slice(0, 1000)`);
   }
 
-  picture(name) {
-    return this.browser.cdp.screenshot(path.join(this.out, `${name}.png`));
+  /** Chrome has no picture of a page in the moment that another one takes its place, so then it gets more tries. */
+  async picture(name) {
+    for (let tries = 1; ; tries++) {
+      try {
+        return await this.browser.cdp.screenshot(path.join(this.out, `${name}.png`));
+      } catch (error) {
+        if (tries === 5 || !/Not attached to an active page/.test(error.message)) throw error;
+        await sleep(500);
+      }
+    }
   }
 
   close() {

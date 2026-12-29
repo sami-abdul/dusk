@@ -887,7 +887,7 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       const waiting = fits(threadRead, await line.value(THREAD, readOf(open)), 'the thread while a message waits');
       const [running, queued] = waiting.runs.slice(-2);
       assert.deepEqual([queued.status, queued.userMessageId, waiting.messages.at(-1)!.id], ['queued', sent.messageId, sent.messageId]);
-      const row = await line.until('the message that waits in the list', () => rowsOf(line, rows, open).find((one) => one.status === 'queued'));
+      const row = await line.until('the message that waits in the list', () => rowsOf(line, rows, open).find((one) => one.status === 'queued' && one.activeRunId));
       assert.deepEqual([row.latestRunId, row.activeRunId], [queued.id, running.id], 'the list tells of the newest turn, and names the one that runs');
       assert.equal(await stepOf(line, open, sent.messageId), null, 'a message that waits is no step of its thread yet');
       await over(line, stream, sent.messageId);

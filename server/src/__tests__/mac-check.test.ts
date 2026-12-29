@@ -24,6 +24,7 @@ const { allBack, closes, Report } = await load('report.mjs');
 const { lookAtScreen } = await load('screen.mjs');
 const { chatsFile, writeChats } = await load('whatsapp-file.mjs');
 const { runWatched } = await load('watched.mjs');
+const { Terminal } = await load('terminal.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
 
 describe('the README the Mac check types', () => {
@@ -217,8 +218,8 @@ describe('the parts of the Mac check', () => {
   });
 
   it.each([
-    ['breaks off', 'echo "No disk is left." >&2; exit 3', { status: 3, hung: false, errors: 'No disk is left.' }],
-    ['says nothing any more', 'wait', { status: 'SIGKILL', hung: true, errors: '' }],
+    ['breaks off', 'echo "No disk is left." >&2; exit 3', { status: 3, hung: false, running: [], errors: 'No disk is left.' }],
+    ['says nothing any more', 'wait', { status: 'SIGKILL', hung: true, running: [expect.stringMatching(/^\d+  [\d:]+  sleep 60$/)], errors: '' }],
   ])('leave nothing running when one %s', async (_when, then, wanted) => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-'));
     const started = path.join(folder, 'started');
@@ -232,6 +233,33 @@ describe('the parts of the Mac check', () => {
         return false;
       }
     }).toBe(false);
+  });
+
+  it('name what still ran when one says nothing any more, and end that too when it has a group of its own', async () => {
+    // The one in brackets has lost the program that started it, and is only in the group of the shell.
+    const program = `const { spawn } = require('node:child_process');
+spawn('/bin/sh', ['-c', '(sleep 61 &); sleep 62; true', '${'x'.repeat(400)}'], { detached: true, stdio: 'ignore' });`;
+    const { hung, running } = await runWatched(process.execPath, ['-e', program], { quietMs: 1500 });
+    expect(hung).toBe(true);
+    const said = running.map((line: string) => /^\d+  [\d:]+  (.*)$/.exec(line)![1]).sort();
+    expect(said).toEqual([expect.stringMatching(/^\/bin\/sh -c \(sleep 61 &\); sleep 62; true x+$/), 'sleep 61', 'sleep 62']);
+    expect(said[0]).toHaveLength(240);
+    const there = (line: string) => {
+      try {
+        return process.kill(Number.parseInt(line, 10), 0);
+      } catch {
+        return false;
+      }
+    };
+    await expect.poll(() => running.filter(there)).toEqual([]);
+  });
+
+  it('go no further in a Terminal window that gives no prompt, and say so', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-'));
+    // No shell opens in a folder that is not there.
+    const open = Terminal.open({ log: path.join(folder, 'window.txt'), home: folder, folder: path.join(folder, 'gone'), promptMs: 200 });
+    await expect(open).rejects.toThrow('The Terminal window gave no prompt within 0.2 seconds. It showed:\n');
+    fs.rmSync(folder, { recursive: true });
   });
 
   it('keep the points they had when they broke off', async () => {

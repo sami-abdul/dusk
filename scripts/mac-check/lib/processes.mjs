@@ -1,10 +1,14 @@
 /** The programs that run on this Mac, and a way to hold them still, as a closed lid does. */
 import { spawnSync } from 'node:child_process';
 
-/** Every process by its ID, with its parent's ID and its command. */
+/** Every process by its ID, with its parent's ID, its group's, its state, how long it has run and its command. */
 export function everyProcess() {
-  const { stdout } = spawnSync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,command='], { encoding: 'utf8', maxBuffer: 32 << 20 });
-  return new Map([...stdout.matchAll(/^\s*(\d+)\s+(\d+)\s+(.*)$/gm)].map(([, id, parent, command]) => [Number(id), { parent: Number(parent), command }]));
+  const { status, stdout, stderr, error } = spawnSync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,pgid=,stat=,etime=,command='], { encoding: 'utf8', maxBuffer: 32 << 20 });
+  if (error) throw error;
+  // An empty list would say that nothing runs.
+  if (status !== 0) throw new Error(`ps ended with ${status}. ${stderr.trim()}`);
+  return new Map([...stdout.matchAll(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/gm)]
+    .map(([, id, parent, group, state, time, command]) => [Number(id), { parent: Number(parent), group: Number(group), state, time, command }]));
 }
 
 /** Sends a signal to a process that may have ended since it was listed. */

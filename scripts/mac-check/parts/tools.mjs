@@ -196,9 +196,10 @@ export default async function run(report, { repo, out, home, temp }) {
     return lines;
   }, { needs: `${APP} as a service on a Mac where nobody signed in to anything` });
 
-  if (job()) {
+  if (job()) await report.point('The service is taken away at the end', async () => {
     const window = await openWindow('end');
-    await window.run(UNINSTALL, { timeoutMs: 90_000 });
+    const removed = await window.run(UNINSTALL, { timeoutMs: 90_000 });
     await window.close();
-  }
+    check(removed.status === 0, said(removed));
+  });
 }

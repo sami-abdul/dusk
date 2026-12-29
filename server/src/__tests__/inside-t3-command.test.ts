@@ -22,13 +22,32 @@ menu(
 const WORDS = { NAME: 'Product', ADDRESS: 'http://127.0.0.1:8471', MARK: 'data:mark' };
 
 let dir = '';
+/** How long the command may run in this test. The test itself could not stop it, because it waits for the command. */
+let limit = 0;
 const put = (file: string, text: string) => {
   fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
   fs.writeFileSync(path.join(dir, file), text);
 };
 const read = (file: string) => fs.readFileSync(path.join(dir, file), 'utf8');
 
-beforeEach(() => {
+/** What the command gets of this computer. The proxy is a dead end, so that no git and no npm reaches the network. */
+const env = () => ({
+  HOME: dir, PATH: `${dir}/bin:${path.dirname(process.execPath)}:/usr/bin:/bin`, COMMAND_INBOX_PORT: '1',
+  http_proxy: 'http://127.0.0.1:1', https_proxy: 'http://127.0.0.1:1',
+});
+/** Runs the command to its end. One that takes too long is told to stop, as a person stops it, and ends its helpers. */
+const start = (args: string[], more: Record<string, string> = {}, timeout = limit) => {
+  const ended = spawnSync('sh', [path.join(REPO, 'scripts/inside-t3.sh'), ...args], { encoding: 'utf8', env: { ...env(), ...more }, timeout });
+  if (ended.error) throw ended.error;
+  return ended;
+};
+const program = (file: string, script: string) => {
+  put(file, `#!/bin/sh\n${script}\n`);
+  fs.chmodSync(path.join(dir, file), 0o755);
+};
+
+beforeEach(({ task }) => {
+  limit = task.timeout * 0.8;
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inside-t3-'));
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -66,12 +85,33 @@ describe('The entry in T3\'s sidebar', () => {
 describe('The command', () => {
   /** Runs it with a git that answers as `script` says. */
   const run = (script: string, ...args: string[]) => {
-    put('bin/git', `#!/bin/sh\n${script}\n`);
-    fs.chmodSync(path.join(dir, 'bin/git'), 0o755);
-    return spawnSync('sh', [path.join(REPO, 'scripts/inside-t3.sh'), ...args], {
-      encoding: 'utf8', env: { HOME: dir, PATH: `${dir}/bin:${path.dirname(process.execPath)}:/usr/bin:/bin`, COMMAND_INBOX_PORT: '1' },
-    });
+    program('bin/git', script);
+    return start(args);
   };
+
+  it('uses the git of the person, also when another one lies beside Node.js', () => {
+    program('bin/git', `echo "$*" >> ${dir}/asked; exit 1`);
+    program('node/git', `echo "$*" >> ${dir}/asked-beside; exit 1`);
+    // Node.js from its installer lies in /usr/local/bin, among other programs. A copy of it would weigh 100 MB.
+    fs.symlinkSync(process.execPath, path.join(dir, 'node/node'));
+    put('beside.cjs', `process.execPath = '${dir}/node/node';`);
+    start(['--version', '0.1.18', '--folder', path.join(dir, 'made')], { NODE_OPTIONS: `--require=${dir}/beside.cjs` });
+    expect(fs.existsSync(path.join(dir, 'asked-beside'))).toBe(false);
+    expect(read('asked')).toContain('init');
+  });
+
+  it('takes its helpers along when it is stopped', async () => {
+    program('bin/git', `echo $$ > ${dir}/helper; sleep 60`);
+    expect(() => start(['--version', '0.1.18', '--folder', path.join(dir, 'made')], {}, 5000)).toThrow('ETIMEDOUT');
+    const helper = Number(read('helper'));
+    await expect.poll(() => {
+      try {
+        return process.kill(-helper, 0);
+      } catch {
+        return false;
+      }
+    }).toBe(false);
+  }, 20_000);
 
   it('leaves the old build when a version cannot be fetched or built', () => {
     put('kept/interface/index.html', 'old');
@@ -166,9 +206,8 @@ if [ -e ${dir}/hold ]; then touch ${dir}/held; while [ -e ${dir}/hold ]; do slee
 `);
     fs.chmodSync(path.join(dir, 'bin/npm'), 0o755);
   };
-  const command = (version: string) => [path.join(REPO, 'scripts/inside-t3.sh'), '--version', version, '--folder', path.join(dir, 'made'), '--again'];
-  const env = () => ({ HOME: dir, PATH: `${dir}/bin:${path.dirname(process.execPath)}:/usr/bin:/bin`, COMMAND_INBOX_PORT: '1' });
-  const build = (version: string, more: Record<string, string> = {}) => spawnSync('sh', command(version), { encoding: 'utf8', env: { ...env(), ...more } });
+  const wanted = (version: string) => ['--version', version, '--folder', path.join(dir, 'made'), '--again'];
+  const build = (version: string, more: Record<string, string> = {}) => start(wanted(version), more);
   const built = () => [read('made/interface/index.html'), JSON.parse(read('made/made.json')).version];
 
   it('keeps every file and every link that the command did not make', () => {
@@ -210,7 +249,7 @@ if [ -e ${dir}/hold ]; then touch ${dir}/held; while [ -e ${dir}/hold ]; do slee
   it('builds once at a time, and says so to a second run', async () => {
     setUp();
     put('hold', '');
-    const first = spawn('sh', command('0.1.18'), { env: env(), stdio: 'ignore' });
+    const first = spawn('sh', [path.join(REPO, 'scripts/inside-t3.sh'), ...wanted('0.1.18')], { env: env(), stdio: 'ignore', timeout: limit });
     const ended = new Promise((resolve) => first.on('close', resolve));
     await vi.waitFor(() => expect(fs.existsSync(path.join(dir, 'held'))).toBe(true), 10_000);
     expect(build('0.1.19').stderr).toContain('Another run of this command builds in');

@@ -24,8 +24,8 @@ export function plain(text) {
 }
 
 export class Terminal {
-  /** `log` is the file that keeps everything the window showed. */
-  static async open({ log, home = os.homedir(), folder = home }) {
+  /** `log` is the file that keeps everything the window showed. Fails when the window gives no prompt in `promptMs`. */
+  static async open({ log, home = os.homedir(), folder = home, promptMs = 20_000 }) {
     const window = new Terminal();
     window.screen = '';
     window.events = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-terminal-')), 'events');
@@ -33,7 +33,11 @@ export class Terminal {
     fs.mkdirSync(path.dirname(log), { recursive: true });
     window.log = log;
     window.child = spawn('/usr/bin/python3', [HELPER, home, folder], { stdio: ['pipe', 'pipe', 'inherit'] });
-    window.closed = new Promise((resolve) => window.child.once('close', resolve));
+    window.closed = new Promise((resolve) => window.child.once('close', resolve)).then(() => {
+      window.gone = true;
+    });
+    // A window whose shell has ended takes no more keys, and then gives no prompt.
+    window.child.stdin.on('error', () => {});
     window.child.stdout.setEncoding('utf8');
     window.child.stdout.on('data', (text) => {
       window.screen += text;
@@ -42,7 +46,11 @@ export class Terminal {
     await sleep(1500);
     // The first lines only make zsh say when a command has ended, and with which status.
     window.child.stdin.write(` precmd() { print -r -- "done $?" >> ${window.events}; }\r`);
-    await window.#ended(1, 20_000);
+    if (await window.#ended(1, promptMs) === null) {
+      // Its first prompt would count as the end of the first command.
+      await window.close();
+      throw new Error(`The Terminal window gave no prompt within ${promptMs / 1000} seconds. It showed:\n${window.text()}`);
+    }
     return window;
   }
 
@@ -70,6 +78,8 @@ export class Terminal {
     while (Date.now() < until) {
       const lines = this.#count();
       if (lines.length >= count) return Number(lines[count - 1].split(' ')[1]);
+      // Nothing ends any more in a window that is closed.
+      if (this.gone) return null;
       await sleep(100);
     }
     return null;
@@ -106,7 +116,7 @@ export class Terminal {
     const deadline = Date.now() + timeoutMs;
     this.running = before + 1;
     this.#type(command);
-    while (Date.now() < deadline) {
+    while (Date.now() < deadline && !this.gone) {
       const output = this.#shown(command, from);
       if (until.test(output)) {
         const status = await this.#ended(before + 1, 1000);
