@@ -148,6 +148,23 @@ describe('Where T3\'s window looks for the page', () => {
     expect(kept.get('command-inbox:address')).toBe('https://dusk.example');
   });
 
+  it('holds a typed address until T3 closes where nothing can be stored', async () => {
+    const full = () => { throw new Error('full'); };
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: full, removeItem: full });
+    await start();
+    link.tryAddress('https://dusk.example');
+    here();
+    loaded();
+    await wait(3_000);
+    expect(link.current().page).toBe('silent');
+    await wait(5_000);
+    expect(link.current().address).toBe('https://dusk.example');
+    link.forgetAddress();
+    link.tryAgain();
+    await wait(0);
+    expect(link.current().address).toBe(USUAL);
+  });
+
   it('tries again by itself, at most once a minute, until the page answers', async () => {
     await start();
     const tries: number[] = [];
@@ -199,6 +216,13 @@ describe('What the two sides say', () => {
     link.tryAddress('https://other.example');
     loaded();
     expect(sayings('there').at(-1)).toMatchObject({ to: 'https://other.example', key: null });
+  });
+
+  it('gives the key to nobody when the address beside it is not allowed', async () => {
+    beside = { address: 'http://100.64.0.1:8470', key: 'a-word' };
+    await start();
+    loaded();
+    expect(sayings('there').at(-1)).toMatchObject({ to: USUAL, key: null });
   });
 
   it('lets the page at the address in use take the microphone, the clipboard and the whole screen', async () => {
@@ -362,6 +386,57 @@ describe('Notices', () => {
       page.dispatchEvent(new Event('focus'));
       expect(onSystem[0].away, on).toBe(away);
     }
+  });
+
+  it('takes a notice of the system away on return when the frame has the focus, so that the window hears of none', async () => {
+    await start();
+    here();
+    await show();
+    front = false;
+    notice();
+    await wait(5_000);
+    expect(onSystem[0].away).toBe(false);
+    front = true;
+    await wait(1_000);
+    expect(onSystem[0].away).toBe(true);
+  });
+
+  it('takes the notices of a page away when another one is loaded, which cannot say that they are dealt with', async () => {
+    await start();
+    here();
+    front = false;
+    notice();
+    loaded();
+    here();
+    hear('count', { open: 1 });
+    expect(onSystem[0].away).toBe(true);
+  });
+
+  it('takes T3\'s own away on return to the page where the system allows none', async () => {
+    FakeNotice.permission = 'denied';
+    await start();
+    here();
+    await show();
+    front = false;
+    notice();
+    expect(shown.map((one) => one.away)).toEqual([false]);
+    front = true;
+    await wait(1_000);
+    expect(shown[0].away).toBe(true);
+  });
+
+  it('forgets the card to open with the address that is left, and draws one tab for each place', async () => {
+    kept.set('command-inbox:address', 'https://dusk.example');
+    await start();
+    here();
+    hear('places', { places: [{ id: 'a', name: 'One' }, { id: 'a', name: 'Again' }, { id: 'b', name: 'Two' }] });
+    expect(link.current().places.map((one) => one.name)).toEqual(['One', 'Two']);
+    notice();
+    loaded();
+    shown[0].open();
+    link.forgetAddress();
+    here();
+    expect(sayings('open')).toHaveLength(0);
   });
 
   it('cuts the texts, and shows none without an id, a card or a title', async () => {

@@ -95,21 +95,27 @@ async function readBeside() {
 }
 const foundAddress = () => allowed(beside.address) ?? USUAL_ADDRESS;
 
+/** The typed address where the storage did not take it. */
+let unstored: string | null = null;
+
 function keptAddress() {
   try {
-    return allowed(localStorage.getItem(KEPT_ADDRESS));
+    return unstored ?? allowed(localStorage.getItem(KEPT_ADDRESS));
   } catch {
-    return null;
+    return unstored;
   }
 }
 
 function keep(address: string) {
+  // The one that is found anyway needs no keeping, and may change later.
+  const typed = address === foundAddress() ? null : address;
+  unstored = null;
   try {
-    // The one that is found anyway needs no keeping, and may change later.
-    if (address === foundAddress()) localStorage.removeItem(KEPT_ADDRESS);
-    else localStorage.setItem(KEPT_ADDRESS, address);
+    if (typed === null) localStorage.removeItem(KEPT_ADDRESS);
+    else localStorage.setItem(KEPT_ADDRESS, typed);
   } catch {
     // Without storage it holds until T3 closes.
+    unstored = typed;
   }
 }
 
@@ -204,6 +210,8 @@ export const isTyped = () => now.address !== foundAddress();
 export function forgetAddress() {
   before = null;
   tries = 0;
+  // A card of the companion that is left means nothing to the next one.
+  toOpen = null;
   keep(foundAddress());
   clearNotices();
   change({ address: foundAddress(), page: "opening", problem: null, count: 0, places: [] });
@@ -224,6 +232,8 @@ async function start() {
   frame.addEventListener("load", () => {
     // The page may have spoken already. Another one than before is in the frame now, so it has to say so again.
     answered = false;
+    // Nor does it know the notices of the one before, so it could never say that one of them is dealt with.
+    clearNotices();
     waitForIt(ANSWER_MS);
     sayThere();
   });
@@ -274,7 +284,7 @@ let next: string | null = null;
 const sayThere = () => say("there", {
   draws: DRAWS, app, next, interface: BUILT_FOR, parts: PARTS,
   // The key is for the companion that lies beside the interface, and for no other address that a person types.
-  key: typeof beside.key === "string" && now.address === foundAddress() ? beside.key : null,
+  key: typeof beside.key === "string" && now.address === allowed(beside.address) ? beside.key : null,
   opened: Math.round(performance.now()),
 });
 const isDark = () => document.documentElement.classList.contains("dark");
@@ -322,7 +332,7 @@ function readPlaces(given: unknown): Place[] {
   return given.slice(0, 8).flatMap((one) => {
     const [id, called] = [name(one?.id), text(one?.name, 24)?.trim()];
     return id && called ? [{ id, name: called, count: number(one.count), here: one.here === true }] : [];
-  });
+  }).filter((one, i, all) => all.findIndex((other) => other.id === one.id) === i);
 }
 
 function hear({ data, origin, source }: MessageEvent) {
@@ -382,6 +392,15 @@ function clearOnReturn() {
   if (shown && !isMac()) clearNotices();
 }
 
+let looking: number | undefined;
+/** The window hears of no focus while the frame in it has it, so this looks for as long as a notice is there. */
+function lookForReturn() {
+  window.clearTimeout(looking);
+  if (notices.size === 0) return;
+  if (shown && inFront()) clearNotices();
+  else looking = window.setTimeout(lookForReturn, 1_000);
+}
+
 function hearNotice(data: Record<string, unknown>) {
   const [id, card, title] = [name(data.id), name(data.card), text(data.title, 120)?.trim()];
   if (!id || !card || !title || notices.has(id) || (shown && inFront())) return;
@@ -401,6 +420,8 @@ function hearNotice(data: Record<string, unknown>) {
     close();
   };
   notices.set(id, take);
+  // Where the system allows none it can stand over the companion's open page when the person comes back.
+  if (!inFront()) lookForReturn();
 }
 
 /** A notice of the system, or false where it allows none. */
@@ -421,6 +442,7 @@ function showOnSystem({ id, title, text: body }: Notice, open: () => void): bool
     };
     notices.set(id, take);
     if (isMac()) notice.addEventListener("close", () => void (notices.get(id) === take && notices.delete(id)));
+    else lookForReturn();
     notice.addEventListener("click", () => {
       window.focus();
       void bridge()?.revealWindow?.().catch(() => {});

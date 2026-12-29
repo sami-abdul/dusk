@@ -1,4 +1,4 @@
-/** `scripts/inside-t3.sh`: T3 Code's own interface with one more entry, for the window of its desktop app. */
+/** `scripts/inside-t3.sh`: T3 Code's own interface with this app in it, for the window of its desktop app. */
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
