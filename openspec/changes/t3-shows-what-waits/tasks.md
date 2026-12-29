@@ -9,4 +9,4 @@
 ## 2. Proof
 - [x] 2.1 Test the pieces and the logic of the window.
 - [x] 2.2 Try the fit on every version since 0.1.16.
-- [ ] 2.3 Show each point in T3's real app on Linux and on a Mac.
+- [x] 2.3 Show each point in T3's real app on Linux and on a Mac.

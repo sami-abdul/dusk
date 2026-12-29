@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { changeSource } from './inside-t3-folder.mjs';
+import { isModel } from './inside-t3-models.mjs';
 import { find, run } from './shell.mjs';
 import { step, Stop } from './talk.mjs';
 import { readJson } from './versions.mjs';
@@ -66,5 +67,7 @@ export async function build(source, version, env) {
     cwd: web, env: { ...env, APP_VERSION: version, T3CODE_DESKTOP_UPDATE_REPOSITORY: 'pingdotgg/t3code', T3CODE_WEB_SOURCEMAP: 'false' },
   }));
   if (!fs.existsSync(path.join(made, 'index.html'))) throw new Error('The build ended without a result.');
+  const model = fs.readdirSync(made, { recursive: true }).find(isModel);
+  if (model) throw new Error(`A 3D model that nobody may hand on got into the build: ${model}`);
   return made;
 }

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import zlib from 'node:zlib';
 import { checkFiles } from './inside-t3-folder.mjs';
+import { isModel } from './inside-t3-models.mjs';
 import { megabytes } from './make.mjs';
 import { APP, REPOSITORY } from './product.mjs';
 import { run } from './shell.mjs';
@@ -271,6 +272,9 @@ export async function prepare(p, one) {
   checkFetched(p);
   const files = [...filesOf(fs.readFileSync(archiveOf(p, one)))];
   if (!files.some(({ name }) => name === 'index.html')) throw stopFor('bad', 'The archive holds no index.html. It was not used.');
+  // Where the entry leads is for this computer to say, and nobody may hand on the 3D models. The release takes neither.
+  const other = files.find(({ name }) => name.toLowerCase() === COMPANION || isModel(name));
+  if (other) throw stopFor('bad', `The archive holds ${other.name}, which has no place in it. It was not used.`);
   const about = { t3: one.t3, n: one.n, sha256: one.sha256, files: Object.fromEntries(files.map(({ name, body }) => [name, body.length])) };
   fs.rmSync(p.unpacked, { recursive: true, force: true });
   // The names first, so that a run that was cut off leaves no file that nobody knows.

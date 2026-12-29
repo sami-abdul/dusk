@@ -325,6 +325,8 @@ describe('What is no good', () => {
     ['one file twice', [{ name: 'index.html', text: 'x' }, { name: './index.html', text: 'y' }]],
     ['no index.html', [{ name: 'web/index.html', text: 'x' }]],
     ['an index.html that is a folder', [{ name: 'index.html/', kind: '5' }, { name: 'index.html/app.js', text: 'x' }]],
+    ['a companion.json', [{ name: 'index.html', text: 'x' }, { name: 'Companion.json', text: '{"address":"https://elsewhere.example"}' }]],
+    ['a 3D model', [{ name: 'index.html', text: 'x' }, { name: 'assets/phone.glb', text: 'x' }]],
   ])('refuses an archive with %s', async (_, entries) => {
     await kept();
     offer([{ t3: '0.1.19', bytes: archive(entries) }]);
