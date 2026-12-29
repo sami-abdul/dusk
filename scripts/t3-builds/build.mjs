@@ -16,7 +16,7 @@ import { putIn, wordsFor } from '../lib/inside-t3-pieces.mjs';
 import { CODE } from '../lib/product.mjs';
 import { tail } from '../lib/shell.mjs';
 import { step } from '../lib/talk.mjs';
-import { naming, pack, PAPERS, problemOf } from './lib/archive.mjs';
+import { naming, OUR_LICENSE, pack, PAPERS, problemOf } from './lib/archive.mjs';
 import { about } from './lib/names.mjs';
 import { isVersion, nameOf, plain } from './lib/rules.mjs';
 
@@ -43,7 +43,7 @@ try {
   if (misfit) throw new Misfit(`The entry has no place: ${misfit}.`);
   const made = await build(p.source, t3, env);
 
-  for (const [from, to] of [[path.join(p.source, 'LICENSE'), 'LICENSE-T3-CODE.txt'], [path.join(CODE, 'LICENSE'), 'LICENSE-DUSK.txt']]) fs.copyFileSync(from, path.join(made, to));
+  for (const [from, to] of [[path.join(p.source, 'LICENSE'), 'LICENSE-T3-CODE.txt'], [path.join(CODE, 'LICENSE'), OUR_LICENSE]]) fs.copyFileSync(from, path.join(made, to));
   fs.writeFileSync(path.join(made, 'ABOUT-THIS-BUILD.txt'), about({ t3, commit, dusk: process.env.GITHUB_SHA ?? 'main' }));
   const { entries } = JSON.parse(fs.readFileSync(path.join(made, PAPERS[0]), 'utf8'));
   const bare = entries.filter((one) => !one.noticeText?.trim());
@@ -61,7 +61,7 @@ try {
 } catch (err) {
   console.log(tail(err.output ?? err.stack, 60));
   const last = String(err.output ?? err.message).split('\n').filter((line) => line.trim()).at(-1);
-  ended({ ok: false, misfit: err instanceof Misfit, why: plain(err.output ? `T3's build failed: ${last}` : err.message) });
+  ended({ ok: false, misfit: err instanceof Misfit, why: plain(err.output ? `Building it went wrong: ${last}` : err.message) });
 } finally {
   fs.rmSync(folder, { recursive: true, force: true });
 }

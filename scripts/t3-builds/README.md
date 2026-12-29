@@ -36,7 +36,7 @@ The release has the tag `t3-interface`. It is marked as a trial, so GitHub never
 
 Stable versions stay. Nightlies beyond the newest 20 go, and so does an archive that was replaced, one change of the list later. Files that the workflow did not make are left alone.
 
-A version where the entry has no place is given up at once, any other failure after the third time. When it was a machine that gave no answer, it is tried again six hours later. One issue names them. It is the same one each time, and it closes when none is left. A given-up version is tried again when what we add changes, or on request.
+A version where the entry has no place is given up at once, any other failure after the third time. From then on it gets one more try a day, since GitHub or npm can have been at fault. One issue names them. It is the same one each time, and it closes when none is left. Both are tried again when what we add changes, or on request.
 
 ## The public directory
 

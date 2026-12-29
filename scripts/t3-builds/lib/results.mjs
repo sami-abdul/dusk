@@ -3,14 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { problemOf, sha256 } from './archive.mjs';
 import { addressOf, OWNER, pictures, REPOSITORY, WORDS } from './names.mjs';
-import { afterRun, listing, nameOf } from './rules.mjs';
+import { afterRun, listing, nameOf, SLUG } from './rules.mjs';
 
 function answerIn(folder) {
   try {
-    const { ok, why, misfit, commit } = JSON.parse(fs.readFileSync(path.join(folder, 'result.json'), 'utf8'));
-    return { ok: ok === true, why, misfit: misfit === true, commit };
+    const { ok, why, misfit, commit, sha256: tried } = JSON.parse(fs.readFileSync(path.join(folder, 'result.json'), 'utf8'));
+    return { ok: ok === true, why, misfit: misfit === true, commit, tried };
   } catch {
-    return { ok: false, lost: true, why: 'The machine gave no answer.' };
+    return { ok: false, why: 'The machine gave no answer.' };
   }
 }
 
@@ -26,8 +26,10 @@ export function collect(folder, { builds, parts, dusk }, now) {
     const at = path.join(folder, steps[0], file);
     const isFile = !wrong && fs.lstatSync(at, { throwIfNoEntry: false })?.isFile();
     const bytes = isFile ? fs.readFileSync(at) : null;
-    const problem = wrong ? null : bytes ? problemOf(bytes) : 'it is not there';
-    if (wrong || problem) failed.push({ t3, why: wrong ? wrong.why : `The archive is not right: ${problem}.`, misfit: wrong?.misfit, lost: wrong?.lost });
+    // The machine that built it could show another one to the tries.
+    const isTried = bytes && answers.slice(1).every((one) => one.tried === sha256(bytes));
+    const problem = wrong ? null : !bytes ? 'it is not there' : isTried ? problemOf(bytes) : 'it is not the one that was tried';
+    if (wrong || problem) failed.push({ t3, why: wrong ? wrong.why : `The archive is not right: ${problem}.`, misfit: wrong?.misfit });
     else made.push({ t3, n, commit, dusk, parts, file, sha256: sha256(bytes), bytes: bytes.length, made: now });
   }
   return { made, failed };
@@ -38,5 +40,5 @@ export function listsAfter(before, results, plan, now) {
   const list = afterRun(before, { ...results, stay: plan.stay, parts: plan.parts, now });
   const about = listing(list, { words: { ...WORDS, screenshots: pictures() }, repository: REPOSITORY, owner: OWNER, addressOf });
   const text = (value) => `${JSON.stringify(value, null, 2)}\n`;
-  return { list, files: { 'builds.json': text(list), ...(about ? { 'dusk.json': text(about) } : {}) } };
+  return { list, files: { 'builds.json': text(list), ...(about ? { [`${SLUG}.json`]: text(about) } : {}) } };
 }

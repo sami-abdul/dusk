@@ -14,10 +14,11 @@ import { promisify } from 'node:util';
 import { listNow, ours } from './lib/github.mjs';
 import { addressOf, OWNER, REPOSITORY, WORDS } from './lib/names.mjs';
 import { collect, listsAfter } from './lib/results.mjs';
-import { plain, readList } from './lib/rules.mjs';
+import { plain, readList, SLUG } from './lib/rules.mjs';
 
 const [folder, out] = process.argv.slice(2);
 const plan = JSON.parse(process.env.PLAN);
+const LISTING = `${SLUG}.json`;
 const now = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 const gh = ours();
 const results = collect(folder, plan, now);
@@ -36,7 +37,7 @@ if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_S
 // ---- The directory's own tool ----
 
 // The directory takes no more than its share, so the oldest nightlies can be in `builds.json` alone.
-const { builds: described } = JSON.parse(files['dusk.json'] ?? '{"install":{"builds":{}}}').install;
+const { builds: described } = JSON.parse(files[LISTING] ?? '{"install":{"builds":{}}}').install;
 const listed = results.made.filter((one) => described[one.t3]?.sha256 === one.sha256);
 if (listed.length) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'directory-'));
@@ -45,11 +46,11 @@ if (listed.length) {
   // The addresses in the listing are not there before the first release. Here the same files come from this machine.
   const server = http.createServer((request, answer) => {
     const name = path.basename(request.url);
-    const bytes = name === 'dusk.json' ? Buffer.from(files[name].replaceAll(addressOf(''), `http://127.0.0.1:${server.address().port}/`)) : at[name] && fs.readFileSync(at[name]);
+    const bytes = name === LISTING ? Buffer.from(files[name].replaceAll(addressOf(''), `http://127.0.0.1:${server.address().port}/`)) : at[name] && fs.readFileSync(at[name]);
     answer.writeHead(bytes ? 200 : 404).end(bytes);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = `http://127.0.0.1:${server.address().port}/dusk.json`;
+  const address = `http://127.0.0.1:${server.address().port}/${LISTING}`;
   try {
     const [first] = listed;
     console.log(await tool('init', path.resolve(at[first.file]), '--title', WORDS.title, '--summary', WORDS.tagline, '--description', WORDS.description, '--t3-version', first.t3, '--screenshot', 'https://example.com/none.webp', '--github', OWNER, '--repo', REPOSITORY, '--tags', WORDS.tags.join(','), '--dry-run'));

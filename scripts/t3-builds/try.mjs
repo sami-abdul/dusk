@@ -2,7 +2,7 @@
 /**
  * Tries a packed build in T3's real desktop app of the same version:
  *
- *   node scripts/t3-builds/try.mjs <version> <folder with the build> <folder for the result>
+ *   node scripts/t3-builds/try.mjs <version> <number> <folder with the build> <folder for the result>
  *
  * `TOOLS` names a folder where playwright-core is installed. The app starts twice, first as it comes. What its
  * window reports then is T3's own, and only what is new with our build counts.
@@ -14,18 +14,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { sleep } from '../mac-check/lib/terminal.mjs';
 import { APP } from '../lib/product.mjs';
+import { sha256 } from './lib/archive.mjs';
 import { getApp, openWindow, sameEachTime, useInterface } from './lib/app.mjs';
 import { madeUpPage, PORT } from './lib/page.mjs';
-import { isVersion, plain, readName } from './lib/rules.mjs';
+import { isVersion, nameOf, plain } from './lib/rules.mjs';
 
-const [t3Version, built, out] = process.argv.slice(2);
-if (!isVersion(t3Version) || !built || !out) throw new Error('Name a version and two folders.');
+const [t3Version, n, built, out] = process.argv.slice(2);
+if (!isVersion(t3Version) || !/^\d+$/.test(n) || !built || !out) throw new Error('Name a version, a number and two folders.');
 fs.mkdirSync(out, { recursive: true });
 const points = [];
-const ended = (why) => fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify({ ok: !why, why, points }));
+const archive = path.join(built, nameOf(t3Version, n));
+const isThere = fs.existsSync(archive);
+/** What is tried here is what may be published, and nothing else. */
+const sum = isThere ? sha256(fs.readFileSync(archive)) : undefined;
+const ended = (why) => fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify({ ok: !why, why, sha256: sum, points }));
 ended('The try did not finish.');
-const archive = fs.existsSync(built) ? fs.readdirSync(built).find(readName) : undefined;
-if (!archive) {
+if (!isThere) {
   ended('There is no build to try.');
   console.log('There is no build to try.');
   process.exit(0);
@@ -91,7 +95,7 @@ try {
 
   const ours = path.join(temp, 'interface');
   fs.mkdirSync(ours);
-  execFileSync('tar', ['-xzf', path.join(built, archive), '-C', ours]);
+  execFileSync('tar', ['-xzf', archive, '-C', ours]);
   useInterface(t3, ours);
   server = await madeUpPage();
   await point('It opens with the build', async () => {

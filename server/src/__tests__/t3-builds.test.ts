@@ -88,12 +88,19 @@ describe('the lists after a run', () => {
     expect(after(now, { made: [build('0.1.18')] })).toMatchObject({ unfit: [], tried: [], builds: [{ t3: '0.1.18' }] });
   });
 
-  it('try a version again after some hours when it was a machine that gave no answer', () => {
+  it('try a version once a day after the third time, and one without a place only when what we add changes', () => {
     let now = list();
-    for (let i = 0; i < 3; i++) now = after(now, { failed: [{ t3: '0.1.18', why: 'The machine gave no answer.', lost: true }] });
+    for (let i = 0; i < 3; i++) now = after(now, { failed: [{ t3: '0.1.18', why: 'The machine gave no answer.' }] });
     expect(now.unfit).toHaveLength(1);
     const names = (at: string) => whatToBuild({ list: now, released: ['0.1.18'], parts: 'now', now: at }).builds.length;
-    expect([names('2026-12-29T17:59:00Z'), names('2026-12-29T18:00:00Z')]).toEqual([0, 1]);
+    expect([names('2026-12-30T11:59:00Z'), names('2026-12-30T12:00:00Z')]).toEqual([0, 1]);
+    now = after(now, { failed: [{ t3: '0.1.18', why: 'The entry has no place.', misfit: true }] });
+    expect(names('2027-12-30T12:00:00Z')).toBe(0);
+  });
+
+  it('say nothing of a version with a current build when another one, which a person asked for, goes wrong', () => {
+    const now = after(list({ builds: [build('0.1.18')] }), { failed: [{ t3: '0.1.18', why: 'It broke.', misfit: true }] });
+    expect(now).toMatchObject({ unfit: [], tried: [], builds: [{ t3: '0.1.18' }] });
   });
 
   it('do not call a version unfit that still has the build before', () => {
@@ -286,16 +293,16 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     fs.writeFileSync(path.join(folder, name, 'result.json'), JSON.stringify(result));
     for (const [file, bytes] of Object.entries(files)) fs.writeFileSync(path.join(folder, name, file), bytes);
   };
-  const passed = (t3: string, n = 1, bytes = archive()) => {
+  const tried = (t3: string, bytes: Buffer, on = 'linux') => leave(`tried-${t3}-${on}`, { ok: true, sha256: sha256(bytes) });
+  const passed = (t3: string, n = 1, bytes = archive(), on = ['linux']) => {
     leave(`built-${t3}`, { ok: true, commit: COMMIT }, { [nameOf(t3, n)]: bytes });
-    leave(`tried-${t3}-linux`, { ok: true });
+    for (const one of on) tried(t3, bytes, one);
   };
   beforeEach(() => { folder = fs.mkdtempSync(path.join(dir, 'results-')); });
 
   it('uploads the archives first and the lists last, and each list is whole before the old one goes', async () => {
     const { gh, state, held, builds } = madeUpGitHub();
-    passed('0.1.18');
-    leave('tried-0.1.18-mac', { ok: true });
+    passed('0.1.18', 1, archive(), ['linux', 'mac']);
     await publish(gh, folder, planOf(planned('0.1.18', 1, true)), NOW);
     const file = nameOf('0.1.18', 1);
     expect(state.did).toEqual([`upload ${file}`, 'upload builds.json.new', 'name builds.json', 'upload dusk.json.new', 'name dusk.json']);
@@ -313,14 +320,17 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     passed('0.1.16', 1, Buffer.from('no archive'));
     passed(nightly(2));
     leave(`built-${nightly(2)}`, { ok: true, commit: 'd'.repeat(40) });
+    passed('0.2.0');
+    tried('0.2.0', archive({ 'another.js': '' }));
     // Nobody asked for this one.
     passed('9.9.9');
     leave('built-0.1.17', { ok: false, misfit: true, why: 'The entry has no place: x.' });
-    const { failed } = await publish(gh, folder, planOf(planned('0.1.18', 1, true), planned(nightly(1)), planned('0.1.16'), planned('0.1.17'), planned(nightly(2))), NOW);
+    const { failed } = await publish(gh, folder, planOf(planned('0.1.18', 1, true), planned(nightly(1)), planned('0.1.16'), planned('0.1.17'), planned(nightly(2)), planned('0.2.0')), NOW);
     expect(failed.map((one: { t3: string; why: string }) => [one.t3, one.why])).toEqual([
       ['0.1.18', 'The machine gave no answer.'], [nightly(1), 'The machine gave no answer.'],
       ['0.1.16', 'The archive is not right: it cannot be unpacked.'], ['0.1.17', 'The entry has no place: x.'],
       [nightly(2), 'It was built from another commit than the one that was planned.'],
+      ['0.2.0', 'The archive is not right: it is not the one that was tried.'],
     ]);
     expect(state.files).toEqual([]);
     expect(state.issues).toMatchObject([{ state: 'open', body: expect.stringContaining('**0.1.17**') }]);
@@ -387,7 +397,7 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     await publish(gh, folder, planOf(planned('0.1.17')), NOW);
     expect(state.issues).toMatchObject([{ state: 'closed' }]);
     fails();
-    await publish(gh, folder, planOf(planned('0.1.17', 2)), NOW);
+    await publish(gh, folder, { ...planOf(planned('0.1.17', 2)), parts: 'next' }, NOW);
     expect(state.issues).toMatchObject([{ state: 'open' }]);
   });
 });

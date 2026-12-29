@@ -11,19 +11,20 @@ export const NIGHTLIES = 20;
 export const PER_RUN = 6;
 /** A version that went wrong this often waits until what we add changes, or until somebody asks for it. */
 export const TRIES = 3;
-/** When the last time went wrong before the build had a say, such as with a machine that gave no answer, it is tried again after so long. */
-const REST_MS = 6 * 3_600_000;
+/** From then on it is tried again after so long, since GitHub or npm can have been at fault. One where the entry has no place waits for a change. */
+const REST_MS = 24 * 3_600_000;
 /** What the public directory takes in one listing. */
 const LISTED = 32;
 
 const VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-nightly\.(\d{8})\.(\d+))?$/;
 export const isVersion = (text) => typeof text === 'string' && VERSION.test(text);
 export const isNightly = (version) => version.includes('-');
-/** The names of the files are fixed: programs that people have look for them, whatever the product is called one day. */
-export const nameOf = (version, n) => `dusk-for-t3-${version}-${n}.tar.gz`;
+/** What the files, and the entry in the directory, are called. It is fixed and no brand: programs that people have look for it, whatever the product is called one day. */
+export const SLUG = 'dusk';
+export const nameOf = (version, n) => `${SLUG}-for-t3-${version}-${n}.tar.gz`;
 /** The version and the number in the name of an archive, or null for a file that is not from here. */
 export function readName(name) {
-  const [, t3, n] = /^dusk-for-t3-(.+)-(\d{1,6})\.tar\.gz$/.exec(name) ?? [];
+  const [, t3, n] = new RegExp(`^${SLUG}-for-t3-(.+)-(\\d{1,6})\\.tar\\.gz$`).exec(name) ?? [];
   return isVersion(t3) ? { t3, n: Number(n) } : null;
 }
 
@@ -85,7 +86,7 @@ export function plain(text) {
 
 /**
  * The lists after a run. `made` are the builds that passed everything, as `builds.json` names them, and `failed`
- * the versions that did not, with `why`, `misfit` when the entry has no place there, and `lost` when a machine gave no answer.
+ * the versions that did not, with `why`, and with `misfit` when the entry has no place there.
  */
 export function afterRun(list, { made, failed, stay, parts, now }) {
   // `stay` is from the start of the run. A nightly that came out since is newer than all of them.
@@ -94,9 +95,12 @@ export function afterRun(list, { made, failed, stay, parts, now }) {
   const added = made.filter((one) => stays(one.t3) && isNew(one));
   const builds = [...added, ...list.builds.filter((old) => stays(old.t3) && !added.some((one) => one.t3 === old.t3))].sort((a, b) => newestFirst(a.t3, b.t3));
 
-  const again = failed.filter((one) => stays(one.t3)).map(({ t3, why, misfit, lost }) => {
+  // One with a build that is still current lacks nothing: a person asked for another.
+  const lacks = (version) => stays(version) && !builds.some((one) => one.t3 === version && one.parts === parts);
+  const again = failed.filter((one) => lacks(one.t3)).map(({ t3, why, misfit }) => {
     const before = list.tried.find((one) => one.t3 === t3 && one.parts === parts);
-    return { t3, parts, count: misfit ? TRIES : (before?.count ?? 0) + 1, why: plain(why), since: before?.since ?? now, ...(lost ? { again: new Date(Date.parse(now) + REST_MS).toISOString() } : {}) };
+    const count = misfit ? TRIES : (before?.count ?? 0) + 1;
+    return { t3, parts, count, why: plain(why), since: before?.since ?? now, ...(misfit || count < TRIES ? {} : { again: new Date(Date.parse(now) + REST_MS).toISOString() }) };
   });
   const settled = new Set([...added, ...again].map((one) => one.t3));
   const tried = [...again, ...list.tried.filter((one) => stays(one.t3) && !settled.has(one.t3))].sort((a, b) => newestFirst(a.t3, b.t3));
@@ -115,7 +119,7 @@ export function issueText(list) {
   const stuck = list.tried.filter((one) => one.count >= TRIES);
   if (!stuck.length) return null;
   const line = ({ t3, why, since }) => `- **${t3}**, since ${since.slice(0, 10)}${list.builds.some((one) => one.t3 === t3) ? ', the build before stays' : ', no build'}: ${why}`;
-  return `The workflow \`t3 builds\` makes no build for these versions of T3 Code now:\n\n${stuck.map(line).join('\n')}\n\nIt tries them again when what we add to T3's interface changes, or on request:\n\n\`\`\`\ngh workflow run t3-builds.yml -f versions=${stuck[0].t3}\n\`\`\`\n\nThis page is written by the workflow, and it closes it when none is left.`;
+  return `The workflow \`t3 builds\` makes no build for these versions of T3 Code now:\n\n${stuck.map(line).join('\n')}\n\nIt tries them again when what we add to T3's interface changes and, unless the entry has no place there, once a day. Or on request:\n\n\`\`\`\ngh workflow run t3-builds.yml -f versions=${stuck[0].t3}\n\`\`\`\n\nThis page is written by the workflow, and it closes it when none is left.`;
 }
 
 /** The description for the public directory, by https://t3extensions.com/schema/frontend.json. */

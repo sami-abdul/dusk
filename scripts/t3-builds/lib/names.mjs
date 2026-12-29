@@ -2,6 +2,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP, CODE } from '../../lib/product.mjs';
+import { OUR_LICENSE } from './archive.mjs';
+import { SLUG } from './rules.mjs';
 
 export const REPOSITORY = JSON.parse(fs.readFileSync(path.join(CODE, 'package.json'), 'utf8')).repository;
 export const [OWNER, NAME] = new URL(REPOSITORY).pathname.slice(1).split('/');
@@ -21,7 +23,7 @@ const SHOWS = {
 };
 
 export const WORDS = {
-  name: APP.toLowerCase(),
+  name: SLUG,
   title: APP,
   tagline: `Everything your agents need from you, in one list inside T3 Code. Unofficial, and it needs a ${APP} that runs.`,
   description: [
@@ -62,6 +64,6 @@ View > Restore Bundled Frontend brings T3 Code's own interface back at any time.
 
 Licenses
   LICENSE-T3-CODE.txt        T3 Code
-  LICENSE-DUSK.txt           what was added
+  ${OUR_LICENSE}           what was added
   third-party-licenses.json  the packages in this interface, with the text of each license
 `;
