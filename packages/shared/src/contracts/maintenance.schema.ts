@@ -4,8 +4,8 @@ import { z } from 'zod';
 import {
   MAINTENANCE_ANSWER_STATES, MAINTENANCE_THINGS, MAINTENANCE_WORDS_MAX, REMEMBERED_MAX, STARTED_AGENT_STATES,
   type MaintenanceAbout, type MaintenanceAgent, type MaintenanceAnswer, type MaintenanceChange, type MaintenanceChat, type MaintenanceDoor,
-  type MaintenanceEvent, type MaintenanceMessage, type MaintenanceNew, type MaintenancePlan, type MaintenanceQuestion, type MaintenanceSay,
-  type MaintenanceStop, type MaintenanceThing, type MaintenanceUndo, type MaintenanceWords, type RememberedAnswer, type RememberedNew,
+  type MaintenanceEvent, type MaintenanceMessage, type MaintenanceNew, type MaintenancePlan, type MaintenancePrevious, type MaintenanceQuestion,
+  type MaintenanceSay, type MaintenanceStop, type MaintenanceThing, type MaintenanceUndo, type MaintenanceWords, type RememberedAnswer, type RememberedNew,
   type RememberedSentence,
 } from './maintenance.js';
 
@@ -90,7 +90,14 @@ export const maintenanceChatSchema = z.object({
   messages: z.array(maintenanceMessageSchema),
   plan: maintenancePlanSchema,
   examples: z.array(z.string()),
+  previous: z.boolean(),
+  elsewhere: z.array(z.object({ chat: z.string(), answer: maintenanceAnswerSchema })).optional(),
 }) satisfies z.ZodType<MaintenanceChat>;
+
+export const maintenancePreviousSchema = z.object({
+  revision: z.number().int().nonnegative(),
+  chats: z.array(z.object({ id: z.string(), text: z.string(), at: z.string(), state: z.enum(['asks', 'works']).nullable() })),
+}) satisfies z.ZodType<MaintenancePrevious>;
 
 export const rememberedSentenceSchema = z.object({ id: z.string(), text: z.string(), at: z.string() }) satisfies z.ZodType<RememberedSentence>;
 
@@ -124,6 +131,9 @@ export const maintenanceSaySchema = z.object({
   saw: givenId.optional(),
   timeZone: z.string().max(100).refine(isZone, 'This time zone is not known here.'),
 }).strict() satisfies z.ZodType<MaintenanceSay>;
+
+/** `GET /api/maintenance?asked=<id>&asked=<id>` */
+export const maintenanceAskedSchema = z.object({ asked: z.preprocess((value) => (typeof value === 'string' ? [value] : value), z.array(givenId).max(50).optional()) });
 
 export const maintenanceStopSchema = z.object({ answer: givenId }).strict() satisfies z.ZodType<MaintenanceStop>;
 

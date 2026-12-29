@@ -3,7 +3,7 @@ import { installBrowser } from '@/components/comms/__tests__/harness';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { notifyMaintenance } from '@/lib/live-events';
 import {
-  aboutNothing, aboutOf, aboutShown, closeChat, dropUnsent, editUnsent, forgetChatForTest, openChat, openedSince, putBack, readChat, say, sayAgain, showsNow, startOver, startSaying, stateForTest, undoChanges, write,
+  aboutNothing, aboutOf, aboutShown, closeChat, deleteChat, dropUnsent, editUnsent, forgetChatForTest, goTo, isHere, listChats, openChat, openedSince, putBack, readChat, say, sayAgain, showsNow, startOver, startSaying, stateForTest, undoChanges, write,
 } from '@/lib/maintenance-chat';
 import { hasUnsentWork } from '@/lib/chunk-recovery';
 import type { MaintenanceAbout, MaintenanceAnswer, MaintenanceChat, MaintenanceMessage } from '@/lib/types';
@@ -11,7 +11,7 @@ import type { MaintenanceAbout, MaintenanceAnswer, MaintenanceChat, MaintenanceM
 const shop: MaintenanceAbout = { kind: 'workstream', id: 'shop', name: 'Online shop' };
 const card: MaintenanceAbout = { kind: 'card', id: 'card-1', name: 'Approve the price list' };
 const chat = (messages: MaintenanceMessage[] = [], rest: Partial<MaintenanceChat> = {}): MaintenanceChat => ({
-  id: 'one', revision: 1, messages, examples: [], plan: { state: 'ready', name: 'Studio Max', provider: 'claudeAgent', model: 'small', line: null }, ...rest,
+  id: 'one', revision: 1, messages, examples: [], plan: { state: 'ready', name: 'Studio Max', provider: 'claudeAgent', model: 'small', line: null }, previous: false, ...rest,
 });
 const mine = (id: string, text = 'These belong together.'): MaintenanceMessage => ({ from: 'you', id, at: '2026-12-24T09:00:00.000Z', text, about: null });
 const answer = (to: string, rest: Partial<MaintenanceAnswer> = {}): MaintenanceAnswer => ({
@@ -197,8 +197,8 @@ describe('words that Dusk does not answer', () => {
     reload();
     expect(stateForTest().unsent).toMatchObject([{ id: ids[0], mayHaveArrived: true }, { id: ids[1] }]);
     await settled();
-    // To the conversation that is there by now
-    expect(sent()).toMatchObject([{ id: ids[0], chat: 'two' }, { id: ids[1], chat: 'two' }]);
+    // To the chat that they were written in
+    expect(sent()).toMatchObject([{ id: ids[0], chat: 'one' }, { id: ids[1], chat: 'one' }]);
     expect(stateForTest()).toMatchObject({ open: false, unsent: [] });
     reload();
     expect(stateForTest().unsent).toEqual([]);
@@ -281,43 +281,399 @@ it('keeps words that Dusk refuses with its reason, and brings them once more on 
   expect(stateForTest().unsent).toEqual([]);
 });
 
-it('says with the words whose task for an agent stood on the page, and with a second try whose stands there now', async () => {
-  const asks = (id: string, revision: number, task?: string) => chat([mine(id), answer(id, { ...(task && { task }), question: { options: [{ id: 'yes', label: 'Yes, start it', hint: null }], picked: null, open: true } })], { revision });
-  gives(asks('w1', 2));
+it('says with the words which question they were typed under, and gives a second try no other one', async () => {
+  gives(chat([mine('w1'), answer('w1')], { revision: 2 }));
   await readChat();
   gives(409);
+  write('yes');
   say('yes');
   await settled();
-  // This page knew of no task, so its yes is for none.
+  // Nothing was asked here, so this yes is for nothing.
   expect(sent()[0]).not.toHaveProperty('saw');
   expect(stateForTest().unsent).toMatchObject([{ text: 'yes', stopped: true }]);
-  gives(asks('w1', 3, 'Close NOR-1 in Linear'));
+  gives(chat([mine('w1'), answer('w1', { task: 'Close NOR-1 in Linear', question: { options: [{ id: 'yes', label: 'Yes, start it', hint: null }], picked: null, open: true } })], { revision: 3 }));
   await readChat();
+  gives(409);
   sayAgain(stateForTest().unsent[0].id);
   await settled();
-  expect(sent().at(-1)).toMatchObject({ text: 'yes', saw: 'a-w1' });
+  expect(sent()).toHaveLength(2);
+  expect(sent()[1]).not.toHaveProperty('saw');
+  // Back in the box it is the same yes, until the person types under the question.
+  editUnsent(stateForTest().unsent[0].id);
+  expect(stateForTest().wrote).toEqual({ chat: 'one' });
+  write('yes.');
+  say('yes.');
+  await settled();
+  expect(sent().at(-1)).toMatchObject({ text: 'yes.', saw: 'a-w1' });
 });
 
-it('takes its words along into a conversation that another device began, once', async () => {
-  openChat();
-  await settled();
-  const second = chat([], { id: 'two', revision: 9 });
-  answers = [
-    () => Response.json({ error: 'This is another conversation now' }, { status: 409 }),
-    () => Response.json(second),
-    () => Response.json({ ...second, revision: 10, messages: [mine(sent()[1].id as string)] }),
-  ];
-  say('Move it to Lumen.');
-  await settled();
-  expect(sent().map((one) => one.chat)).toEqual(['one', 'two']);
-  expect(stateForTest()).toMatchObject({ unsent: [], chat: { id: 'two', revision: 10 } });
+describe('words and the chat that they were written in', () => {
+  const asks = (id: string, words: string, revision: number) => chat(
+    [mine(words), answer(words, { question: { options: [{ id: 'yes', label: 'Yes, make all 30', hint: null }], picked: null, open: true } })], { id, revision, previous: true });
+  const elsewhere = () => said.map(({ title, action }) => [title, action?.label]);
 
-  // The same conversation and still no: the person decides
-  gives(409, second);
-  say('And the menu.');
-  await settled();
-  expect(sent()).toHaveLength(3);
-  expect(stateForTest().unsent).toMatchObject([{ text: 'And the menu.', stopped: true }]);
+  it('stay together when another device opens another chat before they are through, also after a reload', async () => {
+    gives(asks('one', 'w1', 2));
+    openChat();
+    await settled();
+    http.mockImplementation(silence);
+    write('yes');
+    say('yes');
+    await settled();
+    // Dusk answers again, and by now the other chat is open, which asks something too.
+    reload();
+    http.mockReset().mockImplementation(async () => answers[0]());
+    gives(asks('two', 'w2', 5));
+    await readChat();
+    expect(stateForTest().chat?.id).toBe('two');
+    expect(stateForTest().unsent.filter((one) => isHere(one, stateForTest().chat))).toEqual([]);
+    expect(elsewhere()).toEqual([['Your message goes to the chat you wrote it in', 'Open']]);
+    window.dispatchEvent(new Event('online'));
+    await settled();
+    expect(sent().at(-1)).toMatchObject({ chat: 'one', text: 'yes', saw: 'a-w1' });
+    expect(stateForTest().unsent).toEqual([]);
+  });
+
+  it('go where the last letter was typed, and say so', async () => {
+    gives(asks('one', 'w1', 2));
+    openChat();
+    await settled();
+    write('yes');
+    gives(asks('two', 'w2', 5));
+    await readChat();
+    say('yes');
+    await settled();
+    expect(sent()).toMatchObject([{ chat: 'one', saw: 'a-w1' }]);
+    expect(elsewhere()).toEqual([['Your message goes to the chat you wrote it in', 'Open']]);
+    // Whoever goes on writing does so with the other chat in front of them.
+    write('And the menu');
+    say('And the menu');
+    await settled();
+    expect(sent().at(-1)).toMatchObject({ chat: 'two', saw: 'a-w2' });
+  });
+
+  it('come along when the person opens another chat themselves', async () => {
+    gives(asks('one', 'w1', 2));
+    openChat();
+    await settled();
+    write('Move it to Lumen.');
+    listChats();
+    gives(chat([], { id: 'two', revision: 5 }));
+    await goTo('two');
+    expect(http.mock.calls.at(-1)).toMatchObject(['/api/maintenance/open', { method: 'POST', body: '{"chat":"two"}' }]);
+    expect(stateForTest()).toMatchObject({ listing: false, text: 'Move it to Lumen.' });
+    say('Move it to Lumen.');
+    await settled();
+    expect([sent().at(-1), said]).toMatchObject([{ chat: 'two' }, []]);
+  });
+
+  it('go to the chat that the person pressed, also when another device opened a third one before it came', async () => {
+    openChat();
+    await settled();
+    write('Move it to Lumen.');
+    listChats();
+    // The answer to the press is older than what another device did since.
+    http.mockImplementationOnce(async () => {
+      gives(chat([], { id: 'three', revision: 9 }));
+      await readChat();
+      return Response.json(chat([], { id: 'two', revision: 5 }));
+    });
+    await goTo('two');
+    expect(stateForTest()).toMatchObject({ chat: { id: 'three' }, text: 'Move it to Lumen.', wrote: { chat: 'two' } });
+    say('Move it to Lumen.');
+    await settled();
+    expect(sent()).toMatchObject([{ chat: 'two' }]);
+    expect(elsewhere()).toEqual([['Your message goes to the chat you wrote it in', 'Open']]);
+  });
+
+  it.each(['yes', 'No.'])('leave a "%s" behind when the person goes to another chat', async (words) => {
+    gives(asks('one', 'w1', 2));
+    openChat();
+    await settled();
+    write(words);
+    gives(asks('two', 'w2', 5));
+    await goTo('two');
+    expect(stateForTest()).toMatchObject({ text: '', wrote: undefined });
+    write(words);
+    gives(chat([], { id: 'three', revision: 6 }));
+    await startOver();
+    expect(stateForTest()).toMatchObject({ text: '', wrote: undefined });
+  });
+
+  it.each([
+    ['New chat', 'no', () => startOver()], ['New chat', 'Keep these words here', () => startOver()], ['a row', 'no', () => goTo('two')], ['a row', 'Keep these words here', () => goTo('two')],
+  ])('typed somewhere else after a press on %s stay as they are when that is answered late: %s', async (_what, words, press) => {
+    gives(asks('one', 'w1', 2));
+    openChat();
+    await settled();
+    write('Typed before');
+    let through = () => {};
+    http.mockImplementationOnce(() => new Promise((resolve) => { through = () => resolve(Response.json(chat([], { id: 'two', revision: 3 }))); }));
+    const pressed = press();
+    write('');
+    gives(asks('three', 'w3', 5));
+    await readChat();
+    write(words);
+    through();
+    await pressed;
+    expect(stateForTest()).toMatchObject({ chat: { id: 'three' }, text: words, wrote: { chat: 'three', saw: 'a-w3' } });
+  });
+
+  it.each([
+    ['New chat', 'Move it to Lumen.', () => startOver()], ['New chat', 'no', () => startOver()], ['a row', 'Move it to Lumen.', () => goTo('two')], ['a row', 'no', () => goTo('two')],
+  ])('typed into an empty box right after a press on %s belong to the chat that it opens: %s', async (_what, words, press) => {
+    gives(asks('one', 'w1', 2));
+    openChat();
+    await settled();
+    let through = () => {};
+    http.mockImplementationOnce(() => new Promise((resolve) => { through = () => resolve(Response.json(chat([], { id: 'two', revision: 3 }))); }));
+    const pressed = press();
+    write(words);
+    expect(stateForTest().wrote).toEqual({ chat: 'one', saw: 'a-w1' });
+    through();
+    await pressed;
+    // A bare no was for the question of the chat before, and does not come along.
+    expect(stateForTest()).toMatchObject(words === 'no' ? { text: '', wrote: undefined } : { text: words, wrote: { chat: 'two' } });
+    expect(stateForTest().wrote?.saw).toBeUndefined();
+  });
+
+  it('keep their place when "New chat" finds that another device opened a talk', async () => {
+    gives(asks('one', 'w1', 2));
+    openChat();
+    await settled();
+    write('yes');
+    gives(asks('two', 'w2', 5));
+    await startOver();
+    expect(stateForTest()).toMatchObject({ chat: { id: 'two' }, text: 'yes', wrote: { chat: 'one', saw: 'a-w1' } });
+  });
+
+  it('answer the question that they were typed under, also when another one waits in the same chat by then', async () => {
+    gives(asks('one', 'w1', 2));
+    openChat();
+    await settled();
+    write('yes');
+    gives(asks('two', 'w2', 5));
+    await readChat();
+    gives(asks('one', 'w3', 7));
+    await readChat();
+    say('yes');
+    await settled();
+    expect(sent()).toMatchObject([{ chat: 'one', saw: 'a-w1' }]);
+  });
+
+  it('stay as not sent when a page from before the update left them, until the person sends them again', async () => {
+    const left = { id: 'old', at: 1, text: 'Never mind', about: null };
+    window.localStorage.setItem('ci.maintenance.old', JSON.stringify(left));
+    window.localStorage.setItem('ci.maintenance.tried', JSON.stringify({ ...left, id: 'tried', at: 2, since: 2 }));
+    reload();
+    // The server has the one that was on its way.
+    gives(chat([], { id: 'two', revision: 5, elsewhere: [{ chat: 'one', answer: answer('tried', { state: 'waits' }) }] }));
+    await readChat();
+    await settled();
+    expect(http.mock.calls.some(([url]) => url === '/api/maintenance?asked=tried')).toBe(true);
+    expect(sent()).toEqual([]);
+    expect(stateForTest().unsent).toMatchObject([{ id: 'old', stopped: true, reason: 'Dusk was updated before it went out.' }]);
+    expect(isHere(stateForTest().unsent[0], stateForTest().chat)).toBe(true);
+    sayAgain('old');
+    await settled();
+    expect(sent()).toMatchObject([{ id: 'old', chat: 'two' }]);
+  });
+
+  it('belong to the first chat that is read when they were written before that', async () => {
+    http.mockImplementation(silence);
+    say('Close the invoice');
+    write('And the');
+    await settled();
+    reload();
+    expect(stateForTest().unsent).toMatchObject([{ chat: null }]);
+    http.mockReset().mockImplementation(async () => answers[0]());
+    gives(chat([], { id: 'one', revision: 2 }));
+    await readChat();
+    expect(stateForTest()).toMatchObject({ unsent: [{ chat: 'one' }], wrote: { chat: 'one' } });
+  });
+
+  it('stay as not sent when that chat was deleted, and can only be changed or removed', async () => {
+    openChat();
+    await settled();
+    answers = [() => Response.json({ error: 'The chat that you wrote this in was deleted.' }, { status: 410 }), () => Response.json(chat([], { id: 'two', revision: 9 }))];
+    say('yes');
+    await settled();
+    await readChat();
+    const [words] = stateForTest().unsent;
+    expect(sent()).toHaveLength(1);
+    expect(words).toMatchObject({ stopped: true, gone: true, reason: 'The chat that you wrote this in was deleted.' });
+    expect(isHere(words, stateForTest().chat)).toBe(true);
+    editUnsent(words.id);
+    expect(stateForTest()).toMatchObject({ unsent: [], text: 'yes', wrote: { chat: 'two' } });
+  });
+
+  it('go with a deleted chat when they were not sent, and come back with it', async () => {
+    openChat();
+    await settled();
+    gives(409);
+    say('Move it to Lumen.');
+    await settled();
+    gives(chat([], { id: 'two', revision: 9 }));
+    const takeBack = await deleteChat('one');
+    expect(stateForTest().unsent).toEqual([]);
+    await takeBack();
+    expect(http.mock.calls.at(-1)).toMatchObject(['/api/maintenance/bring-back', { body: '{"chat":"one"}' }]);
+    expect(stateForTest().unsent).toMatchObject([{ chat: 'one', text: 'Move it to Lumen.', stopped: true }]);
+  });
+
+  it('tell of their answer when another chat is open by then, and lead there', async () => {
+    openChat();
+    await settled();
+    gives(chat([], { id: 'two', revision: 9, previous: true }));
+    say('Close the invoice');
+    await settled();
+    const id = sent()[0].id as string;
+    expect(said).toMatchObject([{ title: 'Your message goes to the chat you wrote it in' }]);
+    said = [];
+    gives(chat([], { id: 'two', revision: 10, previous: true, elsewhere: [{ chat: 'one', answer: answer(id, { text: 'Which one?' }) }] }));
+    await readChat();
+    expect(http.mock.calls.at(-1)![0]).toBe(`/api/maintenance?asked=${id}`);
+    expect(said).toMatchObject([{ title: 'The maintenance agent answered', description: 'Which one?' }]);
+    await readChat();
+    expect(said).toHaveLength(1);
+    gives(chat([mine(id), answer(id, { text: 'Which one?' })], { revision: 11, previous: true }));
+    said[0].action!.onAction();
+    await settled();
+    expect(stateForTest().chat).toMatchObject({ id: 'one' });
+  });
+
+  it('ask for an answer that was under way when another device opened another chat', async () => {
+    openChat();
+    await settled();
+    http.mockImplementationOnce(takes(2));
+    say('Close the invoice');
+    await settled();
+    const id = sent()[0].id as string;
+    expect(stateForTest().chat?.messages).toMatchObject([{ id }]);
+    // The answer came and the other chat was opened before this page read anything again.
+    gives(chat([], { id: 'two', revision: 10, previous: true, elsewhere: [{ chat: 'one', answer: answer(id, { text: 'Closed.' }) }] }));
+    await readChat();
+    expect(http.mock.calls.at(-1)![0]).toBe(`/api/maintenance?asked=${id}`);
+    expect(said).toMatchObject([{ description: 'Closed.' }]);
+  });
+
+  it('can be sent again once their deleted chat is back', async () => {
+    openChat();
+    await settled();
+    gives(410);
+    say('Move it to Lumen.');
+    await settled();
+    expect(stateForTest().unsent).toMatchObject([{ gone: true }]);
+    gives(chat([], { id: 'two', revision: 9, previous: true }));
+    await readChat();
+    gives(chat([], { id: 'one', revision: 10 }));
+    await goTo('one');
+    expect(stateForTest().unsent).toMatchObject([{ chat: 'one', stopped: true, gone: undefined }]);
+  });
+
+  it('go with a deleted chat also while they wait for another try', async () => {
+    openChat();
+    await settled();
+    http.mockImplementation(silence);
+    say('Move it to Lumen.');
+    await settled();
+    expect(stateForTest().unsent).toMatchObject([{ stopped: false }]);
+    http.mockReset().mockImplementation(async () => answers[0]());
+    gives(chat([], { id: 'two', revision: 9 }));
+    await deleteChat('one');
+    expect(stateForTest().unsent).toEqual([]);
+  });
+
+  it('go with a deleted chat while they are on their way, and come back with it', async () => {
+    openChat();
+    await settled();
+    let through = () => {};
+    http.mockImplementationOnce(() => new Promise((resolve) => { through = () => resolve(Response.json({ error: 'Deleted' }, { status: 410 })); }));
+    say('Move it to Lumen.');
+    gives(chat([], { id: 'two', revision: 9 }));
+    const takeBack = await deleteChat('one');
+    through();
+    await settled();
+    expect([stateForTest().unsent, said]).toEqual([[], []]);
+    await takeBack();
+    await settled();
+    expect(sent()).toHaveLength(2);
+    expect(sent()[1]).toEqual(sent()[0]);
+  });
+
+  it('are not told that their chat is gone by a refusal from before it came back', async () => {
+    openChat();
+    await settled();
+    let through = () => {};
+    http.mockImplementationOnce(() => new Promise((resolve) => { through = () => resolve(Response.json({ error: 'Deleted' }, { status: 410 })); }));
+    say('Move it to Lumen.');
+    gives(chat([], { id: 'two', revision: 9 }));
+    const takeBack = await deleteChat('one');
+    await takeBack();
+    http.mockImplementationOnce(takes(10, 'two'));
+    through();
+    await settled();
+    expect(sent()).toHaveLength(2);
+    expect([stateForTest().unsent, said]).toEqual([[], []]);
+  });
+
+  it('can be brought back when only the answer to the deletion was lost', async () => {
+    openChat();
+    await settled();
+    gives(chat([], { id: 'two', revision: 9 }));
+    http.mockImplementationOnce(silence);
+    const takeBack = await deleteChat('one');
+    await takeBack();
+    expect(http.mock.calls.slice(-3).map(([url]) => String(url).split('/').at(-1))).toEqual(['delete', 'delete', 'bring-back']);
+    // A refusal is an answer.
+    http.mockClear();
+    gives(409);
+    await expect(deleteChat('one')).rejects.toThrow();
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  it('say once more where they stand when they were refused behind a closed panel and another chat is open by then', async () => {
+    openChat();
+    await settled();
+    gives(409);
+    say('Move it to Lumen.');
+    closeChat();
+    await settled();
+    expect(stateForTest()).toMatchObject({ news: true, unsent: [{ chat: 'one', stopped: true }] });
+    gives(chat([], { id: 'two', revision: 9, previous: true }));
+    await readChat();
+    said = [];
+    openChat();
+    expect(said).toMatchObject([{ title: 'Your message was not sent', action: { label: 'Open' } }]);
+  });
+
+  it('say once more where their answer stands when the panel was closed as it came', async () => {
+    openChat();
+    await settled();
+    gives(chat([], { id: 'two', revision: 9, previous: true }));
+    say('Close the invoice');
+    await settled();
+    closeChat();
+    const id = sent()[0].id as string;
+    gives(chat([], { id: 'two', revision: 10, previous: true, elsewhere: [{ chat: 'one', answer: answer(id, { text: 'Which one?' }) }] }));
+    await readChat();
+    said = [];
+    openChat();
+    expect(said).toMatchObject([{ title: 'The maintenance agent answered', description: 'Which one?', action: { label: 'Open' } }]);
+    closeChat();
+    openChat();
+    expect(said).toHaveLength(1);
+  });
+
+  it('are told of when they are refused while the list stands there', async () => {
+    openChat();
+    await settled();
+    gives(409);
+    say('Move it to Lumen.');
+    listChats();
+    await settled();
+    expect(said).toMatchObject([{ title: 'Your message was not sent' }]);
+  });
 });
 
 it('never lets an older answer replace a newer one', async () => {
@@ -334,7 +690,7 @@ it('never lets an older answer replace a newer one', async () => {
   expect(stateForTest().chat).toMatchObject({ id: 'two', messages: [] });
 });
 
-it('lets go of words that reached a conversation which was emptied in the same moment', async () => {
+it('lets go of words that reached a chat while another one was opened', async () => {
   openChat();
   await settled();
   let through = () => {};
