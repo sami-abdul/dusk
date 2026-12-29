@@ -398,6 +398,15 @@ describe('Taking it away', () => {
     expect(fs.existsSync(at())).toBe(false);
   });
 
+  it.each(['interface.new.json.new', 'made.json.new', 'archives/builds.json.new', 'archives/dusk-for-t3-0.1.19-1.tar.gz.part'])('leaves nothing after a run that was cut off while it wrote %s', async (half) => {
+    offer([{ t3: '0.1.18' }]);
+    await run(['--version', '0.1.18']);
+    fs.writeFileSync(at(half), '{"ver');
+    expect(await last('--take-away')).toEqual({ done: true });
+    expect(fs.existsSync(at())).toBe(false);
+    expect(await last('--version', '0.1.18')).toEqual({ done: true });
+  });
+
   it.each(['archives/note', 'archives/dusk-for-t3-notes.tar.gz', 'interface.new/note'])('keeps %s, which is the person\'s, and says so', async (mine) => {
     offer([{ t3: '0.1.18' }, { t3: '0.1.19' }, { t3: '0.1.20' }]);
     await run(['--version', '0.1.18']);

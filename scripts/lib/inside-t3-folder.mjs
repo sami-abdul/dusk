@@ -20,6 +20,8 @@ export function placesIn(folder) {
     packages: at('packages'), receipt: at('made.json'), next: at('made.json.new'), log: at('last-build.log'),
     // Ready builds as they were fetched, and one that is being unpacked. What a run that was cut off left in there goes.
     archives: at('archives'), unpacked: at('interface.new'), prepared: at('interface.new.json'),
+    // `writeWhole` leaves it when it is cut off. That of the receipt is `next`, and that of the list lies in `archives`.
+    halfPrepared: at('interface.new.json.new'),
   };
 }
 
@@ -178,7 +180,7 @@ export async function takeAway(p, check) {
     checkBuilds(p);
     await check();
     // The receipt last: until then another run knows whose files these are.
-    for (const file of [p.old, p.unpacked, p.prepared, p.ready, p.archives, p.source, p.packages, p.log, p.next, p.receipt]) fs.rmSync(file, { recursive: true, force: true });
+    for (const file of [p.old, p.unpacked, p.prepared, p.halfPrepared, p.ready, p.archives, p.source, p.packages, p.log, p.next, p.receipt]) fs.rmSync(file, { recursive: true, force: true });
   });
   for (const file of [p.lock, `${p.lock}-journal`, p.mark, path.join(p.folder, NOBODYS)]) fs.rmSync(file, { force: true });
   try {
