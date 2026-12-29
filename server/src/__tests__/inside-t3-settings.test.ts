@@ -242,6 +242,15 @@ describe('In step with T3', () => {
     expect(asked.filter((one) => one.startsWith('--saved'))).toEqual([]);
   });
 
+  it('knows at the start of T3 what a run in a terminal fetched a moment before', async () => {
+    const inside = await inUse();
+    offered.push({ version: '0.1.18', n: 2 });
+    await inside.state();
+    await run(['--ahead', '0.1.18']);
+    await inside.heard(says());
+    expect(look.inPlace!.n).toBe(2);
+  });
+
   it('changes nothing while somebody works in T3, and then only on a press', async () => {
     const inside = await inUse();
     offered.push({ version: '0.1.19', n: 1 });

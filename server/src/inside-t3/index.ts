@@ -213,6 +213,8 @@ export class InsideT3 {
   async heard(window: InsideT3Window): Promise<void> {
     const openedAt = window.opened === null ? -Infinity : this.now() - window.opened;
     const isFresh = () => this.now() - openedAt < FRESH_MS;
+    // Only now can it go in by itself, so what was true some seconds ago is not enough.
+    if (isFresh()) this.seen = null;
     let look = await this.look();
     if (look.inPlace?.key !== window.key) {
       // Somebody can have run the command in a terminal a moment ago.
