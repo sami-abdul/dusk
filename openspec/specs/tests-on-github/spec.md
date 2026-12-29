@@ -6,11 +6,11 @@ How the machines of GitHub test every push and publish one answer for each commi
 ## Requirements
 
 ### Requirement: Every Push Is Tested On GitHub
-While the repository is public, each push to a branch, except one that would only repeat tests, SHALL run the type check, every test, the build, a start of the built app and the look at it in a browser on GitHub's Linux machines, with Node and pnpm versions the README names, and SHALL publish one commit status named `dusk/tests` on exactly the pushed commit.
+While the repository is public, each push to a branch, except one that would only repeat tests, SHALL run the type check, every test, the build, a start of the built app and the look at it in a browser on GitHub's Linux machines, with Node and pnpm versions the README names, and SHALL publish one commit status named `dusk/tests` on exactly the pushed commit. The server's tests SHALL run in three shares on machines of their own, and every test file SHALL be in exactly one of them.
 
 #### Scenario: Everything passes
 - **WHEN** a push passes the type check, every test, the build, the start and the look at the app in a browser
-- **THEN** its commit has a green `dusk/tests` status within four minutes of a machine being free
+- **THEN** its commit has a green `dusk/tests` status within ten minutes of a machine being free
 
 #### Scenario: A test fails
 - **WHEN** a test fails twice, the second time with its file running alone
@@ -38,7 +38,11 @@ While the repository is public, each push to a branch, except one that would onl
 
 #### Scenario: A part never answers
 - **WHEN** a machine is lost, a time limit is reached or a part writes no result
-- **THEN** the status is red and says which part did not finish
+- **THEN** the status is red and says which part did not finish, and where other shares of a package have answered, which share is missing
+
+#### Scenario: Some test files are slow
+- **WHEN** a few test files take far longer than their size says
+- **THEN** they are dealt out by the seconds they took on GitHub's machines, and the three slowest are in three different shares
 
 #### Scenario: Only the failed job runs again
 - **WHEN** somebody runs only the failed job of a run again, and it passes
@@ -57,8 +61,8 @@ A push to `main` that holds exactly the files with which a commit has passed, in
 - **THEN** its status is green at once and says `The same files as the tested` and the short name of that commit
 
 #### Scenario: It brings other packages
-- **WHEN** such a push to `main` brings a lock file whose packages no run on `main` has put aside yet
-- **THEN** everything runs, because every branch takes its packages from there
+- **WHEN** such a push to `main` brings another lock file
+- **THEN** it is left out all the same, because every run fetches its own packages
 
 #### Scenario: Main comes into a branch that has passed
 - **WHEN** somebody merges `main` into a branch that has passed, and git needs no help with it
@@ -142,3 +146,10 @@ Once a day and on demand, GitHub's machines SHALL install, build, test and start
 #### Scenario: A version breaks
 - **WHEN** one of these fails
 - **THEN** the status `dusk/versions` on the newest commit of `main` is red and names the version and the step
+
+### Requirement: No Cache Between Runs
+No workflow of this repository SHALL keep a cache or take anything out of one. A job without rights can write into a cache, and whatever takes it out later would run it as its own.
+
+#### Scenario: Other people's code leaves something behind
+- **WHEN** a job that runs other people's code writes a cache under a name of ours
+- **THEN** no run of the tests, and no other run, ever takes it

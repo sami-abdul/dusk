@@ -30,7 +30,7 @@
 ## 5. Alerts and errors
 
 - [ ] 5.1 One read checks all due alerts, and a failed check is tried again on the next pass
-- [ ] 5.2 The old doubled Linear alert closes after an upgrade
+- [x] ~~5.2 The old doubled Linear alert closes after an upgrade~~ Struck: it concerned only copies from before 22 December, and such an alert can be closed by hand
 - [x] 5.3 Plain words when the saved keys and sign-ins cannot be opened: every tool stays listed, what needs none of them goes on, and there is a way back
 - [x] 5.4 Check the Plane mark once the logos are merged: #109 draws Plane's own mark, light and dark
 

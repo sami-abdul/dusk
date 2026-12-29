@@ -121,7 +121,7 @@ The server SHALL keep with a browser's alert subscription who the browser was le
 
 ### Requirement: Only Dusk's own page shows and calls it
 
-A person's browser gets into Dusk by itself, whichever page is open in it. The server SHALL therefore tell the browser with every answer that no other page may show it in a frame or load it as a part of itself. It SHALL refuse every API request that a browser marks as sent by another page, also one of the same site, such as a page on another port of the same computer or on another device of the tailnet. Only the way back from a tool's sign-in SHALL be open to a visit from another site, and SHALL do nothing without the secret that this sign-in was given. An address SHALL only choose what the page shows and SHALL send nothing by itself.
+A person's browser gets into Dusk by itself, whichever page is open in it. The server SHALL therefore tell the browser with every answer that no other page may show it in a frame or load it as a part of itself, except T3's desktop app, which may show Dusk's page as `inside-t3` says. It SHALL refuse every API request that a browser marks as sent by another page, also one of the same site, such as a page on another port of the same computer or on another device of the tailnet. Only the way back from a tool's sign-in SHALL be open to a visit from another site, and SHALL do nothing without the secret that this sign-in was given. An address SHALL only choose what the page shows and SHALL send nothing by itself.
 
 #### Scenario: Dusk in a frame
 

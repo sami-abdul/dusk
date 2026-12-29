@@ -31,19 +31,24 @@ The system SHALL send text replies, voice-transcribed replies, default approvals
 - **WHEN** the operator selects a different subscription account and model in the reply box of a thread's card
 - **THEN** the server invokes `t3 thread configure <threadId> --provider <providerId> --model <model>` and reflects the updated assignment
 
-### Requirement: Holistic Workstreams Board
-The system SHALL present active workstreams grouped by workspace isolation boundary and show three explicit counts and lists per workstream: Blocked on Me, Waiting on Others, and Running / Scheduled, together with active subscription, open pull requests, and T3 thread deep-links.
-
-#### Scenario: Workspace filtering isolates domains
-- **WHEN** the operator switches the workspace tab to a single workspace
-- **THEN** only inbox cards, workstreams, comms items, and tracker rows belonging to that workspace are shown
-
 ### Requirement: Out-of-Band Connector, Host, and Subscription Health
-The system SHALL monitor connector freshness, host health checks, `t3-watch` status, and subscription usage independently of T3 threads and SHALL surface broken items immediately as high-priority inbox cards.
+The system SHALL monitor connector freshness, host health checks, `t3-watch` status, and subscription usage independently of T3 threads, for each of these sources that the host provides, and SHALL surface broken items immediately as high-priority inbox cards. A source the host never had SHALL NOT raise a health check or an alert.
 
 #### Scenario: Broken connector raises an immediate alert card
 - **WHEN** a monitored connector or subscription transitions to `broken`, `stale`, or `can_serve: false`
 - **THEN** the health strip turns crimson for that item, an `open` alert card appears at the top of `Needs You`, and a Tier-1 Web Push notification is sent once per failure episode
+
+#### Scenario: Host without quota readings or the watch bridge
+- **WHEN** the server runs on a host that has no quota readings, no `t3-watch` and no vault
+- **THEN** Health shows the host's own resources and no fault for the missing sources
+
+#### Scenario: Host without the history reader
+- **WHEN** the kit's `t3-history` command is not installed on the host
+- **THEN** Health shows no history-reader or runtime-request fault and no repair card appears, and once the command is installed and fails, one urgent alert is raised
+
+#### Scenario: Tracker not configured
+- **WHEN** Linear or Plane has no settings on the host
+- **THEN** no Health row or warning counts it
 
 ### Requirement: Human-Confirm Comms and Draft Ledger
 The system SHALL display recent inbound messages, pending outbound drafts, and waiting-on-external items while enforcing explicit human confirmation before marking any outbound draft approved or copied, and SHALL never send messages directly to external people unattended.
@@ -60,11 +65,15 @@ The system SHALL persist operator priority overrides and hide reasons as editabl
 - **THEN** the rule is stored, future matching cards route directly to Hidden, and the operator can inspect or remove the rule from the Rules drawer
 
 ### Requirement: Local Hold-to-Talk Voice Transcription
-The system SHALL transcribe browser-recorded audio locally on the host using `faster-whisper` and populate the active card's reply composer without sending audio to external cloud APIs.
+The system SHALL transcribe browser-recorded audio locally on the host using `faster-whisper` and populate the active card's reply composer without sending audio to external cloud APIs. On a host where local transcription is not installed, the system SHALL turn dictation off, say so, and keep typed replies working.
 
 #### Scenario: Voice reply populates composer for review
 - **WHEN** the operator holds Space or the microphone button, speaks a reply, and releases
 - **THEN** the audio is transcribed locally by `faster-whisper` and inserted into the card's reply input for review or immediate dispatch
+
+#### Scenario: Dictation is not installed
+- **WHEN** local transcription is not installed on the host
+- **THEN** the microphone button is disabled and says that voice is not set up on this host, holding Space does nothing, and an audio upload is answered with 503 and the same explanation
 
 ### Requirement: Tier-1 Filtered Web Push Notifications
 The system SHALL manage local VAPID Web Push subscriptions and send push notifications strictly for Tier-1 events (new unresolved human blockers, auth/grant requests, newly broken connectors/subscriptions, or urgent inbound items), never for routine agent turn completions. An ask under `RUNNING` SHALL alert as it comes only when it is a sign-in or a grant, and the alert SHALL name that one. An ask under `DONE` SHALL NOT alert as it comes. One that names a day SHALL alert on that day like any other, and the alert SHALL name it alone when others beside it name no day. Where the alert for a later day would be too late by then, it SHALL alert as it comes. An ask that an earlier version had read past without a card, or had put away because its thread had more than ten, SHALL NOT alert after the update. One of a linked machine that was away until the update SHALL alert when an earlier version would have shown it.
@@ -202,13 +211,6 @@ The plan SHALL be the one T3 would pick for that project until the person picks 
 - **WHEN** a start went out and no answer came back
 - **THEN** the window says that it is not known whether the thread started, keeps the text, and its button tries the same start again
 
-### Requirement: Rich PR Diagnostics, Workstream Filtering, and Inline Peek
-The T3 collector SHALL extract PR snapshot metadata (`title`, `headBranch`, `isDraft`, `checksState`, `reviewDecision`, `mergeability`, `additions`, `deletions`, `changedFiles`, `updatedAt`) for open pull requests, and `WorkstreamsView` SHALL display CI status, review/draft state, diff size, status/keyword filters, expandable inline recent thread messages, and one-click failover when a workstream's bound subscription is limited, signed out, or at or above 85% weekly quota.
-
-#### Scenario: Failing CI and diff size surface on workstream card
-- **WHEN** an open pull request attached to a T3 thread has `checksState: "failing"` and `additions`/`deletions` counts
-- **THEN** `WorkstreamsView` renders a failing CI indicator, review/draft status, and `+add/-del` count next to the PR link
-
 ### Requirement: Warm Persistent Local Voice Worker
 The local transcription service SHALL support a lazy persistent `faster-whisper` worker process that loads the model once per active session, matches requests by unique job ID over newline-delimited JSON, auto-recovers after crashes or 60-second job timeouts, shuts down automatically after idle inactivity, and terminates cleanly on server shutdown while preserving single-shot CLI mode and its limits on concurrency and length.
 
@@ -295,7 +297,7 @@ Health alerts, `connector_alert` inbox cards, Tier-1 health push notifications, 
 - **THEN** a `sub-auth:<name>` broken health check and urgent `connector_alert` card are created and counted in `counts.healthIssues`
 
 ### Requirement: Structured Comms History and Full-Table Actionable Counts
-Vault communications ingestion SHALL preserve up to 40 structured per-message turns (`id`, `sender`, `isOperator`, `sentAt`, `text`) in `CommsItem.messages`, `DashboardSnapshot.counts` SHALL report full-table actionable comms counts per workspace alongside `healthIssues`, where actionable means `direction = 'inbound'` and `state = 'needs_reply'`, and the snapshot SHALL include every counted comms row so the default Comms list can show exactly what the badge counts.
+Vault communications ingestion SHALL preserve up to 40 structured per-message turns (`id`, `sender`, `isOperator`, `sentAt`, `text`) in `CommsItem.messages`, `DashboardSnapshot.counts` SHALL report full-table actionable comms counts per workspace alongside `healthIssues`, where actionable means `direction = 'inbound'` and `state = 'needs_reply'`, and the snapshot SHALL include every counted comms row so the default Comms list can show everyone the badge counts.
 
 #### Scenario: WhatsApp and Missive logs retain per-sender bubble history
 - **WHEN** `collectVaultComms` reads a multi-turn WhatsApp or Missive log
@@ -303,7 +305,7 @@ Vault communications ingestion SHALL preserve up to 40 structured per-message tu
 
 #### Scenario: Badge count equals the default Comms list
 - **WHEN** the store holds more comms rows than the snapshot's recent-row cap, including older inbound `needs_reply` rows
-- **THEN** every inbound `needs_reply` row is present in `DashboardSnapshot.comms` and their number per workspace equals `counts.commsActionableByWorkspace`
+- **THEN** every inbound `needs_reply` row is present in `DashboardSnapshot.comms`, their number per workspace equals `counts.commsActionableByWorkspace`, and the badge equals the number of people in the default Comms list
 
 ### Requirement: Authenticated Local Media, Text Artifacts, and File Uploads
 Dusk SHALL expose `POST /api/uploads` (allowlisted extensions, 15 MB max, 14-day retention), `GET /api/media`, `GET /api/media/text`, and `GET /api/threads/:threadId/messages/:messageId` guarded by origin, host, token, `realpath` root allowlisting, sensitive-segment and excluded-project denial, extension-derived MIME types, `nosniff`, and sandboxed SVG CSP.
@@ -311,22 +313,6 @@ Dusk SHALL expose `POST /api/uploads` (allowlisted extensions, 15 MB max, 14-day
 #### Scenario: Path traversal and excluded directories are denied by media endpoints
 - **WHEN** a request asks `/api/media` for a path outside allowlisted roots, inside `.git`/`.ssh`/`.env`, or matching an excluded title pattern
 - **THEN** the server rejects the request with HTTP `403` without reading file contents
-
-### Requirement: Trustworthy Workspace-Scoped Left-Rail Notification Counters
-Left-rail navigation counters SHALL be computed by a pure function (`computeRailBadges`) scoped to the active workspace filter, rendered with animated `GlassCounter` badges that hide at zero and dim to 50% when disconnected or stale (>5 minutes): `Needs you` counts open cards in the workspace that fall under `Overdue` or `Today` in the viewer's clock and time zone (excluding future-day and `No date` cards); `Workstreams` counts `needs_you` and `failed` streams in workspace; `Comms` counts strictly inbound `needs_reply` items in workspace, meaning a client or team member is waiting for the operator's response, and never counts pending drafts, calls, operator-last conversations, automated senders, closing acknowledgments, or archived items; `Health` counts global faulty connectors and signed-out subscriptions only.
-
-#### Scenario: Switching workspace filters updates Needs you, Workstreams, and Comms badges accurately
-- **WHEN** the operator switches the workspace filter from `All` to a single workspace
-- **THEN** the `Needs you`, `Workstreams`, and `Comms` rail badges update to match the exact actionable counts for that workspace while `Health` remains global and stays hidden (`0`) when only quota-limited subscriptions exist
-
-#### Scenario: Future-day and No date cards do not inflate the Needs you badge
-- **WHEN** a workspace has one card needed today, one card needed next Tuesday, and one undated offer under `No date`
-- **THEN** the `Needs you` rail badge and tab title show `1`
-- **AND** once Tuesday arrives at local midnight, the `Needs you` badge count increases to include Tuesday's card
-
-#### Scenario: Pending draft alone raises no Comms badge
-- **WHEN** a workspace holds one `pending_review` outbound draft and no inbound `needs_reply` item
-- **THEN** the `Comms` rail badge for that workspace is hidden
 
 ### Requirement: Simplified Queue, Workstreams, and Health Surfaces
 The system SHALL group open cards under Due, Urgent and Waiting, without buried-turn counters, filters or dividers. Workstreams SHALL show what the person works on, as the `workstreams-page` capability describes, without thread groups, thread actions, compaction chips or quota bars. Health SHALL focus on connector faults and authentication issues, keeping Push, Voice and Rules settings available without quota bars or tracker tables.
@@ -366,7 +352,7 @@ The web client SHALL build its composer, message scroller, chat entrance motion,
 - **THEN** the attachment shows a document tile, uploads through `POST /api/uploads`, and the browser makes no request to an origin other than the Dusk server
 
 ### Requirement: Human-Waiting Comms Attention Filter
-The vault communications collector SHALL mark an inbound item `needs_reply` only when a person is waiting for the operator, and SHALL mark it `waiting` with a stored reason when the last message is the operator's (`operator_replied`), when the sender or content is automated (`automated`: `noreply`, `no-reply`, `donotreply`, `mailer-daemon`, `postmaster`, notification, alert, billing, receipt, update, and newsletter mailboxes, known notification services, one-time codes, security and sign-in alerts, digests, calendar notices, and email or Missive bodies containing `unsubscribe`, `manage preferences`, `do not reply`, or `view in browser`), when every inbound message since the operator's last message is a short closing acknowledgment without a question (`acknowledged`), or when the item is a call summary (`call`). The server count, the web fallback count, and the default `Waiting on you` tab SHALL use the same rule: `direction = 'inbound'` and `state = 'needs_reply'`.
+The vault communications collector SHALL mark an inbound item `needs_reply` only when a person is waiting for the operator, and SHALL mark it `waiting` with a stored reason when the last message is the operator's (`operator_replied`), when the sender or content is automated (`automated`: `noreply`, `no-reply`, `donotreply`, `mailer-daemon`, `postmaster`, notification, alert, billing, receipt, update, and newsletter mailboxes, known notification services, one-time codes, security and sign-in alerts, digests, calendar notices, and email or Missive bodies containing `unsubscribe`, `manage preferences`, `do not reply`, or `view in browser`), when every inbound message since the operator's last message is a short closing acknowledgment without a question (`acknowledged`), or when the item is a call summary (`call`). The server count, the badge, and the default `Waiting on you` tab SHALL use the same rule, `direction = 'inbound'` and `state = 'needs_reply'`, and the badge and the tab SHALL count each person once.
 
 #### Scenario: Real client message raises the badge
 - **WHEN** a client's last WhatsApp message is "Looks good, can we launch Monday?" and the operator has not replied
@@ -394,7 +380,7 @@ The vault communications collector SHALL mark an inbound item `needs_reply` only
 
 #### Scenario: Default Comms tab matches the badge
 - **WHEN** the operator opens Comms
-- **THEN** the `Waiting on you` tab is selected and lists exactly the items the Comms rail badge counts for the active workspace filter
+- **THEN** the `Waiting on you` tab is selected and lists exactly the people the Comms rail badge counts for the active workspace filter
 
 ### Requirement: Three-Row Decision Canvas with Always-Expanded Ask
 The Inbox detail SHALL be a non-overlapping column of a 48px header carrying the `Done`, `Snooze`, `Priority`, and `Hide` action group, a scrolling thread, and a docked decision matrix and composer, SHALL render the ask message identified by `card.askMessageId` (falling back to the ask timestamp, then to the card body) fully expanded at column width with a soft urgency border, and SHALL NOT use a floating action dock, an "Ask message / Thread timeline" tab pair, an "Expand full message" control, or a hidden "Write reply" button.
@@ -479,7 +465,7 @@ The inbox detail workspace SHALL append outgoing chat replies optimistically wit
 - **THEN** the message dispatches to the T3 thread with `markDone: false` and the card stays open until resolved
 
 ### Requirement: Dynamic Provider Catalog and Per-Model Effort Picker
-Dusk SHALL expose `GET /api/providers/catalog` describing enabled T3 provider instances, short badges, accent colors, status, available models, and per-model effort options (`effort`, `reasoningEffort`, `thought_level`), SHALL provide a 3-column provider, model, and effort picker across the reply composer, workstreams configuration, new workstream launcher, and automation settings, and SHALL forward validated effort options through `t3 thread configure --option` and `t3 thread start --option`.
+The system SHALL expose `GET /api/providers/catalog` describing enabled T3 provider instances, short badges, accent colors, status, available models, and per-model effort options (`effort`, `reasoningEffort`, `thought_level`), SHALL provide a 3-column provider, model, and effort picker across the reply composer, the new thread dialog, and automation settings, and SHALL forward validated effort options through `t3 thread configure --option` and `t3 thread start --option`.
 
 #### Scenario: Operator changes model and thinking effort on a thread
 - **WHEN** the operator picks a provider slot, model, and effort level in the 3-column picker
@@ -518,11 +504,11 @@ Dusk SHALL preserve unsent outbound draft edits, Comms revision requests, staged
 - **THEN** sync completes without SQLite binding errors and preserves existing unresolved health and sign-in alerts until a valid healthy reading arrives
 
 ### Requirement: Settle a workstream
-The system SHALL offer Settle on each row and validate the thread ID, exclusion policy and write access before dispatching the action through local T3 MCP.
+The server SHALL have an endpoint that settles a T3 thread through local T3 MCP, after it checks the thread ID, the exclusion policy and write access. The Workstreams tab lists no threads, so the operator settles a thread in T3 itself.
 
 #### Scenario: Settlement result
-- **WHEN** an operator selects Settle
-- **THEN** the row prevents repeat submission and success confirms settlement with a refreshed snapshot
+- **WHEN** a client asks the server to settle a thread
+- **THEN** a second request for the same thread is refused while the first one runs, and success confirms settlement with a refreshed snapshot
 - **AND** failure leaves local work intact and reports the error
 
 ### Requirement: Retired workspace recovery
@@ -1746,7 +1732,7 @@ A card SHALL get no more tasks while it is put away, whether snoozed, closed or 
 - **THEN** the snoozed card closes by itself, and nothing comes back on Monday
 
 ### Requirement: Open Asks Grouped By When The Person Is Needed
-Needs you SHALL group open cards by when the person is needed in the viewer's own clock and time zone, in order from top to bottom: `Overdue`, `Today`, `Tomorrow`, one heading per later day within the next two weeks (`Tue 29 Dec`), one heading per month from the third week onward (`January`, with year when needed to avoid ambiguity), and `No date` last. Each heading SHALL display its card count, and empty headings SHALL NOT be rendered. Within each heading, cards SHALL sort by time of day first (timed cards before date-only cards on the same day, and dated cards before undated cards in `Today`), then by priority, then oldest ask first.
+Needs you SHALL group what is open by when the person is needed in the viewer's own clock and time zone, in order from top to bottom: `Overdue`, `Today`, `Tomorrow`, one heading per later day within the next two weeks (`Tue 29 Dec`), one heading per month from the third week onward (`January`, with year when needed to avoid ambiguity), and `No date` last. A card SHALL have one row under each heading that its open questions stand under, as "A Row Has The Questions Of One Day" says. Each heading SHALL display how many rows it has, and empty headings SHALL NOT be rendered. Within each heading, rows SHALL sort by time of day first (timed rows before date-only rows on the same day, and dated rows before undated rows in `Today`), then by priority, then oldest ask first.
 
 #### Scenario: Time zone changes the local clock and can change the day
 - **WHEN** an open ask is needed at `10:00` in `Asia/Karachi` and viewed in `Europe/Istanbul`
@@ -1763,15 +1749,19 @@ Needs you SHALL group open cards by when the person is needed in the viewer's ow
 - **AND** the pull request review and offer card appear under `No date`, and so does a review that an agent asks for while it goes on with its work
 
 #### Scenario: A multi-item card follows its earliest unanswered item
-- **WHEN** a card has two open items, one needed tomorrow and one needed next week
-- **THEN** the card appears under `Tomorrow` and each item shows its own day
-- **AND** once the first item is answered, the card moves down to next week's heading
+- **WHEN** a card has two open questions, one needed tomorrow and one needed next Tuesday
+- **THEN** it has a row under `Tomorrow` with the first question and a row under `Tue 29 Dec` with the second, and each heading counts one
+- **AND** once the first is answered its row goes, and the row under `Tue 29 Dec` stays where it is
 
 #### Scenario: An open item without a day keeps its card under Today
-- **WHEN** a card has three open items and only one of them has a day, next Tuesday, because the person moved it there or the agent named it
-- **THEN** the card appears under `Today` without a day on its row, counts at Needs you, and that item shows its own day
-- **AND** once the other two are answered, the card moves down to `Tue 29 Dec` and counts no more
-- **AND** an overdue item still puts the card under `Overdue`, and an item that only offers more work does not hold it under `Today`
+- **WHEN** a card has three open questions and only one of them has a day, next Tuesday, because the person moved it there or the agent named it
+- **THEN** a row with the other two stands under `Today` without a day, and a row with that one under `Tue 29 Dec`
+- **AND** Needs you counts the card once
+- **AND** an overdue question has a row under `Overdue`, and a question that only offers more work has one under `No date`
+
+#### Scenario: Two questions for one day
+- **WHEN** a card has two open questions for tomorrow, one of them at 10:00
+- **THEN** it has one row under `Tomorrow`, which stands by the earlier of the two and says "2 questions"
 
 #### Scenario: A failed run that goes on by itself waits for nobody
 - **WHEN** a run stopped at a usage limit and T3 has its agent go on once the limit is over
@@ -1981,7 +1971,7 @@ Active reactions SHALL render as emoji pills under message bubbles (both own and
 - **THEN** the reacted message displays the emoji pill underneath the bubble and the status line reads `"You reacted with <emoji>"` (plus the time if known)
 
 ### Requirement: An Ask For A Later Day Alerts On That Day
-An open ask that stands under a later day in Needs you SHALL NOT alert before that day, also not when it comes. When the day has come it SHALL alert once: at the time from which on the person is needed, or at 09:00 on the person's clock when the ask names a day alone or a deadline. What has to be done before 10:00 of the person's day SHALL alert at 18:00 on the evening before, and at once when it comes after that. The same goes for a deadline that the quiet hours of the morning would leave less than an hour for. In the quiet hours an alert SHALL wait for their end, as every alert does. Asks whose alert comes at the same moment SHALL be one alert that names them, and it SHALL wait up to a minute for those that T3 has yet to be read again for. Where the quiet hours would hold the alert of that evening back too until less than an hour is left, the ask SHALL alert when it comes.
+An open ask that stands under a later day in Needs you SHALL NOT alert before that day, also not when it comes. When the day has come it SHALL alert once: at the time from which on the person is needed, or at 09:00 on the person's clock when the ask names a day alone or a deadline. What has to be done before 10:00 of the person's day SHALL alert at 18:00 on the evening before, and at once when it comes after that. The same goes for a deadline that the quiet hours of the morning would leave less than an hour for. In the quiet hours an alert SHALL wait for their end, as every alert does. Asks whose alert comes at the same moment SHALL be one alert that names them, and it SHALL wait up to a minute for those that T3 has yet to be read again for. Where the quiet hours would hold the alert of that evening back too until less than an hour is left, the ask SHALL alert when it comes. A question for a later day SHALL alert on that day also when its card has alerted for something else, and that alert SHALL name this question. So SHALL every alert on a day of a card whose first open question is for another day.
 
 #### Scenario: A day without a time
 - **WHEN** an agent asks on Friday for something that it needs on Tuesday
@@ -1993,7 +1983,11 @@ An open ask that stands under a later day in Needs you SHALL NOT alert before th
 
 #### Scenario: Something for now on the same card
 - **WHEN** a card asks for one thing from 18:00 on and for another without a day
-- **THEN** it alerts as it comes, and not again at 18:00
+- **THEN** it alerts as it comes, and not again at 18:00 of the same day
+
+#### Scenario: Something for a later day on the same card
+- **WHEN** a card asks on Friday for one thing without a day and for another on Tuesday
+- **THEN** it alerts on Friday as it comes, and once more on Tuesday at 09:00 with the question for Tuesday, unless that was answered or closed
 
 #### Scenario: Moved by the person
 - **WHEN** a person moves an ask that alerted when it came to Tuesday, and on Monday to Thursday
@@ -2405,3 +2399,81 @@ A draft card SHALL preserve the agent’s explanation and each request while hid
 #### Scenario: A draft needs another decision
 - **WHEN** the closing lines ask about sending the draft and picking a date
 - **THEN** both requests remain visible as items without raw closing lines
+
+### Requirement: Workspace-Scoped Left-Rail Counters
+Left-rail navigation counters SHALL be computed by a pure function (`computeRailBadges`) scoped to the active group filter, rendered with animated `GlassCounter` badges that hide at zero and dim to 50% when disconnected or stale (>5 minutes): `Needs you` counts the rows of open cards in the group that stand under `Overdue` or `Today` in the viewer's clock and time zone (excluding future-day and `No date` rows); `Comms` counts the people in the group with at least one inbound `needs_reply` conversation, meaning a client or team member is waiting for the operator's response, counts each person once, and never counts pending drafts, calls, operator-last conversations, automated senders, closing acknowledgments, or archived items; `Health` counts global faulty, degraded and unchecked connectors and signed-out subscriptions, but no quota-limited ones. `Workstreams` SHALL have no counter, because its threads that wait on the operator are already counted in `Needs you`.
+
+#### Scenario: Switching workspace filters updates Needs you and Comms badges accurately
+- **WHEN** the operator switches the filter from `All` to a single group
+- **THEN** the `Needs you` and `Comms` rail badges update to match the exact actionable counts for that group while `Health` remains global and stays hidden (`0`) when only quota-limited subscriptions exist
+
+#### Scenario: Future-day and No date cards do not inflate the Needs you badge
+- **WHEN** a group has one card needed today, one card needed next Tuesday, and one undated offer under `No date`
+- **THEN** the `Needs you` rail badge and tab title show `1`
+- **AND** once Tuesday arrives at local midnight, the `Needs you` badge count increases to include Tuesday's card
+
+#### Scenario: Pending draft alone raises no Comms badge
+- **WHEN** a group holds one `pending_review` outbound draft and no inbound `needs_reply` item
+- **THEN** the `Comms` rail badge for that group is hidden
+
+#### Scenario: One person in two conversations
+- **WHEN** the same person waits in two conversations in one group
+- **THEN** the `Comms` rail badge counts them once
+
+### Requirement: A Row Has The Questions Of One Day
+In the open tab of Needs you a card SHALL have one row for each heading that its open questions stand under. A question SHALL stand under its own day. Without a day it SHALL stand under `Today` while its agent waits for it, and under `No date` when nobody does. Questions under one heading SHALL be one row. A card without days, a card of due tasks, a review, an alert, a mail, a draft, a run that failed and a card that went to an agent SHALL have one row, and so SHALL every card under Later and Closed.
+
+A row SHALL look like a card of its own. Its title SHALL be its question when it has one, and the title of the card when it has several. The number of questions, the time and the mark for a message that is on its way SHALL be those of the row. The number at Needs you, the headings and the tabs on a phone SHALL count rows, so a question for tomorrow adds nothing to today. The keys SHALL go from row to row, and after an answer the next row SHALL open, also when that belongs to the same card. A link to a card SHALL open the row that is needed first. A search and a filter SHALL show every row of a card that fits.
+
+An open row SHALL show the conversation and its own questions. One quiet line below them SHALL say how many more questions the card has and for when, and SHALL lead to them. When a question gets another day, its row SHALL go there. The row that the person looks at SHALL stay open when questions of its card get or lose a day, and no row SHALL change places while a pointer, a finger or the keyboard is at work in the list.
+
+#### Scenario: A row opens
+- **WHEN** a card asks for one thing now and one for next Tuesday, and the person opens its row under `Today`
+- **THEN** the card shows the first question alone, with "1 more question for Tue 29 Dec" below it
+- **AND** a press on that line opens the row under `Tue 29 Dec`
+
+#### Scenario: The next row is the same card
+- **WHEN** the person answers the row under `Today`, and the row below it is the one for tomorrow of the same card
+- **THEN** that row opens, with the question for tomorrow
+
+#### Scenario: A reading that comes later
+- **WHEN** a plan reads that the second of three questions is for Friday while the person looks at the row with all three
+- **THEN** the row stays open with the other two, and a row for the second stands under Friday
+
+#### Scenario: The person moves the open question
+- **WHEN** the person says "Not now" until Tuesday to the only question of the open row
+- **THEN** the row stays open, and stands under Tuesday once their hand has left the list
+
+### Requirement: What Is Done On A Row Is For Its Questions
+An answer on a row SHALL go out alone, and the other rows of the card SHALL stay as they are. Words typed under a row SHALL name a question of that row to the agent where they name one, and a plan SHALL read them for the questions of that row alone. A number in them SHALL count only when the row shows it, so on a row with one question a list "1. ... 2. ..." is plain words. Words on a row SHALL NOT close a card on which a question of another row is open. What the person has chosen, typed, attached or spoken on one row SHALL NOT show on another row of the card and SHALL NOT go out with it. It SHALL be there again after a reload, for files by their names, and typed words and choices SHALL be there in a second window. When rows join, their texts SHALL stand together in the row that is left. When the open row loses a question that its text or files were for, they SHALL stay and SHALL say that they were for something else until the question is back or the person changes them, and a press in that moment SHALL send nothing. When a plan has cut the questions another way since the page showed them, what comes from a row SHALL be for the questions that it had, at their new places, and SHALL settle none of another row. The line above words from a row SHALL name a question of that row. A message that comes back into the reply box SHALL come back on the row that it was written on.
+
+"Close" on a row SHALL close its questions, SHALL NOT tell the agent, SHALL NOT count as an answer to them anywhere, and SHALL have an Undo in its notice and with the key Z. On the last row of a card it SHALL close the card. "Not now" SHALL be for the question that it is pressed on. The group, the priority, Snooze, Hide and a tick in Select SHALL be for the whole card, and the notice of Snooze and Hide SHALL say when questions for other days went along.
+
+#### Scenario: Words on one row, an answer on the other
+- **WHEN** the person types "ask Dana first" on the row for Tuesday without sending it, and then approves the default on the row for today
+- **THEN** the agent gets the approval alone, and the words still stand on the row for Tuesday, also after a reload
+
+#### Scenario: Words under the second question
+- **WHEN** a card asks two things for two days, and the person types "blue" under the second one and sends it
+- **THEN** the message names the second question to the agent, and the first one stays open
+
+#### Scenario: More words on a row that is dealt with
+- **WHEN** the row for Tuesday has its answer, and the person sends "use the matte paper" from it while the question for today is open
+- **THEN** the agent gets the words, and the card stays open with the row for today
+
+#### Scenario: A list on a row with one question
+- **WHEN** the person types "1. Monday 2. no" under the third question of a card, which stands alone in its row
+- **THEN** the first and the second question stay open
+
+#### Scenario: Closed by row
+- **WHEN** the person closes the row for today of a card that also asks something for Tuesday
+- **THEN** the row for today goes, the row for Tuesday stays, and the agent gets nothing
+- **AND** Undo brings the row for today back
+
+#### Scenario: The card changed meanwhile
+- **WHEN** the person closes a row, and one of its questions was answered in another window before that
+- **THEN** nothing is closed, and the page shows the card as it is now
+
+#### Scenario: Hidden with all it asks
+- **WHEN** the person hides that card from its row for today
+- **THEN** both rows go, and the notice says that one question for another day went along

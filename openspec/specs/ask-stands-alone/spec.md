@@ -15,7 +15,7 @@ A card SHALL show each thing that an agent asks in a box of its own: what is ask
 
 #### Scenario: The agent did not give the text
 - **WHEN** an agent asks the person to send Nora the text, and no message holds one
-- **THEN** the box says that the agent did not give it, and one press asks the agent for it. The question stays open
+- **THEN** the box says that Dusk found no text for Nora in the messages it read, and one press asks the agent for it. The question stays open
 
 #### Scenario: A changed text
 - **WHEN** the person changes the text for Nora, sends it by hand and presses "Done"
@@ -31,6 +31,10 @@ A card SHALL show each thing that an agent asks in a box of its own: what is ask
 - **WHEN** the person has changed the text and puts the question off to Monday
 - **THEN** the question says "On its way" until the agent has that answer
 - **AND** then the changed text stands in the box of the question, closed, as what "Done" will tell the agent, and "Change the text" opens it as the person left it
+
+#### Scenario: Questions to pass on
+- **WHEN** earlier lines say what to ask somebody but give no draft
+- **THEN** the card quotes the lines and asks the agent for text ready to copy
 
 ### Requirement: One Press for the Only Question
 With one question in view a press on an answer SHALL send it, and its button SHALL say where the answer stands when it did not go out. It SHALL only choose the answer when the reply box holds text, a file or a lane, while the person dictates something for that box, and when it is a yes to a question that no plan has read. Send SHALL wait until dictated words are text, and SHALL say so. With several questions a press SHALL choose, and one Send SHALL take all chosen answers along in one message. The words for the agent SHALL stand on the card before they go out, unless the button says all of them. While a pointer, a finger or the focus is at the questions, no press SHALL turn from choosing into sending.
@@ -218,8 +222,160 @@ Where an answer does not go out by itself, its question SHALL say so beside its 
 - **THEN** that press goes out in place of the refused one, and the question does not say "Waiting"
 
 ### Requirement: An Approval Names the Default It Saw
-An approval of a default SHALL carry the words of that default as the card showed them, also for a step of the person and for a default that says to wait. Where the agent plans something else by now, nothing SHALL go out, and the card SHALL show the new default.
+An approval of a default SHALL carry the words of that default as the card showed them, also for a step of the person, and from a page of before that still has a button for a default that says to wait. Where the agent plans something else by now, nothing SHALL go out, and the card SHALL show the new default.
 
 #### Scenario: Another plan by now
-- **WHEN** the card shows "Default: wait for the sign-in", the agent writes "Default: skip the import" at that moment, and the person presses "Approve default" on what the card still shows
+- **WHEN** the card shows "Default: use the old list", the agent writes "Default: skip the import" at that moment, and the person presses "Approve default" on what the card still shows
 - **THEN** the agent gets no approval, and the card shows "skip the import"
+
+### Requirement: Each answer stays with its part
+A new reading SHALL keep answered rows settled. The plan SHALL see each row by its own words with the answer and time, or just the fact of an answer for access requests. Within 20,000 characters Dusk SHALL prefer the ask, replies with their run endings, then related messages and recent endings over progress. After the ask only related program messages may appear, at most 80 characters each. Before the ask the existing limits apply. The next three replies after a request for a secret SHALL stay out. A card about access alone SHALL keep ordinary replies. After the third reply, and when earlier messages are unavailable, only likely secrets SHALL be masked.
+
+#### Scenario: A later reading after many scheduled checks
+- **WHEN** an older open card gets its first reading after the update and the evidence lies between scheduled checks
+- **THEN** settled rows fold with the words that settled them, and once all rows are settled the card closes with the reason in activity and Undo
+
+#### Scenario: Whose words count
+- **WHEN** the plan cites the agent for a binding action
+- **THEN** Dusk asks once more about those pairs together and accepts only an explicit verdict of over for each row
+- **AND** a refused pair stays refused, a missing answer leaves the row open, and the question counts towards the sixty an hour but no thread turn
+- **AND** only the person can settle an access request or an action the agent takes by default, even after its deadline
+
+#### Scenario: The cited line has a qualification
+- **WHEN** Dusk checks the agent’s evidence
+- **THEN** it includes up to 300 characters on each side of the line in that message, masking links and keys before cutting the text
+- **AND** those words can invalidate the evidence but cannot prove completion. A change to them lets the plan reconsider an earlier refusal
+
+#### Scenario: The agent mentions the subject without confirming it
+- **WHEN** a later sentence asks about the same payment, sets a condition or says it has yet to happen
+- **THEN** the row stays open
+
+#### Scenario: A quote shows only the first sentence
+- **WHEN** the plan reads a long question again and leaves it out
+- **THEN** Dusk matches the original question and keeps its answer, buttons and text to copy
+
+#### Scenario: A cut in a long message
+- **WHEN** a reading cites words that settled a row
+- **THEN** only a whole sentence of the original can count, and the card and activity show the same evidence
+- **AND** for a binding decision the sentence must fit in 1,500 characters and no cut may split a sentence on its line
+
+#### Scenario: A new question
+- **WHEN** a reading finds a new request in a later agent message and no card waits for it or shows it
+- **THEN** the earlier card stays intact until the person writes again, the check finds nothing in those exact words or the request gets a card. An offer holds nothing
+- **AND** with consent to check missed questions, Dusk checks at most two messages per reading, newest first. Only the ending check can supply a verified quote. Readings of the same ending share the check and its cost. Only a request handed over by message ID can stand beside the earlier card. Both can stay open through a restart
+- **AND** without consent the earlier card stays and no retry runs. A scheduled run changes nothing
+
+#### Scenario: The check cannot answer
+- **WHEN** the check has no room, fails or returns an unusable answer for the first time
+- **THEN** Dusk saves the reading and shows its buttons, dates and texts. It keeps the card open, saves no verdict and retries after the usual pause
+
+#### Scenario: A question too long to send or two unusable answers
+- **WHEN** the question exceeds 24,000 characters or the ending check twice gives no usable answer about a message
+- **THEN** the old card stays open with its buttons, no new card appears and checking stops for that version of the message, even across a restart
+- **AND** only an explicit empty quote means the check found nothing
+
+### Requirement: One Default for Several Questions Stands Once
+When several open questions of one list on a card have the same default, it SHALL stand once, whole, above the first of them, and those questions SHALL show no default and no button for it. In front of it SHALL stand which questions it is for: "both", "all" with their number, or the numbers that the questions show, and the first words of a question that no number names. Two defaults SHALL be the same only when the agent wrote them with the same letters, and they have the same time, the same press and the same second press. Where anything differs or cannot be known, each question SHALL keep its own default and its own button.
+
+One press on that default SHALL do what a press on "Approve default" of each of these questions does, and the agent SHALL get the same words for each of them as without this rule. It SHALL NOT answer a question that has another answer, or for which the person has typed something, here or in the reply box. "Approve all defaults" SHALL leave out such a question too. A default that asks for a second press SHALL ask once for all of them.
+
+When a plan has named all the words of a default for some of the questions that the message gives it to, the others SHALL NOT have it, also after these are answered and the plan reads the message again. Where it named less than all of them, every one of these questions SHALL have the whole default. A default that the agent wrote more than once SHALL stay with each of its questions. A question whose default goes SHALL keep its answer, and SHALL lose its time only when that stands in the default alone. A question that has a piece of a default SHALL keep the time of the whole.
+
+#### Scenario: Two dates and a text
+- **WHEN** an agent writes "1. New dates for the poster and for the flyer. 2. Send Dana the questions." and "Default: both dates stay as they are, and I review the page next.", and the plan makes two questions of the first point and names that default for these two
+- **THEN** the card says "Default for question 1:" with the whole sentence and one "Approve default" above the first date
+- **AND** the question about Dana shows no default, and stays open after that press
+
+#### Scenario: The plan names it for none
+- **WHEN** the plan reads the same message and names a default for no question
+- **THEN** every question has the default
+
+#### Scenario: No plan
+- **WHEN** no plan has read a message with three points and one default
+- **THEN** the card says "Default for all 3:" once, and one press chooses it for the three
+
+#### Scenario: One is answered by hand
+- **WHEN** the person types an answer to one of three questions and then presses "Approve default"
+- **THEN** only the other two take the default, and the typed words stay
+
+#### Scenario: It sends something
+- **WHEN** the shared default is "I send both offers to the client"
+- **THEN** one strip asks once more for all of these questions, and nothing went out yet
+
+#### Scenario: What the agent reads
+- **WHEN** the person takes "I keep the blue one" for the questions 1 and 2
+- **THEN** the agent reads "1. Default: I keep the blue one" and "2. Default: I keep the blue one", as after a press on each
+
+#### Scenario: Two files
+- **WHEN** the default of question 1 is "I delete `logs/.log`" and that of question 2 is "I delete `logs/*.log`"
+- **THEN** each stands with its question and has its own button
+
+#### Scenario: A part of a default
+- **WHEN** the default is "I take blue. I delete the old files." and the plan names only the first sentence, for one question or for both
+- **THEN** both questions have both sentences, and a press asks once more
+
+#### Scenario: Both dates are answered by hand
+- **WHEN** the default is for the two dates, the person answers both, the agent writes once more, and the plan reads the message again and names the two dates or leaves them out
+- **THEN** the question about Dana still has no default
+
+#### Scenario: One sentence for each question
+- **WHEN** the default is "Without an answer by 18:00 I take blue. I delete the old door files." and the plan names the first sentence for the colour and the second for the door
+- **THEN** both questions are due at 18:00, and the door still is when the colour is answered
+
+### Requirement: What Only Waits Is No Choice
+A default by which the agent only waits or leaves things as they are until it has an answer SHALL have no button, whether a plan or the rules say so. The line below the question SHALL say "Until you answer:" and the agent's own words. "Approve all defaults" SHALL leave such a question out, and it SHALL stay open then. Where several questions share such a default, the line SHALL stand once above them and say which ones it is for. A default that names a time at which the agent goes on, or a step that it takes, SHALL keep its button, and so SHALL one that goes on with something, such as "keep on paying", or whose "until" or "before" names no word of the person. In doubt it keeps its button.
+
+#### Scenario: The default is the opposite of the recommendation
+- **WHEN** an agent writes "My recommendation: Move this to tomorrow and set aside an hour for the remaining photos.", "Needs operator: Approve the recommendation or override it." and "Default: Keep due today until you decide."
+- **THEN** the card has no "Approve default", and says "Until you answer: Keep due today until you decide."
+
+#### Scenario: One for two questions
+- **WHEN** two questions share the default "Neither is built until you say so."
+- **THEN** "Until you answer, for both:" and those words stand once, without a button
+
+#### Scenario: All defaults together
+- **WHEN** two of three questions have a default that does something, and the third one's only waits
+- **THEN** "Approve all defaults" chooses those two, and the third question stays open
+
+#### Scenario: It does something later
+- **WHEN** the default says "wait until 18:00, then use the small plan", or "keep on paying for the ads until you decide"
+- **THEN** "Approve default" stays
+
+### Requirement: What the Agent Recommends Comes First
+The answer that the agent recommends SHALL stand first, as the strong button, with the word "Recommended". A plan SHALL name that answer and the sentence in which the agent says so. It counts only when the agent says that sentence itself, in the message that asks or in a later one, and when it is more than the question or the default. The newest word of the agent SHALL count, and in doubt no answer is recommended. Without a plan only a mark in so many words counts: "(recommended)" behind an answer, or a sentence that itself tells the person to approve "the recommendation". That sentence is no question and names nobody else's. A sentence that a plan names SHALL recommend something in its words, or stand below a heading that does, and one with "not", "never" or "against" there recommends nothing. Where the agent recommends what its default does, "Approve default" SHALL carry the word, and there SHALL be no second button for it. Where it recommends something else, that answer SHALL come first and the default behind it. What goes out SHALL name the recommendation, never the default.
+
+#### Scenario: A yes to the recommendation
+- **WHEN** a plan has read the message about the photos
+- **THEN** the first button is "Yes" with "Recommended", then "No", "Something else" and "Not now"
+- **AND** a press on it tells the agent "Yes, as you recommend."
+
+#### Scenario: Another default
+- **WHEN** an agent recommends "blue" and writes "Default: I take green at 18:00."
+- **THEN** "Blue" stands first with "Recommended", and "Approve default" stands behind it with those words and that time
+
+#### Scenario: No sentence says it
+- **WHEN** the plan names an answer and no sentence of the agent, or the words of a mail that the agent cites
+- **THEN** no button says "Recommended"
+
+### Requirement: A Quoted Word Is a Button
+A word in quotation marks that the agent asks the person to say SHALL be a button, also before a plan has read the message and without one. The button SHALL have the word with a capital, and the agent SHALL get the word as it stands there. "Something else" and "Not now" SHALL stand beside it. A quoted word that is the name of something, somebody else's, or meant for somebody else SHALL be none, and neither SHALL the word that tells of a step the person has done: "Done" says that one. Without a plan the press SHALL ask once more unless all that stands behind the word is one piece of the agent's own work: a further clause, an amount or a receiver there makes it ask.
+
+#### Scenario: Fix it
+- **WHEN** no plan has read `Say "fix it" to have the repair built.`
+- **THEN** the question has "Fix it", "Something else" and "Not now", and one press sends `fix it`
+
+#### Scenario: Nobody knows what it sets off
+- **WHEN** no plan has read `Say "go" to start the trial.`
+- **THEN** a press on "Go" opens the strip, and nothing went out yet
+
+#### Scenario: More stands behind the word
+- **WHEN** no plan has read `Say "fix it" to have the repair built: the page is sent to all buyers.` or `Say "go" to have the roof repaired for 400 euros.`
+- **THEN** a press asks once more
+
+#### Scenario: No answer
+- **WHEN** an agent writes 'The button "Send" is broken, say when I may look at it' or 'Reply with the text "See you at ten" to Robin'
+- **THEN** no button has those words
+
+#### Scenario: The reading comes after the press
+- **WHEN** the person has chosen "Fix it" among several questions, and the reading that comes then has that word too
+- **THEN** the answer stays chosen, and goes out as `fix it`

@@ -205,7 +205,7 @@ After ten different wrong codes or tokens within a minute, the server SHALL refu
 
 ### Requirement: The cookie tells nothing
 
-The cookie of a sign-in SHALL hold a random value and nothing else. Over https it SHALL be marked `Secure` and carry a name that only this exact host can set, and the server SHALL read no other. The server SHALL take the scheme from a proxy only on a connection from this computer.
+The cookie of a sign-in SHALL hold a random value and nothing else. Over https it SHALL be marked `Secure` and carry a name that only this exact host can set, and the server SHALL read no other. In a browser it SHALL be `SameSite=Strict`. The one for the window of T3's desktop app has a name of its own and is `SameSite=None` and `Partitioned`, and "The sign-in in T3's window" in `inside-t3` says for what it counts. The server SHALL take the scheme from a proxy only on a connection from this computer.
 
 #### Scenario: Behind Tailscale
 

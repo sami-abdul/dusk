@@ -17,7 +17,7 @@ The repository SHALL carry a check that runs on a clean Mac and does what a pers
 - **THEN** the check names that command or section as failed
 
 ### Requirement: One Failure Hides No Other
-The check SHALL report every point on its own and go on after a failure. Points that need a failed one SHALL be reported as not reached, never as passed. A part that breaks off or says nothing for 20 minutes SHALL be stopped with what it started, and SHALL count as failed with the reason.
+The check SHALL report every point on its own and go on after a failure. Points that need a failed one SHALL be reported as not reached, never as passed. A part that breaks off or says nothing for 20 minutes SHALL be stopped with what it started, and SHALL count as failed with the reason. For a part that said nothing, the reason SHALL name each program that still ran under it, with its number, its time and its command.
 
 #### Scenario: Two faults
 - **WHEN** two independent points fail in one run
@@ -26,6 +26,14 @@ The check SHALL report every point on its own and go on after a failure. Points 
 #### Scenario: A part hangs or breaks off
 - **WHEN** a program that a part started never answers, or the part itself ends early
 - **THEN** the result names that part as failed with the points it had reported and the reason, and the parts after it run on the same Mac
+
+#### Scenario: A part hangs in a program with a group of its own
+- **WHEN** a part says nothing for 20 minutes while a program under it runs in a process group of its own
+- **THEN** the result names that program, and it has ended before the next part begins
+
+#### Scenario: A window gives no prompt
+- **WHEN** a Terminal window that the check opens shows no prompt in its time
+- **THEN** the point that opened it fails and says so, and no command is typed into that window
 
 ### Requirement: Quiet, Safe And Public Runs
 A run SHALL end green and publish its outcome as the commit status `dusk/mac`, unless the repository's setting asks for red runs. It SHALL use no secret and no account, SHALL give a fork nothing, SHALL use only GitHub's own actions pinned to a commit, and SHALL NOT run in a private repository. It SHALL NOT store T3's program in the repository, a cache or a result. A run that a change on `main` starts SHALL leave two of the account's five Macs free, and SHALL have a status of its own.
