@@ -82,7 +82,7 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
       sync.announce();
     }
     reply.header('Set-Cookie', [
-      signIns.cookie(made.secret, req),
+      signIns.cookie(made.secret, req, browser === 't3'),
       // The cookie from before the update opens nothing any more.
       'command_inbox_session=; HttpOnly; SameSite=Strict; Path=/api; Max-Age=0',
     ]);

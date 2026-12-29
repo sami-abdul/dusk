@@ -1,20 +1,20 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, type ReactNode } from 'react';
 import { BRAND } from '@dusk/shared';
-import { plainWords } from '@dusk/shared/markdown';
-import { isNeededTodayOrOverdue, neededTogether, neededWords, whenCardNeeded } from '@dusk/shared/when-needed';
+import { isNeededTodayOrOverdue } from '@dusk/shared/when-needed';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { newerInThread } from '@/components/inbox/NewerInThread';
+import { useT3Notices } from '@/components/inside-t3/useT3Notices';
 import { lastShown } from '@/components/inbox/queue-place';
 import { createToaster, toast } from '@/components/liquid-glass/glass-toast';
+import { asking, dueOf, newCardWords, rowOfDay } from '@/components/new-card-words';
 import { usePageAlerts } from '@/hooks/usePageAlerts';
 import { chosenAlerts } from '@/lib/alert-choice';
 import { onSoundAllowed, playSound, soundAllowed } from '@/lib/alert-sound';
-import { cardHeadline, cardSource } from '@/lib/card-kinds';
-import { agentState, linkedCard } from '@/lib/card-request';
-import { cardToastRef } from '@/lib/cardToast';
+import { linkedCard } from '@/lib/card-request';
 import { groupNamer } from '@/lib/groups';
+import { isInsideT3 } from '@/lib/inside-t3';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
-import { openPlacesOf, rowKey, rowsOfCard, type CardRow } from '@/lib/urgency';
+import { openPlacesOf, rowKey, type CardRow } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
 
 /** How long a notice stays while the page is looked at and the pointer is not on it. */
@@ -29,58 +29,6 @@ const PRESS_MS = 500;
 /** On a computer the notices of the page stand in the sidebar, and these have a place and a queue of their own. */
 const topRight = createToaster<ReactNode>();
 
-/** What asks on a card: the agent that it went to, or else the card itself. */
-const asking = (card: InboxCard) => card.request?.ask ?? card;
-
-const nameOf = (card: InboxCard) => {
-  const raw = cardToastRef(card).cardTitle;
-  return raw ? plainWords(raw) : cardSource(card);
-};
-
-/**
- * What a notice says of the cards: the one card, or how many they are and where they come from. `ofTheDay` says of one
- * that it is not new but its day has come. When that is so for all, they are named. `beside` one that is on the screen
- * and for today as well, they are so many more.
- */
-export function newCardWords(
-  cards: InboxCard[], groupOf: ReturnType<typeof groupNamer>, ofTheDay: (card: InboxCard) => boolean = () => false, beside = false
-): { title: string; from: string } {
-  const [card, ...others] = cards;
-  if (others.length > 0) {
-    const [areNew, areOfTheDay] = [!cards.some(ofTheDay), cards.every(ofTheDay)];
-    const parts = [...new Set(cards.map(areOfTheDay ? nameOf : cardSource))];
-    const more = parts.length - 3;
-    const when = areOfTheDay ? neededTogether(cards.map(asking)) : '';
-    return {
-      title: `${cards.length} ${beside && when === 'today' ? 'more ' : ''}${areNew ? 'new ' : ''}cards need you${when && ` ${when}`}`,
-      from: more > 0 ? `${parts.slice(0, 3).join(', ')} and ${more} more` : parts.join(', '),
-    };
-  }
-  const source = cardSource(card);
-  const title = nameOf(card);
-  // Where the thread names the card, its headline is only a state, such as "Run failed".
-  const from = [
-    ofTheDay(card) && neededWords(asking(card)),
-    (card.request && agentState(card.request)?.words) ?? (title === source ? plainWords(cardHeadline(card)) : source),
-    groupOf(card),
-  ];
-  return { title, from: from.filter((words) => words && words !== title).join(' · ') };
-}
-
-/** For when a card is needed, as a text that changes once the card is moved. */
-function dueOf(card: InboxCard): string {
-  const { item } = whenCardNeeded(asking(card));
-  return `${item?.day.iso} ${item?.atMs}`;
-}
-
-/** The row of a card whose day has come, with the questions of that day alone. */
-function rowOfDay(card: InboxCard, day: string): CardRow {
-  return rowsOfCard(card).find((row) => {
-    const { item } = whenCardNeeded(row);
-    return item !== null && (item.day.iso === day || (item.atMs !== null && item.atMs === Date.parse(day)));
-  }) ?? card;
-}
-
 /** Whether the open card shows this one, or this row of it. Another row of the card has only a line that leads to it. */
 function isOnScreen(card: CardRow, openCardId: string | null): boolean {
   if (card.id !== openCardId) return false;
@@ -94,6 +42,7 @@ function isOnScreen(card: CardRow, openCardId: string | null): boolean {
  */
 export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead, chatOpen, onOpen }: {
   snapshot: DashboardSnapshot | null;
+  /** They stand with the other notices of the page: on a phone, and in T3's window, where the page has no side bar. */
   phone: boolean;
   covered: boolean;
   openCardId: string | null;
@@ -174,7 +123,7 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
     queue(`${BRAND.name} could not ring for a card`, {
       id: NO_SOUND,
       duration: STAYS_MS,
-      description: 'Your browser lets it ring once you press something here.',
+      description: `${isInsideT3() ? 'T3' : 'Your browser'} lets it ring once you press something here.`,
       action: { label: 'Allow sound', onAction: () => void playSound() },
       onDismiss: () => { if (closing.current) missed.current = 'untold'; },
     });
@@ -182,16 +131,19 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
   const latest = useRef(update);
   latest.current = update;
 
+  const show = useCallback((cardIds: string[], days: Record<string, string>) => {
+    for (const id of cardIds) fresh.current.set(id, { at: Date.now(), day: days[id] });
+    latest.current();
+  }, []);
+  const tellInT3 = useT3Notices(snapshot, told.current, show);
+
   usePageAlerts({
     shows: (id, day) => {
       const card = linkedCard(snapshot?.cards ?? [], id);
       return card !== undefined && isOnScreen(day ? rowOfDay(card, day) : card, openCardId);
     },
     covered,
-  }, (cardIds, days) => {
-    for (const id of cardIds) fresh.current.set(id, { at: Date.now(), day: days[id] });
-    latest.current();
-  }, () => {
+  }, show, tellInT3, () => {
     if (missed.current === 'no') missed.current = 'untold';
     latest.current();
   });

@@ -15,6 +15,13 @@ const RENEW_MS = 60 * 60_000;
 const NAME_KEY = 'sign_in_cookie_name';
 /** With this in front, a browser takes a cookie only over https and only from the exact host. */
 const HOST_ONLY = '__Host-';
+/**
+ * The page in the window of T3's desktop app stands in a frame, and a browser sends no `SameSite=Strict` cookie there. So it
+ * gets one with this at the end of its name. `Partitioned` keeps that one inside T3's window: in the browser no page of
+ * anybody else can bring it here, whatever it shows or asks for.
+ */
+const IN_T3 = '_in_t3';
+const KEPT_IN_T3 = 'SameSite=None; Secure; Partitioned';
 
 export const hash = (secret: string) => crypto.createHash('sha256').update(secret).digest('hex');
 const newSecret = () => crypto.randomBytes(32).toString('base64url');
@@ -77,11 +84,14 @@ export class SignIns {
 
   /** Makes a browser drop the cookies it brings, so that none of them outlives its sign-in. */
   drop(req: Asked): string[] {
-    return this.brought(req).map(({ name }) => `${name}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${name === this.name ? '' : '; Secure'}`);
+    return this.brought(req).map(({ name }) => (name.endsWith(IN_T3)
+      ? `${name}=; HttpOnly; ${KEPT_IN_T3}; Path=/; Max-Age=0`
+      : `${name}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${name === this.name ? '' : '; Secure'}`));
   }
 
-  /** What the browser is told to keep. It holds the random value and nothing else. */
-  cookie(secret: string, req: Asked): string {
+  /** What the browser is told to keep. It holds the random value and nothing else. `inT3` is for the page in T3's window. */
+  cookie(secret: string, req: Asked, inT3 = false): string {
+    if (inT3) return `${HOST_ONLY}${this.name}${IN_T3}=${secret}; HttpOnly; ${KEPT_IN_T3}; Path=/; Max-Age=${LASTS_MS / 1000}`;
     const { https, claimsHttps } = schemeOf(req);
     return `${https ? HOST_ONLY : ''}${this.name}=${secret}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${LASTS_MS / 1000}${claimsHttps ? '; Secure' : ''}`;
   }
@@ -135,7 +145,7 @@ export class SignIns {
     const kept = this.read(req);
     if (kept?.id !== id) return [];
     this.db.prepare('UPDATE sign_ins SET used_at = ? WHERE id = ?').run(iso(Date.now()), id);
-    return [this.cookie(kept.secret, req)];
+    return [this.cookie(kept.secret, req, kept.name.endsWith(IN_T3))];
   }
 
   /** Notes the Tailscale device that uses a sign-in, for the day the person signs it out. */
@@ -183,10 +193,10 @@ export class SignIns {
     return this.db.prepare('SELECT 1 FROM signed_out WHERE tailscale_device = ?').get(tailscaleDevice) !== undefined;
   }
 
-  private read(req: Asked): { id: string; secret: string } | null {
-    for (const { secret } of this.brought(req)) {
+  private read(req: Asked): { id: string; name: string; secret: string } | null {
+    for (const { name, secret } of this.brought(req)) {
       const row = this.db.prepare('SELECT id FROM sign_ins WHERE secret_hash = ? AND used_at >= ?').get(hash(secret), this.oldest());
-      if (row) return { id: String(row.id), secret };
+      if (row) return { id: String(row.id), name, secret };
     }
     return null;
   }
@@ -194,9 +204,11 @@ export class SignIns {
   /**
    * What a request brings under this copy's name. Another computer of the network can set the plain
    * name for all of them, so over https that one is not read, and there may be two of it otherwise.
+   * The one for T3's window also comes with what another frame in that window asks for, so it counts from Dusk's own page alone.
    */
   private brought(req: Asked): { name: string; secret: string }[] {
-    const names = [HOST_ONLY + this.name, ...(schemeOf(req).https ? [] : [this.name])];
+    const ownPage = req.headers['sec-fetch-site'] === 'same-origin';
+    const names = [HOST_ONLY + this.name, ...(schemeOf(req).https ? [] : [this.name]), ...(ownPage ? [HOST_ONLY + this.name + IN_T3] : [])];
     const pairs = (req.headers.cookie ?? '').split(';').map((pair) => pair.trim().split('='));
     return names.flatMap((name) => pairs.flatMap(([key, secret]) => (key === name && secret ? [{ name, secret }] : [])));
   }

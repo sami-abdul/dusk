@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from 'react';
 import { BRAND } from '@dusk/shared';
 import { Loader2, RefreshCw } from 'lucide-react';
+import { isInsideT3 } from '@/lib/inside-t3';
 import { cn } from '@/lib/utils';
 import { PANEL_COLUMN, keptPanelWidth } from '@/lib/work-panel-width';
 
@@ -725,7 +726,7 @@ export function ViewSkeleton({
             </div>
           </div>
           <SplitDetailSkeleton />
-          <div className="hidden w-[clamp(272px,26%,340px)] shrink-0 flex-col gap-5 border-l border-[var(--hairline)] px-5 pt-5 min-[1280px]:flex">
+          <div className={cn('hidden w-[clamp(272px,26%,340px)] shrink-0 flex-col gap-5 border-l border-[var(--hairline)] px-5 pt-5', isInsideT3() ? 'xl:flex' : 'min-[1280px]:flex')}>
             <div className="space-y-2">
               <SkeletonBone className="h-4 w-32" />
               <SkeletonBone className="h-3 w-[80%]" />
@@ -772,7 +773,7 @@ export function ViewSkeleton({
               </div>
             ))}
           </div>
-          <div className={cn('hidden shrink-0 space-y-3 border-l border-[var(--hairline)] px-5 pt-4 min-[1280px]:block', PANEL_COLUMN)} style={{ width: keptPanelWidth() ?? undefined }}>
+          <div className={cn('hidden shrink-0 space-y-3 border-l border-[var(--hairline)] px-5 pt-4', isInsideT3() ? 'xl:block' : 'min-[1280px]:block', PANEL_COLUMN)} style={{ width: keptPanelWidth() ?? undefined }}>
             <SkeletonBone className="h-4 w-32" />
             <SkeletonBone className="h-3 w-4/5" />
             <SkeletonBone className="h-14 w-full rounded-xl" />

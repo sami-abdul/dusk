@@ -1,13 +1,15 @@
 import { readFileSync } from 'node:fs';
 import type { Plugin } from 'vite';
 import { BRAND, buildWebManifest, renderLogoSvg, scenicGradient } from '@dusk/shared/brand';
+import { T3_WINDOW } from '@dusk/shared/types';
 import { awayWords, OPENING, REMOVED, START_WITH, type Away } from '../src/lib/away-words';
 
 /**
  * Fills the files a browser loads before React with the product's name, colours and logo, so that a
  * rename needs no edit outside `packages/shared/src/brand.ts`.
  *
- * - `index.html`: `%BRAND_NAME%` becomes the name, escaped for HTML, and `%LOGO%` the mark.
+ * - `index.html`: `%BRAND_NAME%` becomes the name, escaped for HTML, `%LOGO%` the mark, and
+ *   `%T3_WINDOW%` the address of T3's desktop app.
  * - `shell/sw.js`: `__BRAND_NAME__` becomes the name as a quoted JavaScript string, and
  *   `__AWAY_PAGE__` the page from `shell/away.html`, with the words the open page has for the same.
  * - `/manifest.json` and `/icon.svg` are written from the brand module.
@@ -41,6 +43,7 @@ function escapeHtml(text: string): string {
 export function fillHtml(source: string): string {
   return source
     .replace(/%BRAND_([A-Z_]+)%/g, (_match, key: string) => escapeHtml(valueOf(key)))
+    .replaceAll('%T3_WINDOW%', T3_WINDOW)
     .replace('%LOGO%', () => renderLogoSvg().trim());
 }
 

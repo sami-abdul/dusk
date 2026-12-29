@@ -2,6 +2,7 @@ import { BRAND, isPhone, type AlertRefusal, type DeviceKind } from '@dusk/shared
 import type { AlertChoice } from './alert-choice';
 import { ApiError, failureText } from './api';
 import { refusesWorker } from './browser-push';
+import { isInsideT3 } from './inside-t3';
 import { deviceWord, thisDevice } from './this-device';
 
 /** What a person reads about alerts in this browser. Setup, Settings and a phone all have it from here. */
@@ -11,6 +12,8 @@ export type BrowserAlertState =
   | 'checking'
   | 'on'
   | 'off'
+  /** T3's window shows them for the page in it, and no browser signs up. */
+  | 't3'
   /** The browser refuses notifications from this address, by the person's choice or its own. */
   | 'blocked'
   /** Browsers allow alerts on an https address and on the computer itself, nowhere else. */
@@ -20,6 +23,9 @@ export type BrowserAlertState =
   | 'unsupported'
   /** The server did not say. */
   | 'unknown';
+
+/** Where the choice counts. */
+export const alertPlace = () => (isInsideT3() ? "T3's window" : 'this browser');
 
 export type AlertMessage = { tone: 'ok' | 'high'; text: string };
 const ok = (text: string): AlertMessage => ({ tone: 'ok', text });
@@ -66,6 +72,14 @@ export function systemRings(): 'yes' | 'no' | 'unknown' {
   // chrome/services/mac_notifications/mac_notification_service_un.mm in Chromium.
   if (device === 'mac' && /Chrome\//.test(navigator.userAgent)) return 'no';
   return device === 'linux' ? 'unknown' : 'yes';
+}
+
+/** What the choice leads to in T3's window. One built before it could show notices tells only of what is in view. */
+export function alertsInT3Text(choice: AlertChoice, showsNotices: boolean): string {
+  if (choice === 'off') return "Off. Nothing appears in T3's window.";
+  return showsNotices
+    ? `On. A card that needs you shows here, and as a notice from T3 while ${BRAND.name} is out of view. A browser on this computer that gets notifications tells you instead, if ${BRAND.name} can see that it is the same computer.`
+    : `On while ${BRAND.name} is in view.`;
 }
 
 /** What the choice leads to in this browser. */

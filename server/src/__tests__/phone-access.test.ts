@@ -351,6 +351,50 @@ describe('The cookie', () => {
     expect(await opens(OWNERS_PHONE)).toBe(200);
   });
 
+  describe('of the page in T3\'s window', () => {
+    const OWN_PAGE = { ...HERE, origin: `http://${HERE.host}`, 'sec-fetch-site': 'same-origin' };
+    const inT3 = async (headers: Headers = OWN_PAGE) => signIn({ typed: TOKEN, device: 'mac', browser: 't3' }, headers);
+
+    it('is one of its own that stays inside that window', async () => {
+      await start({ apiToken: TOKEN });
+      const { cookie, rules } = kept(await inT3());
+      expect(cookie).toMatch(/^__Host-command_inbox_sign_in_[0-9a-f]{8}_in_t3=[A-Za-z0-9_-]{43}$/);
+      expect(rules).toEqual(['HttpOnly', `Max-Age=${90 * 24 * 3600}`, 'Partitioned', 'Path=/', 'SameSite=None', 'Secure']);
+      expect(await opens({ ...OWN_PAGE, cookie })).toBe(200);
+      expect((await state({ ...OWN_PAGE, cookie })).signIns).toMatchObject([{ device: 'mac', browser: 't3', current: true }]);
+      // Every other browser goes on with the strict one.
+      expect(kept(await signIn({ typed: TOKEN, device: 'mac', browser: 'chrome' }, OWN_PAGE)).rules).toContain('SameSite=Strict');
+    });
+
+    it('opens nothing for a request that does not come from Dusk\'s own page', async () => {
+      await start({ apiToken: TOKEN });
+      const { cookie } = kept(await inT3());
+      // A frame of anybody else in T3's window sends it too.
+      for (const site of ['cross-site', 'same-site']) expect(await opens({ ...HERE, cookie, 'sec-fetch-site': site }), site).toBe(403);
+      for (const more of [{}, { 'sec-fetch-site': 'none' }, { 'sec-fetch-site': 'same-origin, cross-site' }] as Record<string, string>[]) expect(await opens({ ...HERE, cookie, ...more })).toBe(401);
+      expect(await opens({ ...HERE, cookie, 'sec-fetch-site': 'same-origin', origin: 'https://elsewhere.example' })).toBe(403);
+      // Nor does the value open anything under the name of the strict one that another site cannot send.
+      expect(await opens({ ...OWN_PAGE, cookie: cookie.replace('_in_t3', '_in_t4') })).toBe(401);
+    });
+
+    it('is not given for a wrong token, and ends with its sign-in', async () => {
+      await start({ apiToken: TOKEN });
+      const wrong = await signIn({ typed: 'not-the-token', device: 'mac', browser: 't3' }, OWN_PAGE);
+      expect([wrong.statusCode, wrong.headers['set-cookie']]).toEqual([401, undefined]);
+      const own = { ...OWN_PAGE, cookie: kept(await inT3()).cookie };
+      const [{ id }] = (await state(own)).signIns;
+      now += 61 * MINUTE;
+      // Used on, it stays, under the rules it came with.
+      const renewed = kept(await get('/api/snapshot', own));
+      expect([renewed.cookie, renewed.rules]).toEqual([own.cookie, expect.arrayContaining(['Partitioned', 'SameSite=None', 'Secure'])]);
+      // Whoever gets in another way drops it, and a browser drops it only under the same rules.
+      const other = await get('/api/snapshot', { ...own, cookie: own.cookie.replace(/=.*/, '=ended'), authorization: `Bearer ${TOKEN}` });
+      expect(kept(other).all).toEqual([`${own.cookie.split('=')[0]}=; HttpOnly; SameSite=None; Secure; Partitioned; Path=/; Max-Age=0`]);
+      await app().inject({ method: 'DELETE', url: `/api/access/sign-ins/${id}`, headers: withToken });
+      expect(await opens(own)).toBe(401);
+    });
+  });
+
   it('is found over plain http beside another one of the same name', async () => {
     await start({ apiToken: TOKEN });
     const { cookie } = kept(await signIn({ typed: TOKEN }, HERE));

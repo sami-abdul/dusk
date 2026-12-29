@@ -107,7 +107,8 @@ export interface OnboardingFlowProps {
   pushStatus: DashboardSnapshot['pushStatus'];
   alerts?: RenewedAlerts;
   dark: boolean;
-  onToggleTheme: () => void;
+  /** Left out in T3's window, which has T3's light or dark. */
+  onToggleTheme?: () => void;
   onDone: (result: OnboardingFinish) => void;
 }
 
@@ -781,15 +782,17 @@ export function OnboardingFlow({
             </nav>
             <div className="onb-chrome-actions">
               {!firstRun && <span className="onb-preview-tag">Preview</span>}
-              <button
-                type="button"
-                className="onb-icon-btn"
-                data-onb-theme
-                aria-label={dark ? 'Use the light theme' : 'Use the dark theme'}
-                onClick={onToggleTheme}
-              >
-                {dark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
-              </button>
+              {onToggleTheme && (
+                <button
+                  type="button"
+                  className="onb-icon-btn"
+                  data-onb-theme
+                  aria-label={dark ? 'Use the light theme' : 'Use the dark theme'}
+                  onClick={onToggleTheme}
+                >
+                  {dark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
+                </button>
+              )}
               {firstRun ? (
                 <button
                   type="button"

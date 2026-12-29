@@ -5,6 +5,7 @@ import type { FullDiskAccessHelp } from '@dusk/shared/whatsapp';
 import { CommandToRun, StartByHand } from '@/components/restart/StartByHand';
 import { Button } from '@/components/ui/button';
 import { copyText } from '@/lib/copy-text';
+import { isInsideT3 } from '@/lib/inside-t3';
 import { ConfirmDrawing, ListDrawing } from './mac-drawings';
 import { useMoment } from './useMoment';
 import type { WhatsAppControl } from './useWhatsApp';
@@ -97,7 +98,8 @@ function StepAction({
       </div>
     );
   }
-  if (step.id === 'open' && here) {
+  // T3's window opens no other app, so there the person opens it themself.
+  if (step.id === 'open' && here && !isInsideT3()) {
     return (
       <div className="wa-act">
         <Button {...look} asChild trailingIcon={ExternalLink}>
