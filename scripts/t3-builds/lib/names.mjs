@@ -62,7 +62,7 @@ To use it, open View > Use Custom Frontend in T3 Code, give it this folder and p
 View > Restore Bundled Frontend brings T3 Code's own interface back at any time.
 
 Licenses
-  LICENSE-T3-CODE.txt        T3 Code, MIT License
-  LICENSE-DUSK.txt           what was added, MIT License
+  LICENSE-T3-CODE.txt        T3 Code
+  LICENSE-DUSK.txt           what was added
   third-party-licenses.json  the packages in this interface, with the text of each license
 `;
