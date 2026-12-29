@@ -5,7 +5,7 @@ On Node.js 24.0 to 24.6 nobody could turn notifications on. The statement that s
 - The statement names its values. What it stores and gives back stays the same.
 - A test looks through the code for a numbered value, since the tests of each push run on a newer Node.js.
 - The two patterns know the double quotes.
-- One test no longer starts the stand-in for T3's history as a program, which warns on Node.js 24.0.
+- Two tests no longer start the stand-in for T3's history as a program, which warns on Node.js 24.0.
 
 ## Capabilities
 ### Modified Capabilities

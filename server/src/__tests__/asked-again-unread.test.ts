@@ -1188,7 +1188,6 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
       await sync();
       expect(days()).toEqual([{ [VENUE]: TUESDAY }]);
       await server.app.close();
-      vi.restoreAllMocks();
       t3.cleanup();
       runs.clear();
       t3 = createHarness();

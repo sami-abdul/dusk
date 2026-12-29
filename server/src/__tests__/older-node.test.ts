@@ -8,5 +8,5 @@ it('numbers no value in a statement, because Node before 24.7 refuses ?1', () =>
   const files = ['server/src', 'scripts'].flatMap((folder) => (fs.readdirSync(path.join(root, folder), { recursive: true }) as string[])
     .filter((name) => /\.(ts|mjs)$/.test(name) && !/\.test\.|__tests__/.test(name)).map((name) => path.join(folder, name)));
   expect(files).toContain(path.join('server/src', 'db.ts'));
-  expect(files.filter((file) => /[\s(,=<>|]\?\d/.test(fs.readFileSync(path.join(root, file), 'utf8')))).toEqual([]);
+  expect(files.filter((file) => /[\s(,=<>|+*/%-]\?\d/.test(fs.readFileSync(path.join(root, file), 'utf8')))).toEqual([]);
 });
