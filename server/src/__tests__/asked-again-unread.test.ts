@@ -561,7 +561,6 @@ describe('answers in lines with the numbers of the items, while they wait in the
       await meanwhile(() => write(text), { reads: false });
       expect(shown()).toEqual([{ open: [MENU], settled: four }]);
       await server.app.close();
-      vi.restoreAllMocks();
       t3.cleanup();
       runs.clear();
       t3 = createHarness();
@@ -1189,7 +1188,6 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
       await sync();
       expect(days()).toEqual([{ [VENUE]: TUESDAY }]);
       await server.app.close();
-      vi.restoreAllMocks();
       t3.cleanup();
       runs.clear();
       t3 = createHarness();
