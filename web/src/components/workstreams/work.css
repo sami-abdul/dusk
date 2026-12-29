@@ -251,6 +251,16 @@ button.work-need:focus-visible { outline: 2px solid var(--brand); outline-offset
   /* The sign says that the line leads out, and what its tool calls it stands behind that */
   .work-line[data-brief] > .work-line-out > span:not(:last-child) { display: none; }
 }
+/* The same in a narrow window of T3, which is no phone */
+@media (max-width: 767px) {
+  :where([data-in-t3='mouse']) {
+    .work-line[data-brief] { grid-template: "mark name says out" auto / 18px minmax(0, 1fr) auto auto; }
+    .work-line[data-brief] > .work-line-name { -webkit-line-clamp: 1; }
+    .work-line[data-brief] > .work-line-says { margin-left: 6px; line-height: 18px; white-space: nowrap; }
+    .work-line[data-brief] > .work-line-out { margin-left: -2px; }
+    .work-line[data-brief] > .work-line-out > span:not(:last-child) { display: none; }
+  }
+}
 
 /* A pull request, or a thread at work without one. The whole of it leads to its page, and the threads that build it lie above that */
 .work-pull { position: relative; display: grid; grid-template: "mark body" auto / 18px minmax(0, 1fr); gap: 8px; padding: 8px; border-radius: 9px; }

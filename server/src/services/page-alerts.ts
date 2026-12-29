@@ -140,9 +140,13 @@ export class PageAlerts {
     return { inUse: new Set(said.filter(({ inUse }) => inUse).flatMap((page) => this.browsersOf(page))), answered: said.length > 0 };
   }
 
-  /** Whether the person works in a browser on the same computer as this page in T3's window. The page there shows the cards. */
-  private isToldBeside({ inT3, computer }: Said, said: readonly Said[]): boolean {
-    return Boolean(inT3) && computer !== null && said.some((other) => !other.inT3 && other.inUse && other.computer === computer);
+  /**
+   * Whether the person works in another page on the same computer as this one in T3's window, in a browser or in a second
+   * window of T3. The page there shows the cards. Two windows of T3 share a name, also where nobody can say which computer it is.
+   */
+  private isToldBeside(page: Said, said: readonly Said[]): boolean {
+    return Boolean(page.inT3) && said.some((other) => other !== page && other.inUse
+      && (other.browser === page.browser || (page.computer !== null && other.computer === page.computer)));
   }
 
   private async ask(cards: readonly Asked[]): Promise<Said[]> {

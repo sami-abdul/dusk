@@ -336,6 +336,15 @@ describe('open pages', () => {
       expect(sent.slice(1).map(({ to }) => to).sort()).toEqual([LAPTOP, PHONE]);
     });
 
+    it('stays quiet while the person works in a second window of T3', async () => {
+      store.db.exec('DELETE FROM push_subscriptions');
+      for (const computer of ['this', null]) {
+        open = [inT3({ inUse: true, computer }), inT3({ computer }), inT3({ browser: 'elsewhere', computer: '100.64.0.9' })];
+        await alertFor(cardOf(`a-${computer}`));
+        expect(told.at(-1)!.verdicts.map(({ notified }) => notified), String(computer)).toEqual([false, true, false]);
+      }
+    });
+
     it('stays quiet while the person works in a browser there that is not signed up', async () => {
       store.db.exec('DELETE FROM push_subscriptions');
       open = [inT3(), { browser: 'another', inUse: true, computer: 'this' }];
