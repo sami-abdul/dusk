@@ -273,7 +273,10 @@ export class PushService {
   private readonly going = new Set<Promise<void>>();
   private isStopped = false;
   /** The open pages, which hear of a card first. */
-  readonly openPages = new PageAlerts((card) => this.stillWaits(card), (browser, cards) => this.notifies(browser, cards));
+  readonly openPages = new PageAlerts(
+    (card) => this.stillWaits(card), (browser, cards) => this.notifies(browser, cards),
+    (computer) => this.devices().filter((sub) => sub.computer === computer).map(({ endpoint }) => endpoint)
+  );
 
   constructor(
     private readonly store: Store,
@@ -684,7 +687,8 @@ export class PushService {
     const subs = this.browsersFor(...due);
     const sent = Promise.all(subs.filter(({ endpoint }) => !pages.inUse.has(endpoint)).map(async (sub) => {
       const rings = sub.sound && mayRing && this.openPages.takesTurn(sub.endpoint, due);
-      const outcome = await this.deliver(sub, this.alertFor(due, !rings));
+      const shown = pages.unsureOf.has(sub.endpoint) ? this.openPages.wordFor(sub.endpoint, due) : undefined;
+      const outcome = await this.deliver(sub, this.alertFor(due, !rings, shown));
       if (outcome === 'sent') heard(due);
       else if (rings) this.openPages.givesTurnBack(sub.endpoint, due);
     }));
@@ -711,8 +715,8 @@ export class PushService {
     clearTimeout(timer);
   }
 
-  /** What a browser is sent. `silent` is always named: Safari on a Mac rings only when it is told not to be, and others ring when it is left out. */
-  private alertFor(cards: readonly News[], silent: boolean): string {
+  /** What a browser is sent. `silent` is always named: Safari on a Mac rings only when it is told not to be, and others ring when it is left out. With `shown` the browser says so once it showed it. */
+  private alertFor(cards: readonly News[], silent: boolean, shown?: string): string {
     const [card] = cards;
     const zone = personTimeZone() ?? undefined;
     const names = cards.slice(0, NAMED).map((one) => lineOf(alertWords(one).title, 80));
@@ -730,6 +734,7 @@ export class PushService {
       url: `/?card=${encodeURIComponent(card.id)}`,
       tag: card.fingerprint,
       silent,
+      shown,
     });
   }
 

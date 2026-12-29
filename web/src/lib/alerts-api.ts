@@ -1,5 +1,6 @@
 import {
-  mergeAlertSettings, type AlertRefusal, type AlertSettings, type AlertSettingsPatch, type PageAlertAnswer, type PageAlertVerdict, type TestAlertResult,
+  mergeAlertSettings, type AlertRefusal, type AlertSettings, type AlertSettingsPatch, type PageAlertAnswer, type PageAlertVerdict, type TestAlertResult, type Unshown,
+  type UnshownRequest,
 } from '@dusk/shared';
 import { apiFetch, assertMutationResult } from './api';
 import type { DashboardSnapshot } from './types';
@@ -25,6 +26,8 @@ export const alertsApi = {
 
   /** Says how this page stands to an `alert` event, and hears what it does. */
   answer: (answer: PageAlertAnswer) => post<PageAlertVerdict>('/api/alerts/page', answer),
+  /** The cards of an alert that no browser on this computer showed a notification for. It takes a few seconds. */
+  unshown: (request: UnshownRequest) => post<Unshown>('/api/alerts/page/unshown', request),
 };
 
 /** Whether the server's settings already hold this change. */

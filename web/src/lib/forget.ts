@@ -1,5 +1,6 @@
 import { ALERT_CHOICE_KEY } from './alert-choice';
 import { TURNED_OFF_KEY } from './browser-push';
+import { takeAllBack } from './t3-notices';
 import { THEME_KEY } from './theme';
 
 /**
@@ -29,6 +30,7 @@ const stored = (storage: Storage) =>
   Array.from({ length: storage.length }, (_, i) => storage.key(i)).filter((key): key is string => key !== null && !STAYS.includes(key));
 
 function empty(): void {
+  takeAllBack();
   eachStorage((storage) => stored(storage).forEach((key) => storage.removeItem(key)));
   if (typeof window === 'undefined') return;
   void window.caches?.keys().then((names) => names.forEach((name) => void window.caches.delete(name)), () => {});

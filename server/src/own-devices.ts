@@ -29,6 +29,8 @@ export interface LetInAs {
   value: string;
 }
 export const THIS_COMPUTER: LetInAs = { kind: 'computer', value: '' };
+/** What `computerOf` calls the computer that Dusk runs on. */
+export const THIS_COMPUTER_NAME = 'this';
 
 /** The headers a proxy added. With any of them a request came from elsewhere, whatever address it asks for. */
 export const proxyHeaders = (headers: IncomingHttpHeaders): string[] => Object.keys(headers).filter((name) => FROM_A_PROXY.test(name));

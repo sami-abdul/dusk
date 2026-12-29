@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRAND, KEEP_NOTHING_HEADER, type SignInRequest } from '@dusk/shared';
+import { BRAND, KEEP_NOTHING_HEADER, T3_WINDOW, type SignInRequest } from '@dusk/shared';
 import { byAttr, byType, call, click, hasAttr, mount, stubWindow, type, unmountAll, type Mounted } from '@/components/onboarding/__tests__/harness';
+import { accessApi } from '@/lib/access-api';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { HomeScreenSteps } from '../HomeScreenSteps';
 import { LinkPage } from '../LinkPage';
@@ -31,6 +32,36 @@ afterEach(async () => {
   http.mockReset();
   dropLinkCode.mockReset();
   vi.unstubAllGlobals();
+});
+
+describe('In the window of T3\'s desktop app', () => {
+  const inT3 = (hostname = '127.0.0.1') => stubWindow({ parent: {}, location: { protocol: 'http:', hostname, hash: '', href: `http://${hostname}:8471/`, ancestorOrigins: [T3_WINDOW] } });
+
+  it('the sign-in says that it is there', async () => {
+    inT3();
+    await accessApi.signIn({ typed: 'a-made-up-access-token', device: 'mac', browser: 'chrome' });
+    expect(tries()).toEqual([{ typed: 'a-made-up-access-token', device: 'mac', browser: 't3' }]);
+  });
+
+  it('a sign-in that the window does not keep says how to go on, and another failure does not hold it up', async () => {
+    inT3();
+    http.mockImplementation(async (url) => (url === '/api/access' ? no('Not signed in')() : ok()));
+    await expect(accessApi.signIn({ typed: 'a-made-up-access-token' })).rejects.toThrow(`T3's window did not keep the sign-in. Open ${BRAND.name} in your browser.`);
+    http.mockImplementation(async (url) => (url === '/api/access' ? no('Busy', 500)() : ok()));
+    await accessApi.signIn({ typed: 'a-made-up-access-token' });
+  });
+
+  it('uses no code up at an address that a frame keeps no sign-in for', async () => {
+    inT3('192.168.0.20');
+    await expect(accessApi.signIn({ typed: 'ABCD-EFGH' })).rejects.toThrow("T3's window did not keep the sign-in.");
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('nothing changes elsewhere', async () => {
+    await accessApi.signIn({ typed: 'a-made-up-access-token', device: 'mac', browser: 'chrome' });
+    expect(tries()).toEqual([{ typed: 'a-made-up-access-token', device: 'mac', browser: 'chrome' }]);
+    expect(http).toHaveBeenCalledOnce();
+  });
 });
 
 describe('The page for somebody who is not let in', () => {

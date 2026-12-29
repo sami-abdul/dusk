@@ -2,6 +2,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { MODELS_FILE, withoutModels } from './inside-t3-models.mjs';
 import { APP, CODE } from './product.mjs';
 import { readJson } from './versions.mjs';
 
@@ -88,7 +89,7 @@ const NEWER = IN_PLACE['t3WordmarkPath.ts'];
 /** T3's files that change. */
 export const CHANGED = [...new Set(PIECES.map(({ file }) => file)), ...Object.values(IN_PLACE)];
 /** All that differs from T3's source after a build. The last two are written by the build. */
-export const OWN = [...CHANGED, ...Object.values(NEW_FILES), `${SRC}routeTree.gen.ts`, `${WEB}dist/`];
+export const OWN = [...CHANGED, MODELS_FILE, ...Object.values(NEW_FILES), `${SRC}routeTree.gen.ts`, `${WEB}dist/`];
 
 const brand = await import(path.join(CODE, 'packages/shared/src/brand.ts'));
 /** An icon file that holds one picture of 48 by 48. */
@@ -146,6 +147,7 @@ const source = readJson(path.join(CODE, 'package.json')).repository;
 export function fingerprint() {
   const hash = crypto.createHash('sha256').update(JSON.stringify([APP, source, PIECES.map((one) => [one.file, one.at, one.put(one.at), Boolean(one.extra)])]));
   for (const [name, target] of Object.entries(files)) hash.update(`\0${target}\0`).update(ownFile(name));
+  hash.update(fs.readFileSync(new URL('./inside-t3-models.mjs', import.meta.url)));
   return hash.digest('hex');
 }
 
@@ -168,11 +170,14 @@ export function putIn(root, words) {
   if (misfit) return `${misfit.file} no longer has the place where ${misfit.what} goes`;
   const logo = logoLeft(root);
   if (logo) return `T3's logo stands in ${path.relative(root, logo)} now`;
+  const models = withoutModels(root);
+  if (models.why) return models.why;
   const without = extra.filter((one) => !fits(one)).map((one) => one.file);
   for (const one of PIECES.filter(({ file }) => !without.includes(file))) {
     texts.set(one.file, texts.get(one.file).split(one.at).join(filled(one.put(one.at))));
   }
   for (const [file, text] of texts) fs.writeFileSync(at(file), text);
+  models.leave();
   for (const [name, file] of Object.entries(files)) {
     const content = ownFile(name);
     fs.mkdirSync(path.dirname(at(file)), { recursive: true });

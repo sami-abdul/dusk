@@ -1,0 +1,22 @@
+/* The page in T3's window: a row of its own height, and the page under it from edge to edge, as T3's own pages are. */
+[data-in-t3] { --t3-row: 40px; }
+[data-in-t3='finger'] { --t3-row: 52px; }
+.t3-row { height: var(--t3-row); border-bottom: 1px solid var(--hairline); background: var(--surface); }
+[data-in-t3] .ha-workspace { border: 0; border-radius: 0; box-shadow: none; }
+
+/* What lies over the page leaves the row free: the chat with the maintenance agent and the notices. */
+[data-in-t3] [data-maintenance-chat='over'] {
+  top: calc(var(--away-height, 0px) + var(--t3-row));
+  right: 0;
+  bottom: 0;
+  border-radius: 0;
+  border-left: 1px solid var(--hairline);
+}
+.t3-notices {
+  --notice-top: calc(var(--t3-row) + 60px);
+  top: var(--notice-top) !important;
+  inset-inline-end: calc(var(--beside, 0px) + 20px) !important;
+}
+/* Under the head of a conversation */
+.t3-notices-low { --notice-top: calc(var(--t3-row) + 158px); }
+@media (min-width: 900px) { .t3-notices-beside { --beside: 400px; } }

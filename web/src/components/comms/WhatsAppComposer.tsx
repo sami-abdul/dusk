@@ -1,10 +1,11 @@
 import { whatsappReplyTarget } from '@dusk/shared/whatsapp';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ExternalLink } from 'lucide-react';
+import { Copy, ExternalLink } from 'lucide-react';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { markReplyOpened, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
 import { copyText } from '@/lib/copy-text';
+import { isInsideT3 } from '@/lib/inside-t3';
 import type { CommsItem } from '@/lib/types';
 import { openWhatsAppReply } from '@/lib/whatsapp-reply';
 import { ComposerField, ComposerFrame } from './ComposerFrame';
@@ -80,15 +81,19 @@ export function WhatsAppComposer({ item, to, menu, onUnsaved, navigate = default
     setOpenedWith(before);
   };
   const pastes = target.kind === 'paste';
+  /** It opens no other app, so the person opens WhatsApp themself. */
+  const inT3 = isInsideT3();
   return (
     <ComposerFrame
       data-whatsapp-reply={target.kind}
-      chip={{ tone: 'ok', icon: ExternalLink, label: 'Opens WhatsApp' }}
+      chip={{ tone: 'ok', icon: ExternalLink, label: inT3 ? 'Goes out in WhatsApp' : 'Opens WhatsApp' }}
       to={`To ${to}`}
       menu={menu}
       hint={
         opened
           ? 'Press Send in WhatsApp. Your text stays here until it shows up in this conversation.'
+          : inT3
+            ? 'Copies your reply. Open the chat in WhatsApp, paste it and press Send.'
           : pastes
             ? 'Copies your reply and opens WhatsApp. Paste it into the chat and press Send.'
             : 'Opens WhatsApp with your reply typed in. You press Send.'
@@ -97,12 +102,12 @@ export function WhatsAppComposer({ item, to, menu, onUnsaved, navigate = default
         <Button
           type="button"
           variant={opened ? 'secondary' : 'primary'}
-          trailingIcon={ExternalLink}
+          trailingIcon={inT3 ? Copy : ExternalLink}
           data-open-whatsapp
           disabled={!text.trim()}
           onClick={() => void open()}
         >
-          {opened ? 'Open it again' : pastes ? 'Copy and open WhatsApp' : 'Open in WhatsApp'}
+          {inT3 ? (opened ? 'Copy it again' : 'Copy the reply') : opened ? 'Open it again' : pastes ? 'Copy and open WhatsApp' : 'Open in WhatsApp'}
         </Button>
       }
     >

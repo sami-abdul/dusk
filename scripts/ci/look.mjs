@@ -10,8 +10,6 @@
  * that this script cannot judge.
  *
  *   STATUS_NAME=dusk/tests node scripts/ci/look.mjs <answer file>
- *
- * STORE names the cache that has to be there before a run on main may be left out.
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -19,7 +17,7 @@ import { isPass, NOT_RUN } from './answer.mjs';
 import { publish, read, statusOf } from './status.mjs';
 
 const [answerFile] = process.argv.slice(2);
-const { GITHUB_OUTPUT, GITHUB_REF_NAME, GITHUB_RUN_ID, GITHUB_SHA, GITHUB_STEP_SUMMARY, STATUS_NAME, STORE } = process.env;
+const { GITHUB_OUTPUT, GITHUB_REF_NAME, GITHUB_RUN_ID, GITHUB_SHA, GITHUB_STEP_SUMMARY, STATUS_NAME } = process.env;
 
 /** Each status has a workflow of the same name. */
 const [product, workflow] = STATUS_NAME.split('/');
@@ -38,8 +36,6 @@ const files = git('rev-parse', `${GITHUB_SHA}^{tree}`).said;
 
 async function judge() {
   const main = GITHUB_REF_NAME === 'main';
-  // All branches install from the packages that a run on main puts aside. So when these are new, one has to run.
-  if (main && STORE && (await read(`actions/caches?ref=refs/heads/main&key=${STORE}`)).actions_caches.length === 0) return { why: 'no run on main has put these packages aside' };
   // This very commit may have an answer, from another branch or from whoever has merged it. That stays.
   const own = await statusOf(GITHUB_SHA);
   if (isPass(own)) return { line: own.description ?? 'Passed already', url: own.target_url, published: true };

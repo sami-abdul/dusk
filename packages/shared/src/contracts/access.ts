@@ -23,6 +23,7 @@ export const BROWSER_NAMES = {
   firefox: 'Firefox',
   samsung: 'Samsung Internet',
   home: 'Home Screen',
+  t3: "T3's window",
   other: '',
 } as const;
 export type BrowserKind = keyof typeof BROWSER_NAMES;

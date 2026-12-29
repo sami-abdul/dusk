@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { isInsideT3 } from './inside-t3';
 
 /** How this browser tells of a new card: not at all, with notifications, or with notifications and a sound. */
 export const ALERT_CHOICES = ['off', 'notices', 'sound'] as const;
@@ -10,14 +11,18 @@ export const ALERT_CHOICE_KEY = 'command-inbox-alert-choice';
 let unkept: AlertChoice | null = null;
 const listeners = new Set<() => void>();
 
-/** What was chosen in this browser, in any of its windows. Null as long as nobody chose. */
+/**
+ * What was chosen in this browser, in any of its windows. Null as long as nobody chose. T3's window tells of new cards from
+ * the start, because it needs no yes for that.
+ */
 export function chosenAlerts(): AlertChoice | null {
   if (unkept) return unkept;
+  const unchosen = isInsideT3() ? 'notices' : null;
   try {
     const kept = localStorage.getItem(ALERT_CHOICE_KEY);
-    return ALERT_CHOICES.find((choice) => choice === kept) ?? null;
+    return ALERT_CHOICES.find((choice) => choice === kept) ?? unchosen;
   } catch {
-    return null;
+    return unchosen;
   }
 }
 
