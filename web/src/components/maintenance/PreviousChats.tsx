@@ -1,3 +1,4 @@
+import { BRAND } from '@dusk/shared/brand';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RotateCw, Trash2, Unplug } from 'lucide-react';
 import { CenterState } from '@/components/center-state';
@@ -7,7 +8,7 @@ import { SideLine } from '@/components/side-panel';
 import { Button } from '@/components/ui/button';
 import { Tooltip } from '@/components/ui/tooltip';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
-import { failedWords } from '@/lib/access-api';
+import { failedWords, isAnswer } from '@/lib/access-api';
 import { useAgainWhenBack } from '@/lib/away';
 import { momentWords } from '@/lib/comms-words';
 import { maintenanceApi } from '@/lib/maintenance-api';
@@ -68,13 +69,14 @@ export function PreviousChats({ onGone }: { onGone: () => void }) {
   const hover = useFluidHover(list, { axis: 'y' });
 
   /** One press at a time: two chats cannot both be the open one. */
-  const once = async (refused: string, press: () => Promise<unknown>) => {
+  const once = async (refused: string, press: () => Promise<unknown>, lost?: { title: string; line: string }) => {
     if (busy) return;
     setBusy(true);
     try {
       await press();
     } catch (err) {
-      toast.error(refused, { description: failedWords(err) });
+      if (lost && !isAnswer(err)) toast.error(lost.title, { description: lost.line });
+      else toast.error(refused, { description: failedWords(err) });
     } finally {
       setBusy(false);
     }
@@ -86,7 +88,7 @@ export function PreviousChats({ onGone }: { onGone: () => void }) {
       description: text,
       action: { label: 'Undo', onAction: () => takeBack().catch((err: unknown) => toast.error('The chat was not brought back', { description: failedWords(err) })) },
     });
-  });
+  }, { title: 'No answer came', line: `The list shows whether the chat is gone once ${BRAND.name} answers.` });
 
   if (!rows) {
     return lost ? (

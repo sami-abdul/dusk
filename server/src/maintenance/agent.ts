@@ -193,12 +193,16 @@ export class MaintenanceAgent {
     if (this.talk.knows(id)) return this.chat([id]);
     if (this.talk.isDeleted(chat)) return { refused: DELETED, gone: true };
     const turns = this.talk.turns(chat);
-    const picks = pressed ?? typed(turns, text);
-    // A yes or a no is for the question that it was typed under. That one can be closed by now, and another one can wait there.
-    if (!pressed && yesOrNoIn(text)) {
-      const waits = turns.find(({ answer }) => answer.question?.open)?.answer;
-      if (saw && saw !== waits?.id && turns.some(({ answer }) => answer.id === saw)) return { refused: PRESSED_ELSEWHERE };
-      if (waits && saw !== waits.id) return { refused: waits.task ? UNREAD : UNSEEN };
+    let picks = pressed;
+    const option = pressed ? undefined : yesOrNoIn(text);
+    // A typed yes or no is for the question that it was typed under and for no other, of which more than one can wait here.
+    if (option) {
+      const under = turns.find(({ answer }) => answer.id === saw);
+      if (under && !under.answer.question?.open) return { refused: PRESSED_ELSEWHERE };
+      const waits = turns.findLast(({ answer }) => answer.question?.open);
+      if (!under && waits) return { refused: waits.answer.task ? UNREAD : UNSEEN };
+      // What this agent asked itself needs no plan, which would only have it asked again. To what a plan asked these are words.
+      if (under?.work.proposal) picks = { answer: under.answer.id, option };
     }
     const plan = this.deps.plan();
     const asked = turns.find(({ answer }) => answer.id === picks?.answer) ?? null;
@@ -206,12 +210,12 @@ export class MaintenanceAgent {
     if (picks && !asked && this.talk.turn(picks.answer)) return { refused: OTHER_CHAT };
     // A question that names something hidden by now is not there for the person either.
     const question = asked && this.seen(asked, this.sight())[1].question;
-    const option = question?.open ? question.options.find((one) => one.id === picks!.option) : undefined;
-    if (picks && !option) return { refused: PRESSED_ELSEWHERE };
+    const picked = question?.open ? question.options.find((one) => one.id === picks!.option) : undefined;
+    if (picks && !picked) return { refused: PRESSED_ELSEWHERE };
     // A yes or a no to what this agent asked itself needs no plan.
-    const proposal = option ? asked!.work.proposal : null;
+    const proposal = picked ? asked!.work.proposal : null;
     if (!proposal && plan.state !== 'ready') return { refused: plan.line ?? 'No plan can answer now.' };
-    const goesOn = proposal && option!.id === YES ? proposal : null;
+    const goesOn = proposal && picked!.id === YES ? proposal : null;
     // A page from before the update does not know the task, and only says that there is one.
     if (goesOn && asked!.answer.task && saw !== asked!.answer.id) return { refused: UNREAD };
     const { marks } = this.picture(about);
@@ -220,7 +224,7 @@ export class MaintenanceAgent {
     this.deps.store.transaction(() => {
       for (const turn of turns) {
         if (!turn.answer.question?.open) continue;
-        turn.answer.question = { ...turn.answer.question, open: false, picked: turn.answer.id === picks?.answer ? option!.id : null };
+        turn.answer.question = { ...turn.answer.question, open: false, picked: turn.answer.id === picks?.answer ? picked!.id : null };
         turn.work.proposal = null;
         this.talk.save(turn);
       }
@@ -629,13 +633,6 @@ const yesOrNo = (yes: string): MaintenanceQuestion => ({
 });
 
 const isUnderWay = ({ answer }: Turn) => answer.state === 'waits' || answer.state === 'reading';
-
-/** A yes or a no to what this agent asked itself in this chat, when it was typed and not pressed. A plan would only have it asked again. */
-function typed(turns: readonly Turn[], text: string): MaintenanceSay['picks'] {
-  const asked = turns.find(({ answer, work }) => answer.question?.open && work.proposal);
-  const option = yesOrNoIn(text);
-  return asked && option ? { answer: asked.answer.id, option } : undefined;
-}
 
 const isSameName = (one: string, other: string) => one.trim().toLowerCase() === other.trim().toLowerCase();
 /** What the person's own words can tell of: what they name, what was in front of them, and all that was done for them. */

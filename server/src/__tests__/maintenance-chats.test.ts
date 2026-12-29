@@ -119,6 +119,44 @@ describe('two chats that both ask', () => {
   });
 });
 
+describe('two questions that wait in one chat', () => {
+  /** Both are asked before the first one is answered. */
+  const both = async () => {
+    for (let n = 1; n <= 30; n += 1) card(`Invoice ${n}`);
+    const go: Record<string, () => void> = {};
+    plan = ({ cards, person_writes: words }) => {
+      if (words !== 'Which ones?' && words !== 'Close all') return { say: 'Fine.' };
+      return new Promise((resolve) => {
+        go[words] = () => resolve(words === 'Which ones?'
+          ? { say: 'Those of last week?', options: [{ label: 'Yes', hint: '' }, { label: 'No', hint: '' }] }
+          : { changes: [{ do: 'close', ids: cards.map(({ id }) => id), to: '', text: '', at: '', because: words }] });
+      });
+    };
+    const [first, second] = [await say('Which ones?'), await say('Close all')];
+    for (const [{ id }, words] of [[first, 'Which ones?'], [second, 'Close all']] as const) {
+      await vi.waitFor(() => expect(go[words]).toBeDefined());
+      go[words]();
+      await done(id);
+    }
+    const asked = [await answerTo(first.id), await answerTo(second.id)];
+    expect(asked).toMatchObject([{ question: { open: true } }, { question: { open: true }, text: expect.stringContaining('30 changes') }]);
+    return asked;
+  };
+
+  it('take a yes that was typed under the first one for that one, and close no card', async () => {
+    const [first, batch] = await both();
+    expect((await tell('yes', { saw: first.id })).text).toBe('Fine.');
+    expect(open('Invoice')).toBe(30);
+    expect(await answerTo(batch.to)).toMatchObject({ question: { picked: null } });
+  });
+
+  it('take a no that was typed under the newest one for that one', async () => {
+    const [, batch] = await both();
+    expect((await tell('no', { saw: batch.id })).text).toBe('Nothing was changed.');
+    expect(await answerTo(batch.to)).toMatchObject({ question: { open: false, picked: 'no' } });
+  });
+});
+
 it('begins a new chat without a word lost, keeps no empty one, and opens the one before as it was', async () => {
   const invoice = card('Pay the invoice');
   plan = ({ cards: [{ id }], person_writes: because }) => ({ changes: [{ do: 'close', ids: [id], to: '', text: '', at: '', because }] });

@@ -400,6 +400,25 @@ describe('words and the chat that they were written in', () => {
     expect(stateForTest()).toMatchObject({ text: '', wrote: undefined });
   });
 
+  it.each([
+    ['New chat', 'no', () => startOver()], ['New chat', 'Keep these words here', () => startOver()], ['a row', 'no', () => goTo('two')], ['a row', 'Keep these words here', () => goTo('two')],
+  ])('typed somewhere else after a press on %s stay as they are when that is answered late: %s', async (_what, words, press) => {
+    gives(asks('one', 'w1', 2));
+    openChat();
+    await settled();
+    write('Typed before');
+    let through = () => {};
+    http.mockImplementationOnce(() => new Promise((resolve) => { through = () => resolve(Response.json(chat([], { id: 'two', revision: 3 }))); }));
+    const pressed = press();
+    write('');
+    gives(asks('three', 'w3', 5));
+    await readChat();
+    write(words);
+    through();
+    await pressed;
+    expect(stateForTest()).toMatchObject({ chat: { id: 'three' }, text: words, wrote: { chat: 'three', saw: 'a-w3' } });
+  });
+
   it('keep their place when "New chat" finds that another device opened a talk', async () => {
     gives(asks('one', 'w1', 2));
     openChat();
@@ -562,6 +581,37 @@ describe('words and the chat that they were written in', () => {
     await settled();
     expect(sent()).toHaveLength(2);
     expect(sent()[1]).toEqual(sent()[0]);
+  });
+
+  it('are not told that their chat is gone by a refusal from before it came back', async () => {
+    openChat();
+    await settled();
+    let through = () => {};
+    http.mockImplementationOnce(() => new Promise((resolve) => { through = () => resolve(Response.json({ error: 'Deleted' }, { status: 410 })); }));
+    say('Move it to Lumen.');
+    gives(chat([], { id: 'two', revision: 9 }));
+    const takeBack = await deleteChat('one');
+    await takeBack();
+    http.mockImplementationOnce(takes(10, 'two'));
+    through();
+    await settled();
+    expect(sent()).toHaveLength(2);
+    expect([stateForTest().unsent, said]).toEqual([[], []]);
+  });
+
+  it('can be brought back when only the answer to the deletion was lost', async () => {
+    openChat();
+    await settled();
+    gives(chat([], { id: 'two', revision: 9 }));
+    http.mockImplementationOnce(silence);
+    const takeBack = await deleteChat('one');
+    await takeBack();
+    expect(http.mock.calls.slice(-3).map(([url]) => String(url).split('/').at(-1))).toEqual(['delete', 'delete', 'bring-back']);
+    // A refusal is an answer.
+    http.mockClear();
+    gives(409);
+    await expect(deleteChat('one')).rejects.toThrow();
+    expect(http).toHaveBeenCalledOnce();
   });
 
   it('say once more where they stand when they were refused behind a closed panel and another chat is open by then', async () => {

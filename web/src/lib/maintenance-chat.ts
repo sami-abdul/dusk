@@ -354,8 +354,9 @@ function hurry(): void {
 /** One try. False when no answer came, so the same words are next again. The same ID never does anything twice. */
 async function bring(words: Unsent, chat: string): Promise<boolean> {
   const { id, text, about, picks, saw } = words;
+  const since = Date.now();
   asked.add(id);
-  change(id, { since: Date.now() });
+  change(id, { since });
   try {
     const thing = about && { kind: about.kind, id: about.id, ...(about.within && { within: about.within }) };
     take(await maintenanceApi.say({ chat, id, text, about: thing, ...(picks && { picks }), ...(saw && { saw }), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }));
@@ -364,8 +365,8 @@ async function bring(words: Unsent, chat: string): Promise<boolean> {
     // Whoever is not let in is asked to sign in, and that says nothing of the words.
     const refused = isAnswer(err) && status !== 401;
     const gone = refused && status === 410;
-    // They went with their chat, which the person deleted here meanwhile.
-    if (!now().unsent.some((one) => one.id === id)) return true;
+    // They went with their chat, which the person deleted here meanwhile. Undo can have put them back since, and they go out anew.
+    if (!now().unsent.some((one) => one.id === id && one.since === since)) return true;
     change(id, { since: undefined, ...(gone && { gone }), ...(status !== 401 && { stopped: refused, mayHaveArrived: !refused, reason: refused ? err.message : replyFailure(err).error }) });
     if (refused && !(state.open && !state.listing && isHere(now().unsent.find((one) => one.id === id) ?? words, state.chat))) {
       const say = () => toast.error('Your message was not sent', { id: NOTE, description: err.message, action: { label: 'Open', onAction: () => (gone ? openChat() : showChat(chat)) } });
@@ -446,23 +447,26 @@ async function opened(request: Promise<MaintenanceChat>): Promise<MaintenanceCha
 
 /**
  * The person went to this chat themselves, and what stands in the box comes along. A yes or a no does not: it was for a question
- * of the chat before. Another chat can be open again by now, so this one is named by the press and not by what is open.
+ * of the chat before. Another chat can be open again by now, so this one is named by the press and not by what is open. What was
+ * typed somewhere else after the press stays as it is. `then` is where the box stood at the press.
  */
-function arrive(chat: string): void {
+function arrive(chat: string, then: Place | undefined): void {
   const { text, wrote } = now();
-  const isMoved = text !== '' && wrote?.chat !== chat;
+  const isMoved = text !== '' && wrote?.chat !== chat && wrote?.chat === then?.chat && wrote?.saw === then?.saw;
   set({ listing: false, ...(isMoved && (yesOrNoIn(text) ? { text: '', wrote: undefined, held: undefined } : { wrote: { chat } })) });
 }
 
 export async function startOver(): Promise<void> {
-  const { id, messages } = await opened(maintenanceApi.startOver(now().chat?.id ?? ''));
+  const { chat, wrote } = now();
+  const { id, messages } = await opened(maintenanceApi.startOver(chat?.id ?? ''));
   // Another device was quicker and opened one with a talk in it. The person did not ask for that one, so their words stay where they were.
   if (messages.length) set({ listing: false });
-  else arrive(id);
+  else arrive(id, wrote);
 }
 
 /** Opens a chat, here and on every device. */
 export async function goTo(chat: string): Promise<void> {
+  const { wrote } = now();
   try {
     if (now().chat?.id !== chat) await opened(maintenanceApi.open(chat));
   } catch (err) {
@@ -470,12 +474,16 @@ export async function goTo(chat: string): Promise<void> {
     if (err instanceof ApiError && err.status === 410) set({ unsent: now().unsent.map((one) => (one.chat === chat ? { ...one, gone: true, stopped: true, reason: err.message } : one)) });
     throw err;
   }
-  arrive(chat);
+  arrive(chat, wrote);
 }
 
 /** Deletes a chat with what was not sent in it, or is on its way. Resolves with how to take that back. */
 export async function deleteChat(chat: string): Promise<() => Promise<void>> {
-  const answer = await maintenanceApi.remove(chat);
+  // When only the answer was lost, the server takes the second one as done. The person needs the way back.
+  const answer = await maintenanceApi.remove(chat).catch((err: unknown) => {
+    if (isAnswer(err)) throw err;
+    return maintenanceApi.remove(chat);
+  });
   const ofIt = now().unsent.filter((one) => one.chat === chat)
     // One that was refused because the chat was being deleted has no such reason any more once it is back.
     .map((one) => ({ ...one, ...(one.gone && { reason: undefined }), gone: undefined, since: undefined, mayHaveArrived: one.mayHaveArrived || one.since !== undefined }));

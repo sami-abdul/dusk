@@ -163,6 +163,20 @@ describe('the chat with the maintenance agent', () => {
     expect(http.mock.calls.filter(([, init]) => init?.method === 'POST')).toMatchObject([['/api/maintenance/delete', { body: '{"chat":"c"}' }]]);
   });
 
+  it('does not say that a chat was not deleted when no answer came', async () => {
+    const told = vi.spyOn(toast, 'error').mockReturnValue('id');
+    gives(chat([], { previous: true }));
+    openChat();
+    await show();
+    answers = [() => Response.json({ revision: 2, chats: [{ id: 'c', text: 'Hide both', at: '2026-12-21T09:00:00.000Z', state: null }] })];
+    const list = await mount(() => PreviousChats({ onGone: () => undefined }));
+    await settle();
+    answers = [() => { throw new TypeError('Failed to fetch'); }];
+    await click(byAttr(list.view(), 'data-maintenance-delete'));
+    await settle();
+    expect(told.mock.calls).toEqual([['No answer came', { description: 'The list shows whether the chat is gone once Dusk answers.' }]]);
+  });
+
   it('leads from the list back to the chat with Escape, and closes with the next one', async () => {
     gives(chat([], { previous: true }));
     openChat();
