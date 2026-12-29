@@ -15,7 +15,7 @@ const NEEDS_NIGHTLY = { 'nightly-linux.yml': /^T3-Code-Nightly-x86_64\.AppImage$
 const commits = versionsIn(execFileSync('git', ['ls-remote', '--tags', `https://github.com/${T3}.git`], { encoding: 'utf8', maxBuffer: 1e8, timeout: 60_000 }));
 const gh = ours();
 const list = readList(await listNow(gh, await gh.release()));
-const parts = await fingerprint();
+const parts = fingerprint();
 
 const has = new Set(list.builds.map((one) => one.t3));
 async function isOut(version) {

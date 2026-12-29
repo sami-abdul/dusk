@@ -1,132 +1,208 @@
 /*
- * Added to T3 Code's interface by the command `inside-t3.sh`. It is no part of T3 Code. That command fills in
- * the words between two @.
+ * Added to T3 Code's interface. It is no part of T3 Code. `scripts/lib/inside-t3-pieces.mjs` fills in the words
+ * between two @.
  */
-import { useNavigate } from "@tanstack/react-router";
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { type ComponentType, type ReactNode, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import { isElectron } from "../env";
+import {
+  begin,
+  BUILT_FOR,
+  COMPANION,
+  current,
+  goTo,
+  NOTICE_MS,
+  openCompanion,
+  type Place,
+  showIn,
+  showNoticesWith,
+  subscribe,
+  tryAddress,
+  tryAgain,
+} from "./companion-link";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
+import { Input } from "./ui/input";
 import { SidebarInset } from "./ui/sidebar";
+import { toastManager } from "./ui/toast";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 
-export const COMPANION = "@NAME@";
-const ADDRESS = "@ADDRESS@";
-const MARK = "@MARK@";
+export { COMPANION, openCompanion };
+
+const SOURCE = "@SOURCE@";
+const T3_SOURCE = "https://github.com/pingdotgg/t3code/tree/@COMMIT@";
 
 export function CompanionMark() {
-  return <img alt="" className="size-4" src={MARK} />;
+  return <img alt="" className="size-4 shrink-0" src="/companion.svg" />;
 }
 
-/** Whether it said that it is there. A frame that shows the browser's own error looks loaded from here. */
-let state: "opening" | "here" | "silent" = "opening";
-const readers = new Set<() => void>();
-const become = (next: typeof state) => {
-  state = next;
-  for (const reader of readers) reader();
-};
-const subscribe = (reader: () => void) => {
-  readers.add(reader);
-  return () => void readers.delete(reader);
-};
+const useNow = () => useSyncExternalStore(subscribe, current);
 
-/**
- * One frame for as long as this window lives. It waits out of sight while T3 shows another page, so what a
- * person typed, opened or scrolled to is there when they come back.
- */
-let frame: HTMLIFrameElement | undefined;
-let outOfSight: HTMLElement;
-let openThread: (environmentId: string, threadId: string) => void = () => {};
-let patience: number | undefined;
-/** Whether the page that was loaded last said that it is there. Another one opens no threads. */
-let answered = false;
+showNoticesWith((notice, open, gone) => {
+  const toast = toastManager.add({
+    type: "info",
+    title: notice.title,
+    description: notice.text,
+    timeout: 0,
+    onRemove: gone,
+    data: { dismissAfterVisibleMs: NOTICE_MS, hideCopyButton: true, leadingIcon: <CompanionMark /> },
+    actionProps: { children: "Open", onClick: open },
+  });
+  return () => toastManager.close(toast);
+});
 
-function waitForIt(ms: number) {
-  window.clearTimeout(patience);
-  patience = window.setTimeout(() => become("silent"), ms);
+// After T3's own start: once its page is loaded and has nothing more to do.
+const beginSoon = () => void window.requestIdleCallback(() => void begin(), { timeout: 5_000 });
+if (document.readyState === "complete") beginSoon();
+else window.addEventListener("load", beginSoon, { once: true });
+
+/** The entry in the side bar. `item` is T3's own kind of entry there. */
+export function CompanionEntry({
+  item: Item,
+  leave,
+}: {
+  readonly item: ComponentType<{ icon: ReactNode; label: string; onClick: () => void }>;
+  readonly leave: () => void;
+}) {
+  const { count } = useNow();
+  const waits = count === 1 ? "1 request waits" : `${count} requests wait`;
+  return (
+    <Item
+      icon={
+        <>
+          <CompanionMark />
+          {count > 0 ? (
+            <span
+              aria-hidden
+              className="absolute top-0 right-0 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-3xs font-semibold text-primary-foreground tabular-nums ring-2 ring-sidebar"
+              data-companion-count
+            >
+              {count > 99 ? "99+" : count}
+            </span>
+          ) : null}
+        </>
+      }
+      label={count > 0 ? `${COMPANION}, ${waits}` : COMPANION}
+      onClick={() => {
+        leave();
+        openCompanion();
+      }}
+    />
+  );
 }
 
-/** Asks what the frame holds now. The browser's own error page says nothing. */
-function ask() {
-  answered = false;
-  waitForIt(3_000);
-  frame!.contentWindow?.postMessage({ type: "command-inbox:there" }, ADDRESS);
+function PlaceTab({ place }: { readonly place: Place }) {
+  const tab = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (place.here) tab.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [place.here]);
+  return (
+    <span className="shrink-0" ref={tab}>
+      <Button
+        aria-current={place.here ? "page" : undefined}
+        onClick={() => goTo(place.id)}
+        size="sm"
+        variant={place.here ? "secondary" : "ghost"}
+      >
+        {place.name}
+        {place.count > 0 ? (
+          <span className="text-xs text-muted-foreground tabular-nums">{place.count > 99 ? "99+" : place.count}</span>
+        ) : null}
+      </Button>
+    </span>
+  );
 }
 
-function load() {
-  answered = false;
-  become("opening");
-  waitForIt(15_000);
-  frame!.src = ADDRESS;
-}
-
-function hear({ data, origin, source }: MessageEvent) {
-  if (source !== frame?.contentWindow || origin !== ADDRESS) return;
-  if (data?.type === "command-inbox:here") {
-    window.clearTimeout(patience);
-    answered = true;
-    become("here");
-  } else if (answered && data?.type === "command-inbox:thread") {
-    const { machine, thread } = data;
-    if (typeof machine === "string" && typeof thread === "string") openThread(machine, thread);
-  }
-}
-
-function theFrame() {
-  if (frame) return frame;
-  outOfSight = document.body.appendChild(document.createElement("div"));
-  outOfSight.hidden = true;
-  frame = document.createElement("iframe");
-  frame.title = COMPANION;
-  frame.allow = "microphone; clipboard-write; fullscreen";
-  frame.className = "min-h-0 w-full flex-1 border-0";
-  window.addEventListener("message", hear);
-  outOfSight.append(frame);
-  frame.addEventListener("load", ask);
-  load();
-  return frame;
-}
-
-/** Moves the frame without loading it again. */
-function moveInto(place: HTMLElement) {
-  if (theFrame().parentNode !== place) place.moveBefore(theFrame(), null);
+function NoAnswer() {
+  const { address, problem, trying } = useNow();
+  return (
+    <Empty className="absolute inset-0 z-10 bg-background">
+      <EmptyHeader>
+        <EmptyTitle>{COMPANION} does not answer</EmptyTitle>
+        <EmptyDescription>
+          Nothing came from {address}. Start {COMPANION} there or bring it up to date. This page opens by itself then.
+        </EmptyDescription>
+      </EmptyHeader>
+      <EmptyContent>
+        <Button disabled={trying} onClick={tryAgain}>
+          {trying ? "Trying…" : "Try again"}
+        </Button>
+        <form
+          className="flex w-full flex-col gap-2 text-left"
+          onSubmit={(event) => {
+            event.preventDefault();
+            tryAddress(String(new FormData(event.currentTarget).get("address") ?? ""));
+          }}
+        >
+          <label className="text-sm font-medium" htmlFor="companion-address">
+            {COMPANION} at another address
+          </label>
+          <span className="flex gap-2">
+            <Input
+              autoComplete="off"
+              className="flex-1"
+              id="companion-address"
+              name="address"
+              placeholder="https://"
+              spellCheck={false}
+            />
+            <Button disabled={trying} type="submit" variant="outline">
+              Use it
+            </Button>
+          </span>
+          <span className="min-h-5 text-sm text-destructive-foreground" role="alert">
+            {problem}
+          </span>
+        </form>
+        <p className="text-sm text-muted-foreground">
+          No {COMPANION} yet?{" "}
+          <a className="underline underline-offset-2" href={SOURCE} rel="noreferrer noopener" target="_blank">
+            Get it here
+          </a>
+          .
+        </p>
+      </EmptyContent>
+    </Empty>
+  );
 }
 
 export function CompanionPage() {
   const place = useRef<HTMLDivElement>(null);
-  const navigate = useNavigate();
-  const now = useSyncExternalStore(subscribe, () => state);
-
-  useLayoutEffect(() => {
-    openThread = (environmentId, threadId) =>
-      void navigate({ to: "/threads/$environmentId/$threadId", params: { environmentId, threadId } });
-  }, [navigate]);
-  useLayoutEffect(() => {
-    moveInto(place.current!);
-    return () => moveInto(outOfSight);
-  }, []);
-
+  const { page, places } = useNow();
+  useLayoutEffect(() => showIn(place.current!), []);
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <WorkspacePageHeader electron={isElectron} className="border-b text-sm font-medium">
-        <h1>{COMPANION}</h1>
+        <h1 className={places.length > 0 ? "sr-only" : undefined}>{COMPANION}</h1>
+        {places.length > 0 ? (
+          <nav
+            aria-label={COMPANION}
+            className="flex min-w-0 items-center gap-0.5 overflow-x-auto [-webkit-app-region:no-drag] [scrollbar-width:none]"
+          >
+            {places.map((one) => (
+              <PlaceTab key={one.id} place={one} />
+            ))}
+          </nav>
+        ) : null}
       </WorkspacePageHeader>
       <div className="relative flex min-h-0 flex-1 flex-col" ref={place}>
-        {now === "silent" ? (
-          <Empty className="absolute inset-0 z-10 bg-background">
-            <EmptyHeader>
-              <EmptyTitle>{COMPANION} does not answer</EmptyTitle>
-              <EmptyDescription>
-                Nothing came from {ADDRESS}. Start {COMPANION} or bring it up to date, then try again.
-              </EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent>
-              <Button onClick={load}>Try again</Button>
-            </EmptyContent>
-          </Empty>
-        ) : null}
+        {page === "silent" ? <NoAnswer /> : null}
       </div>
     </SidebarInset>
+  );
+}
+
+/** Below Settings > About: what this is, and what it is not. */
+export function CompanionNote() {
+  const link = (href: string, words: string) => (
+    <a className="underline underline-offset-2" href={href} rel="noreferrer noopener" target="_blank">
+      {words}
+    </a>
+  );
+  return (
+    <p className="shrink-0 border-t px-6 py-3 text-center text-xs text-muted-foreground" data-companion-note>
+      This interface is {COMPANION}. It is unofficial, and not affiliated with, endorsed by or maintained by T3 Tools, Inc.
+      Built from {link(T3_SOURCE, `the source of T3 Code ${BUILT_FOR}`)}. {link(SOURCE, `Source of ${COMPANION}`)}.
+    </p>
   );
 }

@@ -1,14 +1,13 @@
 /** `scripts/inside-t3.sh`: T3 Code's own interface with one more entry, for the window of its desktop app. */
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { build, envFor, fetchSource, gitIn, T3 } from './inside-t3-build.mjs';
 import { alone, buildIn, checkBuilds, checkSource, claim, isOurs, placesIn, publish, settle } from './inside-t3-folder.mjs';
-import { NEW_FILES, OWN, PIECES, putIn, wordsFor } from './inside-t3-pieces.mjs';
+import { fingerprint, OWN, putIn, wordsFor } from './inside-t3-pieces.mjs';
 import { roomProblem } from './make.mjs';
-import { again, APP, CODE, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
+import { again, APP, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
 import { address } from './settings.mjs';
 import { find, run, tail } from './shell.mjs';
 import { helpOf, main, options, say, step, Stop, stopped } from './talk.mjs';
@@ -101,8 +100,8 @@ async function make(given) {
 /** Builds for one version of T3, unless that build is there already. */
 async function buildFor(p, { app, version }, url, anyway) {
   const tag = `v${version}`;
-  const words = await wordsFor(url);
-  const added = crypto.createHash('sha256').update(JSON.stringify([words, PIECES, ...Object.keys(NEW_FILES).map((name) => fs.readFileSync(path.join(CODE, 'scripts', 'inside-t3', name), 'utf8'))])).digest('hex');
+  // The address is no part of the build. It lies beside it.
+  const added = `${fingerprint()} ${url}`;
   const before = buildIn(p);
   const kept = before ? ` Your build for ${before.version} is as it was.` : '';
 
@@ -122,9 +121,11 @@ async function buildFor(p, { app, version }, url, anyway) {
     if (!fs.existsSync(path.join(p.source, 'apps/desktop/src/app/DesktopCustomFrontend.ts'))) {
       throw new Stop(`T3 Code ${version} cannot use an interface of your own yet. That came with 0.1.16. Update T3 Code, then run this again:${again()}`);
     }
-    const misfit = putIn(p.source, words);
+    const misfit = putIn(p.source, wordsFor({ version, commit }));
     if (misfit) throw new Stop(`The entry does not fit T3 Code ${version}: ${misfit}.${kept || ' Nothing was built.'}`);
-    publish(p, await build(p.source, version, env), { version, commit, added });
+    const made = await build(p.source, version, env);
+    fs.writeFileSync(path.join(made, 'companion.json'), JSON.stringify({ address: url }));
+    publish(p, made, { version, commit, added });
   } catch (err) {
     if (err instanceof Stop) throw err;
     let where = '';

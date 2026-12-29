@@ -38,7 +38,7 @@ try {
   const commit = await step(`Fetching T3 Code ${t3}`, () => fetchSource(p, `v${t3}`, git));
   const seconds = (await git('log', '-1', '--format=%ct')).trim();
   if (!fs.existsSync(path.join(p.source, 'apps/desktop/src/app/DesktopCustomFrontend.ts'))) throw new Misfit('This version takes no interface of your own yet.');
-  const misfit = putIn(p.source, await wordsFor({ version: t3, commit }));
+  const misfit = putIn(p.source, wordsFor({ version: t3, commit }));
   if (misfit) throw new Misfit(`The entry has no place: ${misfit}.`);
   const made = await build(p.source, t3, env);
 
