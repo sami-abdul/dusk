@@ -33,12 +33,28 @@ class FakeElement extends EventTarget {
   children: FakeElement[] = [];
   contentWindow = { postMessage: (words: { type: string }, to: string) => void said.push({ ...words, to }), location: { replace: (address: string) => { this.src = address; } } };
   focused = 0;
+  style: Record<string, string> = {};
+  isConnected = true;
+  inert = false;
   constructor(readonly name: string) { super(); if (name === 'iframe') frames.push(this); }
   append(child: FakeElement) { this.children.push(child); }
   appendChild(child: FakeElement) { this.append(child); return child; }
   moveBefore(child: FakeElement) { this.append(child); }
-  focus() { this.focused++; }
+  /** As a browser does: the window hears of it, and that it lost the keyboard to a frame. */
+  focus() {
+    this.focused++;
+    active = this;
+    page.dispatchEvent(this.name === 'iframe' ? new Event('blur') : about(new Event('focusin'), this));
+  }
+  blur() { if (active === this) active = null; }
+  closest(names: string) { return names.split(', ').includes(this.name) || (names === '[inert]' && this.inert) ? this : null; }
 }
+/** What has the keyboard. Nothing of its own means the body. */
+let active: FakeElement | null = null;
+const about = (event: Event, target: FakeElement) => Object.defineProperty(event, 'target', { value: target });
+const key = (name: string) => void page.dispatchEvent(Object.assign(new Event('keydown'), { key: name }));
+const point = (pointerType = 'mouse') => void page.dispatchEvent(Object.assign(new Event('pointerdown'), { pointerType }));
+const move = (movementX: number) => void page.dispatchEvent(Object.assign(new Event('pointermove'), { movementX, movementY: 0 }));
 let frames: FakeElement[] = [];
 let classes = new Set<string>();
 let classChanged = () => {};
@@ -68,13 +84,15 @@ beforeEach(async () => {
   [said, shown, onSystem, revealed, front, beside, platform] = [[], [], [], 0, true, null, 'linux'];
   [frames, classes, kept, location] = [[], new Set(), new Map(), { hash: '' }];
   FakeNotice.permission = 'granted';
+  active = null;
   page = Object.assign(new EventTarget(), {
-    location, setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args), clearTimeout: (id: number) => clearTimeout(id), focus: () => {},
+    location, setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args), clearTimeout: (id: number) => clearTimeout(id), focus: () => { page.dispatchEvent(new Event('focus')); },
     desktopBridge: { getClientPlatform: () => platform, revealWindow: async () => void revealed++ },
   });
   vi.stubGlobal('window', page);
+  const body = new FakeElement('body');
   vi.stubGlobal('document', {
-    visibilityState: 'visible', hasFocus: () => front, body: new FakeElement('body'), createElement: (name: string) => new FakeElement(name),
+    visibilityState: 'visible', hasFocus: () => front, body, get activeElement() { return active ?? body; }, querySelectorAll: () => frames, createElement: (name: string) => new FakeElement(name),
     documentElement: { classList: { contains: (name: string) => classes.has(name) } },
   });
   vi.stubGlobal('MutationObserver', class { constructor(callback: () => void) { classChanged = callback; } observe() {} });
@@ -227,9 +245,9 @@ describe('What the two sides say', () => {
 
   it('lets the page at the address in use take the microphone, the clipboard and the whole screen', async () => {
     await start();
-    expect(frame().allow).toBe(`microphone ${USUAL}; clipboard-write ${USUAL}; fullscreen ${USUAL}`);
+    expect(frame().allow).toBe(`microphone ${USUAL}; clipboard-write ${USUAL}; fullscreen ${USUAL}; focus-without-user-activation 'none'`);
     link.tryAddress('http://[::1]:8470');
-    expect(frame().allow).toBe('microphone *; clipboard-write *; fullscreen *');
+    expect(frame().allow).toBe("microphone *; clipboard-write *; fullscreen *; focus-without-user-activation 'none'");
   });
 
   it('tells the versions of T3 again when they change', async () => {
@@ -263,6 +281,9 @@ describe('What the two sides say', () => {
     expect(link.current().count).toBe(3);
     expect(location.hash).toBe('');
     here();
+    hear('thread', { machine: 'laptop', thread: 'one' });
+    expect(location.hash).toBe('');
+    await show();
     hear('thread', { machine: 'laptop', thread: 'a/b' });
     expect(location.hash).toBe('#/threads/laptop/a%2Fb');
   });
@@ -298,6 +319,195 @@ describe('What the two sides say', () => {
     expect(places[2]).toEqual({ id: '1', name: 'Place 1', count: 1, here: true });
     link.goTo('1');
     expect(sayings('go')).toEqual([expect.objectContaining({ place: '1' })]);
+  });
+});
+
+describe('The keyboard', () => {
+  /** The page that says that nothing answers, with the person in its field or not. */
+  const silent = async () => {
+    await start();
+    await show();
+    await wait(15_000);
+    expect(link.current().page).toBe('silent');
+    const field = { has: false };
+    link.holdWhile(() => field.has);
+    return field;
+  };
+
+  it('stays in T3 when the page comes by itself', async () => {
+    await start();
+    await show();
+    await wait(15_000);
+    expect(link.current().page).toBe('silent');
+    here();
+    expect(frame().focused).toBe(0);
+    expect(link.current()).toMatchObject({ page: 'here', held: false });
+    expect(frame().style.display).toBe('');
+  });
+
+  it('leaves the person at the address field when the page answers again, until they open it or are done', async () => {
+    const field = await silent();
+    field.has = true;
+    for (let i = 0; i < 2; i++) {
+      here();
+      expect(link.current()).toMatchObject({ page: 'here', held: true });
+      expect([frame().style.display, sayings('shown').at(-1)!.shown, frame().focused]).toEqual(['none', false, 0]);
+    }
+    link.letGo();
+    expect(link.current().held).toBe(true);
+    link.press();
+    expect(link.current().held).toBe(false);
+    expect([frame().style.display, sayings('shown').at(-1)!.shown, frame().focused]).toEqual(['', true, 1]);
+    loaded();
+    await wait(3_000);
+    here();
+    expect(link.current().held).toBe(true);
+    field.has = false;
+    link.letGo();
+    expect(link.current().held).toBe(false);
+    expect(frame().focused).toBe(1);
+  });
+
+  it('goes to the page after a press for it, unless the person did something else in T3 since', async () => {
+    for (const [ask, since, gets] of [
+      [() => link.tryAgain(), () => {}, 1], [() => link.tryAgain(), () => key('h'), 0], [() => link.tryAgain(), () => point(), 0],
+      [() => link.tryAddress('https://dusk.example'), () => {}, 1], [() => link.tryAddress('https://dusk.example'), () => key('h'), 0],
+      [() => link.openCompanion(), () => {}, 1], [() => link.openCompanion(), () => new FakeElement('input').focus(), 0],
+    ] as const) {
+      vi.resetModules();
+      link = await import('../../../../scripts/inside-t3/companion-link');
+      const field = await silent();
+      point();
+      ask();
+      since();
+      await wait(0);
+      field.has = !gets;
+      here();
+      expect(frame().focused, `${ask} ${since}`).toBe(gets);
+    }
+  });
+
+  it('does not go to the page long after a press that led to nothing', async () => {
+    const field = await silent();
+    link.tryAddress('https://dusk.example');
+    await wait(15_000);
+    field.has = true;
+    here();
+    expect(link.current()).toMatchObject({ address: USUAL, held: true });
+    expect(frame().focused).toBe(0);
+  });
+
+  it('is taken back from a page that takes it by itself', async () => {
+    await start();
+    here();
+    const field = new FakeElement('input');
+    field.focus();
+    frame().focus();
+    expect(active).toBe(field);
+    await show();
+    frame().focus();
+    expect(active).toBe(field);
+    active = null;
+    page.dispatchEvent(new Event('focusout'));
+    await wait(0);
+    frame().focus();
+    expect(active).toBe(null);
+  });
+
+  it('is taken back also when T3\'s document does not see that the page took it', async () => {
+    await start();
+    here();
+    const field = new FakeElement('input');
+    field.focus();
+    page.dispatchEvent(new Event('blur'));
+    expect(field.focused).toBe(2);
+    front = false;
+    page.dispatchEvent(new Event('blur'));
+    expect(field.focused).toBe(2);
+  });
+
+  it('is taken back while the mouse rests on the page, in the middle of a word and from a dialog', async () => {
+    await start();
+    here();
+    await show();
+    const field = new FakeElement('input');
+    field.focus();
+    frame().dispatchEvent(new Event('pointerenter'));
+    key('h');
+    frame().focus();
+    expect(active).toBe(field);
+    const palette = new FakeElement('[role=dialog]');
+    palette.focus();
+    await wait(1_000);
+    frame().focus();
+    expect(active).toBe(palette);
+    field.focus();
+    frame().focus();
+    expect(active).toBe(frame());
+  });
+
+  it('is left to the page after a press in it, with a finger too, and after the Tab key', async () => {
+    await start();
+    here();
+    const { leave } = await show();
+    const field = new FakeElement('input');
+    for (const by of [() => frame().dispatchEvent(new Event('pointerenter')), () => point('touch'), () => key('Tab')]) {
+      field.focus();
+      by();
+      frame().focus();
+      expect(active, `${by}`).toBe(frame());
+      frame().dispatchEvent(new Event('pointerleave'));
+      point();
+    }
+    leave();
+    expect(active).toBe(field);
+  });
+
+  it('is left to the page after a press soon after a key only when the mouse moved in between', async () => {
+    await start();
+    here();
+    await show();
+    const field = new FakeElement('input');
+    field.focus();
+    frame().dispatchEvent(new Event('pointerenter'));
+    move(4);
+    key('h');
+    move(0);
+    frame().focus();
+    expect(active).toBe(field);
+    move(4);
+    frame().focus();
+    expect(active).toBe(frame());
+  });
+
+  it('is taken back from a page that lies behind the open palette, wherever the mouse was', async () => {
+    await start();
+    here();
+    await show();
+    frame().dispatchEvent(new Event('pointerenter'));
+    const search = new FakeElement('button');
+    search.focus();
+    frame().inert = true;
+    frame().focus();
+    expect(active).toBe(search);
+    frame().inert = false;
+    frame().focus();
+    expect(active).toBe(frame());
+  });
+
+  it('waits for the command palette to close', async () => {
+    await start();
+    here();
+    const palette = new FakeElement('input');
+    palette.focus();
+    key('Enter');
+    link.openCompanion();
+    await show();
+    expect(active).toBe(palette);
+    active = null;
+    page.dispatchEvent(new Event('focusout'));
+    await wait(0);
+    expect(active).toBe(frame());
   });
 });
 
@@ -337,6 +547,8 @@ describe('Notices', () => {
     [front, FakeNotice.permission] = [false, 'denied'];
     notice();
     expect([shown.length, onSystem.length]).toEqual([1, 0]);
+    shown[0].open();
+    expect(revealed).toBe(1);
   });
 
   it('shows none while the page is on the screen in front, and one of the system when T3 is behind', async () => {
@@ -345,9 +557,25 @@ describe('Notices', () => {
     await show();
     notice();
     expect([shown.length, onSystem.length]).toEqual([0, 0]);
+    expect(sayings('yours')).toEqual([expect.objectContaining({ id: 'n1', to: USUAL })]);
     front = false;
     notice();
     expect([shown.length, onSystem.length]).toEqual([0, 1]);
+  });
+
+  it('leaves to the page only what the page alone is in the way of', async () => {
+    await start();
+    here();
+    notice('elsewhere');
+    await show();
+    front = false;
+    for (const id of ['a', 'a', 'b', 'c', 'no room']) notice(id);
+    front = true;
+    notice('a');
+    notice('wrong', { title: '' });
+    expect(sayings('yours')).toEqual([]);
+    notice('d');
+    expect(sayings('yours').map((one) => one.id)).toEqual(['d']);
   });
 
   it('takes it away when the request is dealt with, when nothing waits, and when the person opens the page', async () => {
@@ -360,6 +588,7 @@ describe('Notices', () => {
     expect(shown.map((one) => one.away)).toEqual([true, false]);
     hear('count', { open: 0 });
     expect(shown[1].away).toBe(true);
+    await wait(1_000);
     front = false;
     notice('c');
     hear('gone', { id: 'c' });
@@ -401,15 +630,66 @@ describe('Notices', () => {
     expect(onSystem[0].away).toBe(true);
   });
 
-  it('takes the notices of a page away when another one is loaded, which cannot say that they are dealt with', async () => {
+  it('leaves the notices when the same page is loaded again, and takes them away when one at another address answers', async () => {
     await start();
     here();
     front = false;
-    notice();
+    notice('a');
+    notice('b');
     loaded();
     here();
     hear('count', { open: 1 });
-    expect(onSystem[0].away).toBe(true);
+    hear('gone', { id: 'a' });
+    expect(onSystem.map((one) => one.away)).toEqual([true, false]);
+    link.tryAddress('https://dusk.example');
+    loaded();
+    expect(onSystem[1].away).toBe(false);
+    here();
+    expect(onSystem[1].away).toBe(true);
+  });
+
+  it('shows at most three of T3\'s own at a time, and forgets the others', async () => {
+    await start();
+    here();
+    for (let n = 0; n < 1_000; n++) notice(`${n}`);
+    expect(shown).toHaveLength(3);
+    hear('gone', { id: '1' });
+    await wait(1_000);
+    expect(shown).toHaveLength(3);
+    notice('new');
+    notice('newer');
+    expect(shown.map((one) => one.away)).toEqual([false, true, false, false]);
+  });
+
+  it('gives the system at most three in ten seconds, and a later one shows however many it still has', async () => {
+    for (const [on, browser] of [['darwin', 'MacIntel'], ['win32', 'Win32'], ['linux', 'Linux x86_64']]) {
+      platform = on;
+      vi.stubGlobal('navigator', { platform: browser });
+      vi.resetModules();
+      onSystem = [];
+      link = await import('../../../../scripts/inside-t3/companion-link');
+      await start();
+      here();
+      front = false;
+      for (let n = 0; n < 1_000; n++) notice(`${n}`);
+      expect(onSystem, on).toHaveLength(3);
+      await wait(9_000);
+      notice('too soon');
+      expect(onSystem, on).toHaveLength(3);
+      await wait(2_000);
+      notice('later');
+      expect(onSystem.map((one) => one.away), on).toEqual([false, false, false, false]);
+    }
+  });
+
+  it('does not show a thousand that go as fast as they come', async () => {
+    await start();
+    here();
+    for (let n = 0; n < 1_000; n++) {
+      notice(`${n}`);
+      hear('gone', { id: `${n}` });
+    }
+    expect(shown).toHaveLength(3);
   });
 
   it('takes T3\'s own away on return to the page where the system allows none', async () => {
