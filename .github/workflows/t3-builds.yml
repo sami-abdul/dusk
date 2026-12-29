@@ -9,21 +9,11 @@ name: t3 builds
 run-name: ${{ inputs.versions && format('t3 builds of {0}', inputs.versions) || 't3 builds' }}
 
 on:
+  # GitHub starts this hours late or not at all, so every push looks too.
   schedule:
     - cron: '11,41 * * * *'
   push:
     branches: [main]
-    # What goes into T3's interface, and how it is built.
-    paths:
-      - .github/workflows/t3-build.yml
-      - .github/workflows/t3-builds.yml
-      - packages/shared/src/brand.ts
-      - scripts/inside-t3/**
-      - scripts/lib/inside-t3-build.mjs
-      - scripts/lib/inside-t3-models.mjs
-      - scripts/lib/inside-t3-pieces.mjs
-      - scripts/t3-builds/**
-      - web/public/icon-*.png
   workflow_dispatch:
     inputs:
       versions:

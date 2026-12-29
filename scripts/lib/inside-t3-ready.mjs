@@ -25,8 +25,8 @@ const ARCHIVE = new RegExp(`^${PREFIX}\\d+\\.\\d+\\.\\d+(-[\\w.]+)?-\\d+\\.tar\\
 export const LISTING = `${FROM}/${NAME}.json`;
 /** An answer that brings nothing new for this long is dead. */
 const SILENT_MS = 30_000;
-/** While a new list takes the place of the one before, GitHub has none for a moment. */
-const LIST_AGAIN_MS = 4_000;
+/** While a new list takes the place of the one before, GitHub has none for some seconds. So it is asked again after each of these. A test waits less. */
+const LIST_AGAIN_MS = (process.env.COMMAND_INBOX_T3_LIST_AGAIN_MS || '2000,4000,8000,15000').split(',').map(Number);
 /** Far more than a build needs. What is larger is none. */
 const MOST = { list: 5e6, packed: 200e6, unpacked: 1e9, files: 20_000 };
 /** What a build needs on the disk for each byte of its archive, at most. */
@@ -92,14 +92,16 @@ async function fetchFile(name, most, take) {
 
 /** The list as it is now. It is kept, so that a fetched build can go in place without the network. */
 export async function fetchList(p) {
-  let parts = [];
-  const take = (part) => parts.push(part);
-  await fetchFile(LIST, MOST.list, take).catch(async (err) => {
-    if (err.why !== 'none') throw err;
-    parts = [];
-    await delay(LIST_AGAIN_MS, undefined, { signal: stopped }).catch(() => { throw stopped.reason; });
-    await fetchFile(LIST, MOST.list, take);
-  });
+  const parts = [];
+  for (const wait of [...LIST_AGAIN_MS, null]) {
+    try {
+      await fetchFile(LIST, MOST.list, (part) => parts.push(part));
+      break;
+    } catch (err) {
+      if (err.why !== 'none' || wait === null) throw err;
+    }
+    await delay(wait, undefined, { signal: stopped }).catch(() => { throw stopped.reason; });
+  }
   let list = null;
   try {
     list = JSON.parse(Buffer.concat(parts).toString('utf8'));

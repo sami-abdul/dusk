@@ -56,7 +56,7 @@ function offer(builds: { t3: string; n?: number; bytes?: Buffer; sha256?: string
 
 const run = (args: string[], env: Record<string, string> = {}) => new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
   const child = spawn('sh', [path.join(REPO, 'scripts/inside-t3.sh'), '--folder', at(), ...args], {
-    env: { HOME: dir, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, COMMAND_INBOX_PORT: '1', COMMAND_INBOX_T3_BUILDS: base, ...env }, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { HOME: dir, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, COMMAND_INBOX_PORT: '1', COMMAND_INBOX_T3_BUILDS: base, COMMAND_INBOX_T3_LIST_AGAIN_MS: '20,20,20,20', ...env }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let [out, err] = ['', ''];
   child.stdout.on('data', (part) => { out += part; });
@@ -194,15 +194,26 @@ describe('A ready build', () => {
     expect(read('interface/index.html')).toBe('0.1.18 1');
   });
 
-  it('asks again when GitHub has no list for a moment', async () => {
+  it('asks four more times while GitHub has no list, and only then says that there is none', async () => {
     offer([{ t3: '0.1.18' }]);
     const list = files['builds.json'] as Buffer;
-    files['builds.json'] = (answer) => {
-      files['builds.json'] = list;
+    let missing = 5;
+    const gone = (answer: http.ServerResponse) => {
+      if (--missing === 0) files['builds.json'] = list;
       answer.writeHead(404).end();
     };
+    files['builds.json'] = gone;
+    expect((await last('--version', '0.1.18')).stop).toMatchObject({ why: 'none', words: expect.stringContaining('There are no ready builds') });
+    expect(missing).toBe(0);
+    files['builds.json'] = gone;
+    missing = 4;
     expect(await last('--version', '0.1.18')).toEqual({ done: true });
-  }, 20_000);
+  });
+
+  it('waits long enough for a list that is replaced', () => {
+    const waits = fs.readFileSync(path.join(REPO, 'scripts/lib/inside-t3-ready.mjs'), 'utf8').match(/LIST_AGAIN_MS \|\| '([\d,]+)'/)?.[1].split(',').map(Number);
+    expect(waits).toEqual([2_000, 4_000, 8_000, 15_000]);
+  });
 
   it('says how far it is', async () => {
     const bytes = whole('0.1.18');

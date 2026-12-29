@@ -96,7 +96,7 @@ function Now({ state }: { state: InsideT3Here }) {
     case 'getting':
       return <>Getting it for T3 Code{state.getting ? ` ${state.getting.version}` : ''}.</>;
     case 'waiting':
-      return <>There is no build for T3 Code{t3 ? ` ${t3}` : ''} yet. It mostly takes about an hour after T3 brings out a version. {BRAND.name} gets it by itself.</>;
+      return <>There is no build for T3 Code{t3 ? ` ${t3}` : ''} yet. It can take a few hours after T3 brings out a version. {BRAND.name} gets it by itself.</>;
     case 'ready':
       return <>It is here, for T3 Code {version}. Three steps in T3 are left:</>;
     case 'leaving':
