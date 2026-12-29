@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, type ReactNode } from 'react';
 import { BRAND } from '@dusk/shared';
 import { isNeededTodayOrOverdue } from '@dusk/shared/when-needed';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
@@ -131,7 +131,11 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
   const latest = useRef(update);
   latest.current = update;
 
-  const tellInT3 = useT3Notices(snapshot, told.current);
+  const show = useCallback((cardIds: string[], days: Record<string, string>) => {
+    for (const id of cardIds) fresh.current.set(id, { at: Date.now(), day: days[id] });
+    latest.current();
+  }, []);
+  const tellInT3 = useT3Notices(snapshot, told.current, show);
 
   usePageAlerts({
     shows: (id, day) => {
@@ -139,10 +143,7 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
       return card !== undefined && isOnScreen(day ? rowOfDay(card, day) : card, openCardId);
     },
     covered,
-  }, (cardIds, days) => {
-    for (const id of cardIds) fresh.current.set(id, { at: Date.now(), day: days[id] });
-    latest.current();
-  }, tellInT3, () => {
+  }, show, tellInT3, () => {
     if (missed.current === 'no') missed.current = 'untold';
     latest.current();
   });

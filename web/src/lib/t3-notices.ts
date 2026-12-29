@@ -7,6 +7,8 @@ const KEPT_AT_MOST = 50;
 /** What a card asks, for the day that has come if one has. */
 export interface Asked {
   card: string;
+  /** The card on the page that holds it, where the alert named only a part of that. */
+  on?: string;
   day?: string;
   /** It changes with a new ask in the card, or once the person moves what it asks for. */
   ask: string;
@@ -16,20 +18,36 @@ type Shown = Record<string, Asked[]>;
 /** The list in a browser that keeps nothing. It lasts as long as the page. */
 let unkept: Shown = {};
 /**
- * The ones that this window may show: what it sent, and what was on the list as its page was loaded. Another window can strike
- * them off the list, and only this one can take its own back. To take back one that it does not have does nothing.
+ * The ones that this window sent. Another window can strike them off the list, and only this one can take its own back. Its
+ * session has them too, for a page that is loaded anew.
  */
 let mine: Shown = {};
+function keepMine(next: Shown): void {
+  mine = next;
+  try {
+    sessionStorage.setItem(SHOWN_KEY, JSON.stringify(mine));
+  } catch {
+    // They last as long as the page.
+  }
+}
 /** Before the page hears anything, so that none of those from before it was loaded gets lost. */
 export function recallShown(): void {
-  mine = { ...shownInT3(), ...mine };
+  try {
+    mine = { ...read(sessionStorage), ...mine };
+  } catch {
+    // This browser keeps nothing.
+  }
+}
+
+function read(storage: Storage): Shown {
+  const kept: unknown = JSON.parse(storage.getItem(SHOWN_KEY) ?? 'null');
+  return kept && typeof kept === 'object' && Object.values(kept).every(Array.isArray) ? (kept as Shown) : {};
 }
 
 /** Each notice, by its name, with the cards it tells of. */
 export function shownInT3(): Shown {
   try {
-    const kept: unknown = JSON.parse(localStorage.getItem(SHOWN_KEY) ?? 'null');
-    return kept && typeof kept === 'object' && Object.values(kept).every(Array.isArray) ? (kept as Shown) : {};
+    return read(localStorage);
   } catch {
     return unkept;
   }
@@ -46,7 +64,7 @@ export function keepShown(shown: Shown): void {
 
 /** Notes a notice that this window sends. */
 export function noteShown(id: string, asked: Asked[]): void {
-  mine[id] = asked;
+  keepMine({ ...mine, [id]: asked });
   keepShown({ ...shownInT3(), [id]: asked });
 }
 
@@ -57,7 +75,7 @@ export function takeBackWhere(isOver: (asked: Asked[]) => boolean): void {
   if (over.length === 0) return;
   for (const id of over) takeNoticeBack(id);
   const without = (shown: Shown): Shown => Object.fromEntries(Object.entries(shown).filter(([id]) => !over.includes(id)));
-  mine = without(mine);
+  keepMine(without(mine));
   keepShown(without(kept));
 }
 

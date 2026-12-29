@@ -78,7 +78,7 @@ export function systemRings(): 'yes' | 'no' | 'unknown' {
 export function alertsInT3Text(choice: AlertChoice, showsNotices: boolean): string {
   if (choice === 'off') return "Off. Nothing appears in T3's window.";
   return showsNotices
-    ? `On. A card that needs you shows here, and as a notice from T3 while ${BRAND.name} is out of view. Where a browser on this computer gets notifications, it tells you instead.`
+    ? `On. A card that needs you shows here, and as a notice from T3 while ${BRAND.name} is out of view. A browser on this computer that gets notifications tells you instead, if ${BRAND.name} can see that it is the same computer.`
     : `On while ${BRAND.name} is in view.`;
 }
 

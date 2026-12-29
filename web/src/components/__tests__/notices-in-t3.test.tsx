@@ -61,6 +61,8 @@ beforeEach(() => {
   Object.assign(t3, { draws: ['notices'], sent: [], gone: [] });
   const kept = new Map<string, string>();
   vi.stubGlobal('localStorage', { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key) });
+  const session = new Map<string, string>();
+  vi.stubGlobal('sessionStorage', { getItem: (key: string) => session.get(key) ?? null, setItem: (key: string, value: string) => void session.set(key, value) });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('window', Object.assign(new EventTarget(), { HTMLIFrameElement: class {}, location: { hostname: '127.0.0.1' } }));
   vi.stubGlobal('navigator', { userAgent: 'Electron', maxTouchPoints: 0 });
@@ -150,14 +152,29 @@ describe('A card that needs the person while T3 shows something else', () => {
   });
 
   it('goes from this window also after its page was loaded anew', async () => {
-    // What the page noted before, and this one never sent itself.
-    localStorage.setItem('command-inbox-t3-notices', JSON.stringify({ before: [{ card: 'a', ask: '2026-01-01T09:00:00Z' }] }));
+    // What this window noted before its page was loaded.
+    sessionStorage.setItem('command-inbox-t3-notices', JSON.stringify({ before: [{ card: 'a', ask: '2026-01-01T09:00:00Z' }] }));
     cards = [card('a')];
     await open();
     expect(t3.gone).toEqual([]);
-    localStorage.setItem('command-inbox-t3-notices', '{}');
     await turn([card('a', { status: 'done' })]);
     expect(t3.gone).toEqual(['before']);
+  });
+
+  it('of a card that comes late is the page\'s own when the person is back on it', async () => {
+    cards = [card('a')];
+    await open();
+    vi.mocked(fetch).mockImplementation(async () => new Response(JSON.stringify({ due: ['b'], sound: null, notified: false }), { headers: { 'content-type': 'application/json' } }));
+    await comes('b');
+    hidden = false;
+    await turn([card('a'), card('b')]);
+    expect([t3.sent, own.shown.size]).toEqual([[], 1]);
+  });
+
+  it('leads to the card that still waits also when the alert named a part of the other', async () => {
+    const snapshot = { ...snapshotOf(), cards: [card('a', { status: 'done' }), card('b')] } as DashboardSnapshot;
+    localStorage.setItem('command-inbox-t3-notices', JSON.stringify({ both: [{ card: 'part-of-a', on: 'a', ask: 'x' }, { card: 'b', on: 'b', ask: '2026-01-01T09:00:00Z' }] }));
+    expect(cardOfNotice(snapshot, 'a')).toBe('b');
   });
 
   it('stands on the page when the person came back to it while the server was asked', async () => {
