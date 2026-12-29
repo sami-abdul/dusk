@@ -1090,7 +1090,8 @@ export function App() {
   };
   useAppInT3({
     count: railBadges.inbox.count,
-    away: away !== null,
+    // Out of sight the page does not ask whether the server is there, but the lost connection says so.
+    away: away !== null || sseDisconnected,
     places: letIn && !onboardingOpen ? rowTabs : null,
     onPress: (press) => {
       closeWindows();
