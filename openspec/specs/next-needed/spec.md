@@ -52,7 +52,7 @@ A workstream SHALL need the person when what needs them first is overdue, is for
 - **THEN** the workstream needs the person, and its finished work is there as well
 
 ### Requirement: The Order Within A Group
-Within a group, pinned workstreams SHALL come first, then those that need the person, then done, moving, waiting and quiet ones. Among those that stand alike, the one that needs the person first SHALL come first, and those that need them on no day come last.
+Pinned workstreams SHALL stand above all groups, as `workstreams-page` says. Within a group, those that need the person SHALL come first, then done, moving, waiting and quiet ones. Among those that stand alike, the one that needs the person first SHALL come first, and those that need them on no day come last.
 
 #### Scenario: Two that move
 - **WHEN** two workstreams are moving, one needs the person on Friday, and the other one moved last

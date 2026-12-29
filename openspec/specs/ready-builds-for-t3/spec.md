@@ -46,7 +46,7 @@ No build SHALL hold the 3D models of T3's device view, whose source list says th
 - **THEN** it opens flat like every other device, its 3D view shows the plain shape that T3 draws itself, and nothing is reported as wrong
 
 ### Requirement: One Version For Each Run
-The look SHALL start one run for each version that is due, and SHALL start none for a version that is under way. It SHALL have no right to change the repository, and SHALL run nothing but this repository's own code. At most four versions SHALL be built at once. A run SHALL take no file of another run, and SHALL ask T3's repository again which commit the version is before it publishes.
+The look SHALL start one run for each version that is due, and SHALL start none for a version that is under way. It SHALL have no right to change the repository, and SHALL run nothing but this repository's own code. At most four versions SHALL be built at once. A look that starts by itself SHALL bring the runs that are under way to six at most, and the next look goes on. For versions that a person asks for there is no such limit. A run SHALL take no file of another run, and SHALL ask T3's repository again which commit the version is before it publishes.
 
 #### Scenario: A build that writes over others
 - **WHEN** the code of one version writes files for another version into its run

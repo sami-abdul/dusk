@@ -37,7 +37,7 @@ Dusk SHALL let T3's desktop app, at `t3code://app`, show its page in a frame, an
 
 #### Scenario: A run that was cut off
 - **WHEN** a run ends at any point, also by a loss of power
-- **THEN** T3's folder holds the whole build from before or the whole new one, the next run first puts its receipt right, and nothing locks it out
+- **THEN** a whole build, the one from before or the new one, is still on the disk, the next run first puts it and its receipt in their place, and nothing locks that run out
 
 ### Requirement: Dusk's page as a part of T3's window
 In the window of T3's desktop app Dusk's page SHALL have no side bar. Its pages SHALL be T3's tabs where T3 draws them, and otherwise tabs in one row with the groups, the search, "Tidy now", the maintenance agent and the small buttons. The list and the card SHALL stand side by side from 760 pixels of the page's own width on. A narrower page SHALL keep the sizes for a mouse unless a finger works it. In a browser and on a phone the page SHALL stay as it is.
@@ -157,7 +157,7 @@ Settings SHALL have a part "Dusk in T3" that says what is true now and offers on
 
 #### Scenario: Take it away
 - **WHEN** the person presses "Take it away"
-- **THEN** Settings first asks for "View > Restore Bundled Frontend" in T3, and Dusk removes the folder once T3 no longer uses it, or on a second press where it cannot tell
+- **THEN** Dusk removes the folder at once when T3 does not use it. While T3 uses it, or where Dusk cannot tell, Settings first asks for "View > Restore Bundled Frontend" in T3, and Dusk removes the folder once T3 no longer uses it, or on a second press where it cannot tell
 
 ### Requirement: A ready build, checked before it is used
 The command SHALL take the ready build for the exact version of T3 with the highest number. It SHALL check the size and the SHA-256 checksum, and SHALL unpack plain files and folders only, none outside the folder. It SHALL write `companion.json` with the address of this Dusk and a random word before the build goes in place. It SHALL build on this computer only with `--build`, or when there is no ready build and the person agrees. Dusk SHALL never give that word to a page.

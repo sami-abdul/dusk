@@ -25,7 +25,7 @@ Settings SHALL have a part "Dusk in T3" that says what is true now and offers on
 
 #### Scenario: Take it away
 - **WHEN** the person presses "Take it away"
-- **THEN** Settings first asks for "View > Restore Bundled Frontend" in T3, and Dusk removes the folder once T3 no longer uses it, or on a second press where it cannot tell
+- **THEN** Dusk removes the folder at once when T3 does not use it. While T3 uses it, or where Dusk cannot tell, Settings first asks for "View > Restore Bundled Frontend" in T3, and Dusk removes the folder once T3 no longer uses it, or on a second press where it cannot tell
 
 ### Requirement: A ready build, checked before it is used
 The command SHALL take the ready build for the exact version of T3 with the highest number. It SHALL check the size and the SHA-256 checksum, and SHALL unpack plain files and folders only, none outside the folder. It SHALL write `companion.json` with the address of this Dusk and a random word before the build goes in place. It SHALL build on this computer only with `--build`, or when there is no ready build and the person agrees. Dusk SHALL never give that word to a page.

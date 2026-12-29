@@ -32,4 +32,4 @@ Dusk SHALL let T3's desktop app, at `t3code://app`, show its page in a frame, an
 
 #### Scenario: A run that was cut off
 - **WHEN** a run ends at any point, also by a loss of power
-- **THEN** T3's folder holds the whole build from before or the whole new one, the next run first puts its receipt right, and nothing locks it out
+- **THEN** a whole build, the one from before or the new one, is still on the disk, the next run first puts it and its receipt in their place, and nothing locks that run out

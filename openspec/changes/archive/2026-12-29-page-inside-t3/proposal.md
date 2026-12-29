@@ -26,4 +26,4 @@ In a browser and on a phone nothing changes.
 
 ## When this was filed away
 
-Filed on 29 December. A notice while Dusk's page is in front, and one that was dealt with elsewhere, stand in `inside-t3-window`, which decides on them.
+Filed on 29 December. A notice while Dusk's page is in front, and one that was dealt with elsewhere, stand in `inside-t3-window`, which decides on them. That page also says that a press on a notice opens the card, so "Open leads to the request" has gone from here.
