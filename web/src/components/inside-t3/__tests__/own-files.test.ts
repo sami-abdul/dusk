@@ -37,8 +37,8 @@ afterEach(() => {
   for (const spy of [open, saved.click, failed]) spy.mockReset();
 });
 
-const pressOn = (href: string, target?: string) => {
-  const event = { target: new Link(href, target), defaultPrevented: false, preventDefault: vi.fn() };
+const pressOn = (href: string, target?: string, more: object = {}) => {
+  const event = { type: 'click', button: 0, ...more, target: new Link(href, target), defaultPrevented: false, preventDefault: vi.fn() };
   press(event);
   return event.preventDefault.mock.calls.length > 0;
 };
@@ -61,8 +61,23 @@ it('has the browser open it where that needs no sign-in', async () => {
 it('says why a file does not come', async () => {
   picture = async () => Response.json({ error: 'The file is gone.' }, { status: 404 });
   pressOn(PICTURE);
-  await vi.waitFor(() => expect(failed).toHaveBeenCalledWith('Could not save the file', { description: 'The file is gone.' }));
+  await vi.waitFor(() => expect(failed).toHaveBeenCalledWith('Could not open the file', { description: 'The file is gone.' }));
   expect(open).not.toHaveBeenCalled();
+});
+
+it('opens nothing when nobody can say whether a sign-in is needed', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+  pressOn(PICTURE);
+  await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce());
+  expect(open).not.toHaveBeenCalled();
+});
+
+it('takes the middle button too, and a second press on the same file once', async () => {
+  expect(pressOn(PICTURE, undefined, { type: 'auxclick', button: 2 })).toBe(false);
+  expect(pressOn(PICTURE, undefined, { type: 'auxclick', button: 1 })).toBe(true);
+  expect(pressOn(PICTURE)).toBe(true);
+  await vi.waitFor(() => expect(saved.click).toHaveBeenCalled());
+  expect(saved.click).toHaveBeenCalledOnce();
 });
 
 it('leaves every other link alone', () => {

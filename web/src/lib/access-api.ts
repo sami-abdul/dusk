@@ -36,12 +36,16 @@ function rememberCode(): void {
   }
 }
 
+const notKept = () => new ApiError(`T3's window did not keep the sign-in. Open ${BRAND.name} in your browser.`, 401);
+/** A frame keeps a cookie only from an encrypted address or from this computer. Known before a code is used up. */
+const canKeep = (): boolean => window.location.protocol === 'https:' || /^(localhost|127(\.\d+){3}|\[::1\])$/.test(window.location.hostname);
+
 /** A version of T3 may keep nothing for a page in its window, and the person would only see the same question again. */
 async function isKept(): Promise<void> {
   try {
     await ask<AccessState>('/api/access');
   } catch (err) {
-    if (err instanceof ApiError && err.status === 401) throw new ApiError(`T3's window did not keep the sign-in. Open ${BRAND.name} in your browser.`, 401);
+    if (err instanceof ApiError && err.status === 401) throw notKept();
     // Any other failure says nothing about the sign-in.
   }
 }
@@ -50,6 +54,7 @@ async function isKept(): Promise<void> {
 export const accessApi = {
   signIn: async (body: SignInRequest) => {
     const inT3 = isInsideT3();
+    if (inT3 && !canKeep()) throw notKept();
     await ask<{ ok: boolean }>('/api/auth/session', { method: 'POST', body: JSON.stringify(inT3 ? { ...body, browser: 't3' } : body) });
     if (inT3) await isKept();
     if (body.link || looksLikeCode(body.typed ?? '')) rememberCode();
@@ -66,9 +71,9 @@ export const accessApi = {
   endOldAlerts: () => ask<AccessState>('/api/access/old-alerts', { method: 'DELETE' }),
 };
 
-/** Whether this page is let in by a sign-in in T3's window, which the person's browser does not share. */
+/** Whether this page is let in by a sign-in in T3's window, which the person's browser does not share. Fails when nobody can say. */
 export const isSignedInT3 = async (): Promise<boolean> =>
-  isInsideT3() && accessApi.state().then(({ signIns }) => signIns.some(({ current }) => current), () => false);
+  isInsideT3() && (await accessApi.state()).signIns.some(({ current }) => current);
 
 /** A random name, for one try to sign in or one message to an agent. `crypto.randomUUID` is missing on a page without https. */
 export const newTryId = (): string =>

@@ -35,7 +35,7 @@ afterEach(async () => {
 });
 
 describe('In the window of T3\'s desktop app', () => {
-  const inT3 = () => stubWindow({ parent: {}, location: { protocol: 'http:', hash: '', href: 'http://127.0.0.1:8471/', ancestorOrigins: [T3_WINDOW] } });
+  const inT3 = (hostname = '127.0.0.1') => stubWindow({ parent: {}, location: { protocol: 'http:', hostname, hash: '', href: `http://${hostname}:8471/`, ancestorOrigins: [T3_WINDOW] } });
 
   it('the sign-in says that it is there', async () => {
     inT3();
@@ -49,6 +49,12 @@ describe('In the window of T3\'s desktop app', () => {
     await expect(accessApi.signIn({ typed: 'a-made-up-access-token' })).rejects.toThrow(`T3's window did not keep the sign-in. Open ${BRAND.name} in your browser.`);
     http.mockImplementation(async (url) => (url === '/api/access' ? no('Busy', 500)() : ok()));
     await accessApi.signIn({ typed: 'a-made-up-access-token' });
+  });
+
+  it('uses no code up at an address that a frame keeps no sign-in for', async () => {
+    inT3('192.168.0.20');
+    await expect(accessApi.signIn({ typed: 'ABCD-EFGH' })).rejects.toThrow("T3's window did not keep the sign-in.");
+    expect(http).not.toHaveBeenCalled();
   });
 
   it('nothing changes elsewhere', async () => {
