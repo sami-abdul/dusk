@@ -18,7 +18,7 @@ GitHub stops a workflow that runs by the clock when nobody pushed to the reposit
 |---|---|---|
 | look, in `t3 builds` | Which versions have no build, or one from before the last change to what we add. Stable ones from 0.1.16 on and the 20 newest nightlies, the newest first. It starts a run for each, never a second one for the same version, and no more once six are under way. It also sees whether a run broke off while it wrote the lists, and starts one that mends them. With nothing to do it ends in seconds. | reads, starts runs |
 | build, in `t3 build` | T3's source at the tag, our pieces, T3's own build, and the archive | none |
-| try | T3's real app of that version starts twice, first as it comes and then with the archive. The entry is there, a made-up page answers in it, a thread opens, the window reports no error that T3 alone does not, and the number of requests shows. After that, stable versions also on a Mac. | none |
+| try | T3's real app of that version starts twice, first as it comes and then with the archive. The entry is there, a made-up page answers in it, a thread opens, the window reports no error that T3 alone does not, and the number of requests shows. After that, stable versions also on a Mac, when GitHub has one. When it has none, the page of the run says so and the build is published all the same. | none |
 | gather | Both lists as they would be, and an installation with the public directory's own tool | reads |
 | publish | Asks T3's repository which commit the version is, checks names, sizes and checksums again, then uploads the archive, and after it the lists. Only on `main`, and only while `T3_BUILDS` is `on`. | writes |
 
@@ -26,7 +26,7 @@ At most four versions are built at once. Each run stands in one of four lines, a
 
 Building and trying run other people's code: T3's, and that of a thousand packages. Those machines have no right and no secret. But GitHub gives every machine a token for the files and the caches of its run, and code on it can get at that. So a run makes one version and takes no file of another run: a version can spoil or fake its own build and its own try, and never those of another. No workflow of this repository takes anything out of a cache, which a test checks. The last step runs nothing out of an archive.
 
-A failure does not make a run red. Only a step that got no machine does, since GitHub cancels it, and that needs nobody: the next look starts the version again. `gh run view` shows the page of the run, and pictures of T3's window lie with its files.
+A failure does not make a run red. Only a step that got no machine does, since GitHub cancels it, and that needs nobody. `gh run view` shows the page of the run, and pictures of T3's window lie with its files.
 
 ## What is published
 
@@ -47,7 +47,7 @@ A file that a person put there is never deleted. When one stands where a list be
 
 The list heals by itself. An entry in `builds.json` counts only when it is whole and the release holds the archive that it names, with its size and checksum. Any other is as if it were not there, and a list that is gone or broken is an empty one. The next looks build what is missing, under new numbers, and the old archives stay until their replacements have been there for an hour. When GitHub does not answer, the run ends and changes nothing, and the next look goes on.
 
-A version where the entry has no place is given up at once, any other failure after the third time. From then on it gets one more try a day, since GitHub or npm can have been at fault. When GitHub has no machine for a step, which happens with Macs, the version counts as if there had been no run, and the next look starts it again. One issue names those that were given up, also before anything was ever published. It is the same one each time, and it closes when none is left. Both are tried again when what we add changes, or on request.
+A version where the entry has no place is given up at once, any other failure after the third time. From then on it gets one more try a day, since GitHub or npm can have been at fault. When GitHub has no machine to build it or to try it on Linux, the version counts as if there had been no run, and the next look starts it again. One issue names those that were given up, also before anything was ever published. It is the same one each time, and it closes when none is left. Both are tried again when what we add changes, or on request.
 
 ## The public directory
 

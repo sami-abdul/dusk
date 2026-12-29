@@ -30,7 +30,7 @@ fs.mkdirSync(out, { recursive: true });
 for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(out, name), text);
 
 const rows = [
-  ...results.made.map((one) => `| ${one.t3} | built, tried, packed | ${(one.bytes / 1e6).toFixed(1)} MB, \`${one.sha256.slice(0, 12)}\` |`),
+  ...results.made.map((one) => `| ${one.t3} | built, ${plan.idle.includes('mac') ? 'tried on Linux, GitHub had no Mac' : 'tried'}, packed | ${(one.bytes / 1e6).toFixed(1)} MB, \`${one.sha256.slice(0, 12)}\` |`),
   ...results.missed.map((one) => `| ${one.t3} | left for the next look | GitHub had no machine for the step ${one.job} |`),
   ...results.failed.map((one) => `| ${one.t3} | ${one.misfit ? 'does not fit' : 'failed'} | \`${plain(one.why)}\` |`),
 ];

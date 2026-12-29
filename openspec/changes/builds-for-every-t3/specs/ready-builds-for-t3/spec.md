@@ -16,11 +16,15 @@ While the repository's variable `T3_BUILDS` is `on`, GitHub's machines SHALL loo
 - **THEN** no run starts by itself, and one that a person starts leaves its builds with the run and publishes nothing
 
 ### Requirement: Tried In The Real App
-A build SHALL be published only after its packed archive worked in T3's real desktop app of the same version on Linux, and for a stable version also on a Mac. It works when the entry is there, a made-up page of Dusk answers in it, the number of open requests shows, a thread opens, and T3's window reports no error that it does not report with its own interface.
+A build SHALL be published only after its packed archive worked in T3's real desktop app of the same version on Linux. A stable version SHALL be tried on a Mac too, and a failure there SHALL keep its build back. When GitHub has no Mac, the build SHALL be published all the same, and the page of the run SHALL say so. It works when the entry is there, a made-up page of Dusk answers in it, the number of open requests shows, a thread opens, and T3's window reports no error that it does not report with its own interface.
 
 #### Scenario: A build that breaks T3
 - **WHEN** the window with the build reports an error that T3's own interface does not
 - **THEN** that build is not published
+
+#### Scenario: GitHub has no Mac
+- **WHEN** a stable version was built and worked on Linux, and GitHub gives up looking for a Mac
+- **THEN** its build is published, and the page of the run says that it was tried on Linux alone
 
 ### Requirement: What Is In A Build
 Each archive SHALL hold the interface with `index.html` at its root, T3's license, the licenses of the packages in it, Dusk's license, the text of each license that one of these refers to, and a page that says what it is, that it is unofficial, from which commits it was built and what was left out. It SHALL hold no link, no source map, no path of the machine that built it and no address of a Dusk.
@@ -77,14 +81,14 @@ An entry of `builds.json` SHALL count only when it has all its fields in their f
 - **THEN** nothing in the release changes, no issue is opened, and the next look goes on
 
 ### Requirement: A Version That Does Not Fit
-A version where the entry has no place SHALL be named as unfit with one plain line. One that fails in another way SHALL be tried three times first, and after that once a day, also before anything was published. It SHALL be tried again when what Dusk adds changed, or when a person asks. A run where GitHub had no machine for a step SHALL count as if there had been none, however often that happens. One issue SHALL name all of them, the same one each time, and SHALL be closed when none is left. The run itself SHALL NOT fail for it. Words of other people's code SHALL stand in the issue as plain text, without any address.
+A version where the entry has no place SHALL be named as unfit with one plain line. One that fails in another way SHALL be tried three times first, and after that once a day, also before anything was published. It SHALL be tried again when what Dusk adds changed, or when a person asks. A run where GitHub had no machine to build or to try on Linux SHALL count as if there had been none, however often that happens. One issue SHALL name all of them, the same one each time, and SHALL be closed when none is left. The run itself SHALL NOT fail for it. Words of other people's code SHALL stand in the issue as plain text, without any address.
 
 #### Scenario: T3 moved the place
 - **WHEN** a version of T3 has changed where the entry goes
 - **THEN** the list says so in one line, the issue is open, and every other version is built as usual
 
-#### Scenario: GitHub has no Mac
-- **WHEN** GitHub gives up looking for a Mac for the try of a stable version, for the fifth time
+#### Scenario: GitHub has no machine
+- **WHEN** GitHub gives up looking for a machine to build a version or to try it on Linux, for the fifth time
 - **THEN** the version is neither counted as tried nor named as unfit, no issue is opened, and the next look starts it again
 
 ### Requirement: The Listing For The Public Directory

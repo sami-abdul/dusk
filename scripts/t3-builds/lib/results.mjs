@@ -16,18 +16,18 @@ function answerIn(folder) {
 
 /**
  * Sorts the versions of the plan, which is one in a run, into builds that passed everything and those that did not.
- * `missed` are those that GitHub gave no machine for: nothing is known of them, so they count as if there had been
- * no run. Whatever is not in the plan is not looked at.
+ * A Mac that GitHub does not give holds no build back. `missed` are those without a machine for another step: nothing
+ * is known of them, so they count as if there had been no run. Whatever is not in the plan is not looked at.
  */
 export function collect(folder, { builds, parts, dusk, idle = [] }, now) {
   const made = [];
   const failed = [];
   const missed = [];
   for (const { t3, n, commit } of builds) {
-    const steps = [`built-${t3}`, `tried-${t3}-linux`, ...(isNightly(t3) ? [] : [`tried-${t3}-mac`])];
+    const steps = [`built-${t3}`, `tried-${t3}-linux`, ...(isNightly(t3) || idle.includes('mac') ? [] : [`tried-${t3}-mac`])];
     const answers = steps.map((name) => answerIn(path.join(folder, name)));
     // The first that is wrong tells: without a build there is nothing to try either.
-    const job = ['build', 'linux', 'mac'][answers.findIndex((one) => !one.ok)];
+    const job = ['build', 'linux'][answers.findIndex((one) => !one.ok)];
     if (idle.includes(job)) {
       missed.push({ t3, job });
       continue;

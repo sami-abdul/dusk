@@ -468,7 +468,7 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     await heal(hub, STABLE);
   });
 
-  it.each([['build', []], ['linux', ['built']], ['mac', ['built', 'linux']]] as const)('counts nothing when GitHub has no machine for the step %s, however often, and the next look starts the version again', async (job, done) => {
+  it.each([['build', []], ['linux', ['built']]] as const)('counts nothing when GitHub has no machine for the step %s, however often, and the next look starts the version again', async (job, done) => {
     const { gh, state, builds, held } = madeUpGitHub();
     passed('0.1.17');
     await publish(gh, folder, planOf(planned('0.1.17')), NOW);
@@ -476,8 +476,7 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     if (done.length) leave('built-0.1.18', { ok: true, commit: COMMIT }, { [nameOf('0.1.18', 1)]: bytes });
     // Without a build the machines after it say that there is none.
     if (!done.length) for (const on of ['linux', 'mac']) leave(`tried-0.1.18-${on}`, { ok: false, why: 'There is no build to try.' });
-    if (done.length > 1) tried('0.1.18', bytes);
-    // What GitHub says of a run whose Mac never came.
+    // What GitHub says of a run where a machine never came.
     const jobs = ['build', 'linux', 'mac'].map((name) => (name === job ? { name, status: 'completed', conclusion: 'cancelled', runner_name: '', steps: [] } : { name, status: 'completed', conclusion: 'success', runner_name: 'GitHub Actions 5', steps: [{ name: 'Set up job' }] }));
     const idle = noMachine([...jobs, { name: 'publish', status: 'in_progress', runner_name: '', steps: [] }]);
     expect(idle).toEqual([job]);
@@ -490,6 +489,25 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     // One that began and gave no answer counts as before.
     await publish(gh, folder, planOf(planned('0.1.18')), NOW);
     expect(builds().tried).toMatchObject([{ t3: '0.1.18', count: 1 }]);
+  });
+
+  it('publishes a stable version that worked on Linux when GitHub has no Mac, and none that failed on a Mac', async () => {
+    const { gh, state, builds, held } = madeUpGitHub();
+    passed('0.1.18', 1, archive(), ['linux']);
+    const { added, missed } = await publish(gh, folder, { ...planOf(planned('0.1.18')), idle: ['mac'] }, NOW);
+    expect([added.map((one: { file: string }) => one.file), missed, held()]).toEqual([[nameOf('0.1.18', 1)], [], expect.arrayContaining([nameOf('0.1.18', 1)])]);
+    expect([await listOf(gh, state.release), state.issues]).toEqual([{ ...EMPTY, builds: added }, []]);
+
+    // The Mac came and failed, came and gave no answer, or it was Linux that failed.
+    passed('0.1.17');
+    leave('tried-0.1.17-mac', { ok: false, why: 'The entry is not there.' });
+    passed('0.1.16', 1, archive(), ['linux']);
+    await publish(gh, folder, planOf(planned('0.1.17'), planned('0.1.16')), NOW);
+    passed('0.1.19', 1, archive(), []);
+    leave('tried-0.1.19-linux', { ok: false, why: 'T3 opened no window.' });
+    await publish(gh, folder, { ...planOf(planned('0.1.19')), idle: ['mac'] }, NOW);
+    expect(builds().builds.map((one: { t3: string }) => one.t3)).toEqual(['0.1.18']);
+    expect(builds().tried.map((one: { t3: string; why: string }) => [one.t3, one.why])).toEqual([['0.1.19', 'T3 opened no window.'], ['0.1.17', 'The entry is not there.'], ['0.1.16', 'The machine gave no answer.']]);
   });
 
   it('makes no release for a version that got no machine, and takes no skipped job for one', async () => {
