@@ -29,7 +29,7 @@ import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3
 import { classifyWorkspace } from './config.js';
 import { sortDueCards } from './due-cards.js';
 import { KeptRows, keepStatements } from './kept-rows.js';
-import type { LetInAs } from './own-devices.js';
+import { THIS_COMPUTER_NAME, type LetInAs } from './own-devices.js';
 import { latestTime } from './person-time.js';
 import { APPROVAL_ANSWERED, approvalOf, changedWords } from './t3-host/approvals.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
@@ -752,7 +752,8 @@ export class Store {
         created_at TEXT NOT NULL,
         let_in_kind TEXT,
         let_in_value TEXT,
-        sound INTEGER NOT NULL DEFAULT 0
+        sound INTEGER NOT NULL DEFAULT 0,
+        computer TEXT
       );
 
       CREATE TABLE IF NOT EXISTS push_sent_log (
@@ -985,7 +986,7 @@ export class Store {
     // read again before a change.
     this.db.exec("UPDATE tracker_items SET read_account = NULL WHERE read_account IS NOT NULL AND read_account NOT LIKE 'v2:%'");
     const pushCols = this.db.prepare('PRAGMA table_info(push_subscriptions)').all() as { name: string }[];
-    for (const column of ['let_in_kind', 'let_in_value']) {
+    for (const column of ['let_in_kind', 'let_in_value', 'computer']) {
       if (!pushCols.some((c) => c.name === column)) this.db.exec(`ALTER TABLE push_subscriptions ADD COLUMN ${column} TEXT`);
     }
     if (!pushCols.some((c) => c.name === 'sound')) this.db.exec('ALTER TABLE push_subscriptions ADD COLUMN sound INTEGER NOT NULL DEFAULT 0');
@@ -6011,22 +6012,25 @@ export class Store {
     userAgent?: string | null;
     /** Asked about again before each alert. */
     letInAs: LetInAs | null;
+    /** The computer it is on: see `computerOf`. Null where nobody can say. */
+    computer?: string | null;
     /** Whether alerts may ring there. Left out, that stays as it was, and a new browser is silent. */
     sound?: boolean;
   }): boolean {
     const res = this.db
       .prepare(
-        `INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at, let_in_kind, let_in_value, sound)
-         VALUES ($endpoint, $p256dh, $auth, $userAgent, $createdAt, $letInKind, $letInValue, COALESCE($sound, 0))
+        `INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at, let_in_kind, let_in_value, sound, computer)
+         VALUES ($endpoint, $p256dh, $auth, $userAgent, $createdAt, $letInKind, $letInValue, COALESCE($sound, 0), $computer)
          ON CONFLICT(endpoint) DO UPDATE
            SET p256dh = excluded.p256dh, auth = excluded.auth, user_agent = excluded.user_agent,
-             let_in_kind = excluded.let_in_kind, let_in_value = excluded.let_in_value, sound = COALESCE($sound, sound)
-           WHERE (p256dh, auth, user_agent, let_in_kind, let_in_value, sound)
-             IS NOT (excluded.p256dh, excluded.auth, excluded.user_agent, excluded.let_in_kind, excluded.let_in_value, COALESCE($sound, sound))`
+             let_in_kind = excluded.let_in_kind, let_in_value = excluded.let_in_value, sound = COALESCE($sound, sound), computer = excluded.computer
+           WHERE (p256dh, auth, user_agent, let_in_kind, let_in_value, sound, computer)
+             IS NOT (excluded.p256dh, excluded.auth, excluded.user_agent, excluded.let_in_kind, excluded.let_in_value, COALESCE($sound, sound), excluded.computer)`
       )
       .run({
         endpoint: sub.endpoint, p256dh: sub.p256dh, auth: sub.auth, userAgent: sub.userAgent ?? null, createdAt: new Date().toISOString(),
         letInKind: sub.letInAs?.kind ?? null, letInValue: sub.letInAs?.value ?? null, sound: sub.sound === undefined ? null : Number(sub.sound),
+        computer: sub.computer ?? null,
       });
     return Number(res.changes) > 0;
   }
@@ -6035,15 +6039,15 @@ export class Store {
     this.db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(endpoint);
   }
 
-  /** Every subscription. `letInAs` is null for one from before that was kept. */
+  /** Every subscription. `letInAs` and `computer` are null for one from before that was kept. */
   listPushSubscriptions(): {
-    endpoint: string; keys: { p256dh: string; auth: string }; createdAt: string; letInAs: LetInAs | null; sound: boolean;
+    endpoint: string; keys: { p256dh: string; auth: string }; createdAt: string; letInAs: LetInAs | null; sound: boolean; computer: string | null;
   }[] {
     const rows = this.db
-      .prepare('SELECT endpoint, p256dh, auth, created_at, let_in_kind, let_in_value, sound FROM push_subscriptions')
+      .prepare('SELECT endpoint, p256dh, auth, created_at, let_in_kind, let_in_value, sound, computer FROM push_subscriptions')
       .all() as {
         endpoint: string; p256dh: string; auth: string; created_at: string;
-        let_in_kind: LetInAs['kind'] | null; let_in_value: string | null; sound: number;
+        let_in_kind: LetInAs['kind'] | null; let_in_value: string | null; sound: number; computer: string | null;
       }[];
     return rows.map((r) => ({
       endpoint: r.endpoint,
@@ -6051,6 +6055,8 @@ export class Store {
       createdAt: r.created_at,
       letInAs: r.let_in_kind && { kind: r.let_in_kind, value: r.let_in_value ?? '' },
       sound: r.sound === 1,
+      // One that this computer let in was on it, also before that was kept.
+      computer: r.computer ?? (r.let_in_kind === 'computer' ? THIS_COMPUTER_NAME : null),
     }));
   }
 

@@ -7,12 +7,16 @@
 .work-ask-list + .work-ask-card { border-top: 1px solid var(--hairline); }
 .work-ask-list[data-named] { --one: 47px; }
 @media (pointer: coarse), (max-width: 767px) {
-  .work-ask-list { --one: 46px; }
-  .work-ask-list[data-named] { --one: 64px; }
+  :where(html:not([data-in-t3='mouse'])) {
+    .work-ask-list { --one: 46px; }
+    .work-ask-list[data-named] { --one: 64px; }
+  }
 }
 @media (pointer: coarse), (max-width: 767px) {
-  @container work-asks (max-height: 500px) {
-    .work-ask-list { max-height: calc(1.5 * var(--one) + 8px); }
+  :where(html:not([data-in-t3='mouse'])) {
+    @container work-asks (max-height: 500px) {
+      .work-ask-list { max-height: calc(1.5 * var(--one) + 8px); }
+    }
   }
 }
 /* On a phone that lies on its side there is room for the card alone. Its head still says which of them it is */
