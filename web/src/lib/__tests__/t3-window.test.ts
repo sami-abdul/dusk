@@ -401,6 +401,44 @@ describe('Notices', () => {
     expect(onSystem[0].away).toBe(true);
   });
 
+  it('takes the notices of a page away when another one is loaded, which cannot say that they are dealt with', async () => {
+    await start();
+    here();
+    front = false;
+    notice();
+    loaded();
+    here();
+    hear('count', { open: 1 });
+    expect(onSystem[0].away).toBe(true);
+  });
+
+  it('takes T3\'s own away on return to the page where the system allows none', async () => {
+    FakeNotice.permission = 'denied';
+    await start();
+    here();
+    await show();
+    front = false;
+    notice();
+    expect(shown.map((one) => one.away)).toEqual([false]);
+    front = true;
+    await wait(1_000);
+    expect(shown[0].away).toBe(true);
+  });
+
+  it('forgets the card to open with the address that is left, and draws one tab for each place', async () => {
+    kept.set('command-inbox:address', 'https://dusk.example');
+    await start();
+    here();
+    hear('places', { places: [{ id: 'a', name: 'One' }, { id: 'a', name: 'Again' }, { id: 'b', name: 'Two' }] });
+    expect(link.current().places.map((one) => one.name)).toEqual(['One', 'Two']);
+    notice();
+    loaded();
+    shown[0].open();
+    link.forgetAddress();
+    here();
+    expect(sayings('open')).toHaveLength(0);
+  });
+
   it('cuts the texts, and shows none without an id, a card or a title', async () => {
     await start();
     here();

@@ -210,6 +210,8 @@ export const isTyped = () => now.address !== foundAddress();
 export function forgetAddress() {
   before = null;
   tries = 0;
+  // A card of the companion that is left means nothing to the next one.
+  toOpen = null;
   keep(foundAddress());
   clearNotices();
   change({ address: foundAddress(), page: "opening", problem: null, count: 0, places: [] });
@@ -230,6 +232,8 @@ async function start() {
   frame.addEventListener("load", () => {
     // The page may have spoken already. Another one than before is in the frame now, so it has to say so again.
     answered = false;
+    // Nor does it know the notices of the one before, so it could never say that one of them is dealt with.
+    clearNotices();
     waitForIt(ANSWER_MS);
     sayThere();
   });
@@ -328,7 +332,7 @@ function readPlaces(given: unknown): Place[] {
   return given.slice(0, 8).flatMap((one) => {
     const [id, called] = [name(one?.id), text(one?.name, 24)?.trim()];
     return id && called ? [{ id, name: called, count: number(one.count), here: one.here === true }] : [];
-  });
+  }).filter((one, i, all) => all.findIndex((other) => other.id === one.id) === i);
 }
 
 function hear({ data, origin, source }: MessageEvent) {
@@ -416,6 +420,8 @@ function hearNotice(data: Record<string, unknown>) {
     close();
   };
   notices.set(id, take);
+  // Where the system allows none it can stand over the companion's open page when the person comes back.
+  if (!inFront()) lookForReturn();
 }
 
 /** A notice of the system, or false where it allows none. */
