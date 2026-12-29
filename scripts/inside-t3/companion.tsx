@@ -10,7 +10,9 @@ import {
   BUILT_FOR,
   COMPANION,
   current,
+  forgetAddress,
   goTo,
+  isTyped,
   NOTICE_MS,
   openCompanion,
   type Place,
@@ -195,6 +197,7 @@ export function CompanionPage() {
 
 /** Below Settings > About: what this is, and what it is not. */
 export function CompanionNote() {
+  const { address } = useNow();
   const link = (href: string, words: string) => (
     <a className="underline underline-offset-2" href={href} rel="noreferrer noopener" target="_blank">
       {words}
@@ -204,6 +207,16 @@ export function CompanionNote() {
     <p className="shrink-0 border-t px-6 py-3 text-center text-xs text-muted-foreground" data-companion-note>
       This interface is {COMPANION}. It is unofficial, and not affiliated with, endorsed by or maintained by T3 Tools, Inc.
       Built from {link(T3_SOURCE, `the source of T3 Code ${BUILT_FOR}`)}. {link(SOURCE, `Source of ${COMPANION}`)}.
+      {isTyped() ? (
+        <>
+          {" "}
+          It shows {COMPANION} at {address}, which was typed here.{" "}
+          <button className="cursor-pointer underline underline-offset-2" onClick={forgetAddress} type="button">
+            Leave this address
+          </button>
+          .
+        </>
+      ) : null}
     </p>
   );
 }

@@ -122,6 +122,10 @@ async function build(source, version, env) {
 
 /** Whether the copy that runs lets T3 show it, as one line when it does not. */
 async function frameProblem(url) {
+  // The same as `HERE` in `scripts/inside-t3/companion-link.ts`, which takes no other address without https.
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(url).hostname)) {
+    return `${APP} listens at ${url} alone, and T3's window takes an address without https only from 127.0.0.1, localhost or [::1]. Let ${APP} listen at one of these, then run this again, or type an address with https in T3's window.`;
+  }
   // Without the proxy that this shell may name, which cannot reach this computer.
   const ask = (route) => new Promise((resolve) => {
     http.get(url + route, { agent: false, signal: AbortSignal.any([stopped, AbortSignal.timeout(5_000)]) }, (response) => {

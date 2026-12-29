@@ -174,6 +174,7 @@ if [ -e ${dir}/hold ]; then touch ${dir}/held; while [ -e ${dir}/hold ]; do slee
     setUp();
     expect(build('0.1.18', { COMMAND_INBOX_PORT: '8471' }).stderr).toBe('');
     expect(JSON.parse(read('made/interface/companion.json'))).toEqual({ address: 'http://127.0.0.1:8471' });
+    expect(build('0.1.18', { COMMAND_INBOX_HOST: '100.101.102.103', COMMAND_INBOX_PORT: '8470' }).stdout).toContain('listens at http://100.101.102.103:8470 alone');
   }, 30_000);
 
   const built = () => [read('made/interface/index.html'), JSON.parse(read('made/made.json')).version];

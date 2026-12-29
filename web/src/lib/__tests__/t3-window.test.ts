@@ -28,9 +28,10 @@ class FakeNotice {
 /** As much of an element as the window's side uses. */
 class FakeElement extends EventTarget {
   src = '';
+  allow = '';
   hidden = false;
   children: FakeElement[] = [];
-  contentWindow = { postMessage: (words: { type: string }, to: string) => void said.push({ ...words, to }) };
+  contentWindow = { postMessage: (words: { type: string }, to: string) => void said.push({ ...words, to }), location: { replace: (address: string) => { this.src = address; } } };
   focused = 0;
   constructor(readonly name: string) { super(); if (name === 'iframe') frames.push(this); }
   append(child: FakeElement) { this.children.push(child); }
@@ -118,6 +119,17 @@ describe('Where T3\'s window looks for the page', () => {
     }
   });
 
+  it('leaves a typed address for the one that is found without it', async () => {
+    kept.set('command-inbox:address', 'https://dusk.example');
+    await start();
+    here();
+    hear('count', { open: 2 });
+    expect(link.isTyped()).toBe(true);
+    link.forgetAddress();
+    expect(link.current()).toMatchObject({ address: USUAL, count: 0 });
+    expect([frame().src, link.isTyped(), kept.size]).toEqual([USUAL, false, 0]);
+  });
+
   it('keeps a typed address once the page answered there, and goes back otherwise', async () => {
     await start();
     await wait(15_000);
@@ -177,6 +189,23 @@ describe('What the two sides say', () => {
     expect(sayings('shown').at(-1)).toMatchObject({ shown: true });
     leave();
     expect(sayings('shown').at(-1)).toMatchObject({ shown: false });
+  });
+
+  it('gives the key to the address it belongs to alone', async () => {
+    beside = { address: 'http://127.0.0.1:9000', key: 'a-word' };
+    await start();
+    loaded();
+    expect(sayings('there').at(-1)).toMatchObject({ to: 'http://127.0.0.1:9000', key: 'a-word' });
+    link.tryAddress('https://other.example');
+    loaded();
+    expect(sayings('there').at(-1)).toMatchObject({ to: 'https://other.example', key: null });
+  });
+
+  it('lets the page at the address in use take the microphone, the clipboard and the whole screen', async () => {
+    await start();
+    expect(frame().allow).toBe(`microphone ${USUAL}; clipboard-write ${USUAL}; fullscreen ${USUAL}`);
+    link.tryAddress('http://[::1]:8470');
+    expect(frame().allow).toBe('microphone *; clipboard-write *; fullscreen *');
   });
 
   it('tells the versions of T3 again when they change', async () => {

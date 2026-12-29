@@ -150,7 +150,7 @@ An install fetches them from npm, and the command that sets dictation up fetches
 
 `pnpm icons` draws them from the logo in `packages/shared/src/brand.ts`.
 
-- Files: `web/public/icon-192.png`, `web/public/icon-512.png`
+- Files: `web/public/icon-192.png`, `web/public/icon-512.png`, `scripts/inside-t3/icons/`
 
 ### The picture in the README
 

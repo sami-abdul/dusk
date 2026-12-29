@@ -114,6 +114,7 @@ describe('What goes into T3\'s interface', () => {
       expect(png.toString('latin1'), `icon of ${size}, run "pnpm icons"`).toContain(crypto.createHash('sha256').update(renderAppIconSvg(size)).digest('hex'));
     }
     putIn(dir, WORDS);
+    expect(read('apps/web/src/components/t3WordmarkPath.ts')).toContain('"M34.73 65A28 28 0 1 1 90.73 65A28 28 0 1 1 34.73 65ZM59.44 65A11.53 11.53 0 1 0 82.5 65A11.53 11.53 0 1 0 59.44 65Z"');
     const ico = fs.readFileSync(at('apps/web/public/favicon.ico'));
     expect([...ico.subarray(0, 8)]).toEqual([0, 0, 1, 0, 1, 0, 48, 48]);
     expect(ico.subarray(ico.readUInt32LE(18)).length).toBe(ico.readUInt32LE(14));

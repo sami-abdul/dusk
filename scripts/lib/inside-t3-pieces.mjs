@@ -100,10 +100,22 @@ function icoOf(png) {
   head.writeUInt32LE(head.length, 18);
   return Buffer.concat([head, png]);
 }
+/** The outline of the logo, 56 across in the middle of the box of T3's. The opening goes the other way round. */
+function markPath() {
+  const { disc, opening } = brand.LOGO_CUTOUT;
+  const short = (value) => Number(value.toFixed(2));
+  const circle = ({ cx, cy, r }, way) => {
+    const [x, y, radius] = [34.73 + cx * 0.56, 37 + cy * 0.56, r * 0.56];
+    const half = (to) => `A${short(radius)} ${short(radius)} 0 1 ${way} ${short(to)} ${short(y)}`;
+    return `M${short(x - radius)} ${short(y)}${half(x + radius)}${half(x - radius)}Z`;
+  };
+  return circle(disc, 1) + circle(opening, 0);
+}
 /** One of our files, as it lies in the repository or as the name and the logo make it. */
 function ownFile(name) {
   const at = (...parts) => fs.readFileSync(path.join(CODE, ...parts));
   if (name === 'companion.svg') return Buffer.from(brand.renderLogoSvg());
+  if (name === 't3WordmarkPath.ts') return Buffer.from(at('scripts/inside-t3', name).toString().replace('@MARK@', markPath()));
   if (name === 'favicon.ico') return icoOf(at('scripts/inside-t3/icons/48.png'));
   if (['icons/192.png', 'icons/512.png'].includes(name)) return at('web/public', `icon-${path.basename(name)}`);
   if (name === 'manifest.webmanifest') {
