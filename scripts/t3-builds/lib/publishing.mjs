@@ -4,37 +4,16 @@ import path from 'node:path';
 import { sha256 } from './archive.mjs';
 import { listNow } from './github.mjs';
 import { APP } from '../../lib/product.mjs';
-import { TAG, UNOFFICIAL } from './names.mjs';
-import { EMPTY, isOurs, issueText, leftOver, lostText, readList, readName } from './rules.mjs';
+import { UNOFFICIAL } from './names.mjs';
+import { EMPTY, isOurs, issueText, leftOver, nameOf, readList, readName } from './rules.mjs';
 import { collect, listsAfter } from './results.mjs';
 
 const MARK = '<!-- t3-builds -->';
 const TITLE = 'The ready builds for T3 Code: what does not work';
 const NOTES = `Builds of T3 Code's interface with one more entry, for each version of its desktop app. A workflow makes and replaces them, and \`builds.json\` names them all.\n\n${UNOFFICIAL}`;
 
-/** The list that says which archive belongs to which version is not to be had. */
-export class Lost extends Error {}
-
-/** The list of the release. The first one is there before the first archive, so archives without a list mean that somebody took it away. */
-export async function listOf(gh, release) {
-  let text;
-  try {
-    text = await listNow(gh, release);
-  } catch (err) {
-    // When GitHub is out for a while the run ends here, and the next one asks again.
-    if (err.final) throw new Lost('GitHub does not give out `builds.json`');
-    throw err;
-  }
-  if (text === null) {
-    if (release && (await gh.files(release.id)).some((one) => readName(one.name))) throw new Lost('`builds.json` is gone, and the archives are still there');
-    return EMPTY;
-  }
-  try {
-    return readList(text);
-  } catch {
-    throw new Lost('`builds.json` cannot be read');
-  }
-}
+/** What the list of the release says and is true. */
+export const listOf = async (gh, release) => (release ? readList(await listNow(gh, release), await gh.files(release.id)) : EMPTY);
 
 /** Makes room for a file of ours. What a person put there stays, under another name. */
 const clear = (gh, one) => (isOurs(one) ? gh.remove(one) : gh.rename(one, `${one.name}.kept-${one.id}`));
@@ -97,45 +76,46 @@ export async function isInOrder(gh, release, plan) {
   const { list, files } = listsAfter(await listOf(gh, release), { made: [], failed: [] }, plan, '');
   for (const [name, text] of Object.entries(files)) {
     const file = there.find((one) => one.name === name);
-    // One that another run takes away at this moment is not in order either.
-    if (!file || await gh.read(file).catch(() => null) !== text) return false;
+    if (!file || await gh.read(file) !== text) return false;
   }
   const [issue, text] = [await issueOf(gh), issueText(list)];
   const lines = (body) => body.replaceAll('\r', '').trim();
   return text ? issue?.state === 'open' && lines(issue.body) === lines(bodyOf(text)) : issue?.state !== 'open';
 }
 
-/** One run at a time comes here, which the workflow sees to. It goes by the list as it is now, not as the run found it at its start. */
+/**
+ * One run at a time comes here, which the workflow sees to. It goes by the list as it is now, not as the run found it
+ * at its start. All of it is read before anything changes.
+ */
 export async function publish(gh, folder, plan, now) {
   let release = await gh.release();
-  let before;
-  try {
-    before = await listOf(gh, release);
-  } catch (err) {
-    if (!(err instanceof Lost)) throw err;
-    await tell(gh, lostText(err.message, TAG));
-    return { lost: err.message, added: [], failed: [] };
-  }
+  const before = await listOf(gh, release);
   if (release) await settle(gh, release);
   // Also for a version that failed: what went wrong is counted in the list.
   else if (plan.builds.length) release = await gh.makeRelease(`${APP} in T3's window: the builds`, NOTES);
   const there = release ? await gh.files(release.id) : [];
   const { made, failed } = collect(folder, plan, now);
-  const isTaken = ({ file }) => there.some((one) => one.name === file && !isOurs(one));
-  const results = { made: made.filter((one) => !isTaken(one)), failed: [...failed, ...made.filter(isTaken).map(({ t3 }) => ({ t3, why: 'A person put a file with the name of this archive into the release.' }))] };
-  const { list, files } = listsAfter(before, results, plan, now);
-  const added = list.builds.filter((one) => one.made === now && results.made.some((made) => made.file === one.file));
+
+  /** Where the archive of a build lies, by the name that it gets. */
+  const from = new Map();
+  const numbered = made.map((one) => {
+    const at = path.join(folder, `built-${one.t3}`, one.file);
+    const held = there.map((file) => ({ ...file, ...readName(file.name) })).filter((file) => file.t3 === one.t3);
+    // A run that was cut off can have uploaded it already. Else no archive takes the place of another one.
+    const same = held.find((file) => file.n >= one.n && isOurs(file) && file.digest === `sha256:${one.sha256}`);
+    const isOld = before.builds.some((old) => old.t3 === one.t3 && old.n >= one.n);
+    const n = isOld ? one.n : same?.n ?? Math.max(one.n, ...held.map((file) => file.n + 1));
+    const file = nameOf(one.t3, n);
+    if (!same) from.set(file, at);
+    return { ...one, n, file };
+  });
+  const { list, files } = listsAfter(before, { made: numbered, failed }, plan, now);
+  const added = list.builds.filter((one) => one.made === now && numbered.some(({ file }) => file === one.file));
   if (release) {
-    if (!there.some((one) => one.name === 'builds.json')) await replace(gh, release, 'builds.json', `${JSON.stringify(before, null, 2)}\n`);
-    for (const { t3, file } of added) {
-      // Of a run that was cut off before its list was written, so nobody was told of it.
-      const orphan = there.find((one) => one.name === file);
-      if (orphan) await gh.remove(orphan);
-      await put(gh, release, file, fs.readFileSync(path.join(folder, `built-${t3}`, file)), 'application/gzip');
-    }
+    for (const { file } of added) if (from.has(file)) await put(gh, release, file, fs.readFileSync(from.get(file)), 'application/gzip');
     for (const [name, text] of Object.entries(files)) await replace(gh, release, name, text);
-    for (const one of leftOver(await gh.files(release.id), before, list, now)) await gh.remove(one);
+    for (const one of leftOver(await gh.files(release.id), list, plan.stay, now)) await gh.remove(one);
   }
   await tell(gh, issueText(list));
-  return { list, files, added, failed: results.failed };
+  return { list, added, failed };
 }

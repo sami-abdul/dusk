@@ -8,7 +8,7 @@ import { afterRun, isNightly, listing, nameOf, SLUG } from './rules.mjs';
 function answerIn(folder) {
   try {
     const { ok, why, misfit, commit, sha256: tried } = JSON.parse(fs.readFileSync(path.join(folder, 'result.json'), 'utf8'));
-    return { ok: ok === true, why, misfit: misfit === true, commit, tried };
+    return { ok: ok === true, why: typeof why === 'string' ? why : undefined, misfit: misfit === true, commit, tried };
   } catch {
     return { ok: false, why: 'The machine gave no answer.' };
   }

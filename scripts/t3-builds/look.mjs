@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import { fingerprint } from '../lib/inside-t3-pieces.mjs';
 import { ours, startRun, underWay } from './lib/github.mjs';
 import { versionsOfT3 } from './lib/plan.mjs';
-import { isInOrder, listOf, Lost } from './lib/publishing.mjs';
-import { EMPTY, FIRST, isNightly, isVersion, NIGHTLIES, whatToBuild } from './lib/rules.mjs';
+import { isInOrder, listOf } from './lib/publishing.mjs';
+import { FIRST, isNightly, isVersion, NIGHTLIES, whatToBuild } from './lib/rules.mjs';
 
 const { GITHUB_REF_NAME, GITHUB_STEP_SUMMARY, PUBLISHES, VERSIONS = '' } = process.env;
 const say = (...lines) => {
@@ -16,12 +16,7 @@ const say = (...lines) => {
 const gh = ours();
 const release = await gh.release();
 const active = await underWay(GITHUB_REF_NAME);
-let lost = null;
-const list = await listOf(gh, release).catch((err) => {
-  if (!(err instanceof Lost)) throw err;
-  lost = err.message;
-  return EMPTY;
-});
+const list = await listOf(gh, release);
 const { all, released } = await versionsOfT3(list);
 
 /** What a person typed: versions, and `stable:3` or `nightly:10` for that many of the newest. */
@@ -40,14 +35,13 @@ const parts = fingerprint();
 const { builds, stay } = whatToBuild({ list, released, parts, asked, active, files, now: new Date().toISOString() });
 say(`T3 Code has ${released.length} versions that get a build. ${list.builds.length} are there, and ${active.length} on their way.`);
 for (const { t3 } of active.filter((one) => asked?.includes(one.t3))) say(`- ${t3} is on its way already`);
-if (lost) say(`Nothing is built: ${lost}.`);
-else for (const { t3, n, line } of builds) {
+for (const { t3, n, line } of builds) {
   await startRun(GITHUB_REF_NAME, { version: t3, number: String(n), line: String(line) });
   say(`- started ${t3}, number ${n}`);
 }
 // A run of a version puts the lists right too, so this is for when there is none.
-const isIdle = !active.length && (lost || !builds.length);
-if (isIdle && PUBLISHES === 'true' && (lost || !await isInOrder(gh, release, { parts, stay }))) {
+const isIdle = !active.length && !builds.length;
+if (isIdle && PUBLISHES === 'true' && !await isInOrder(gh, release, { parts, stay })) {
   await startRun(GITHUB_REF_NAME, {});
   say('- started a run for the lists in the release, which are not what they should be');
-} else if (isIdle && !lost) say('Nothing to do.');
+} else if (isIdle) say('Nothing to do.');

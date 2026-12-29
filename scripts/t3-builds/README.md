@@ -38,9 +38,14 @@ The release has the tag `t3-interface`. It is marked as a trial, so GitHub never
 
 T3's device view has 3D models of iPhones and an iPad, which Apple made. T3's list of their sources says that no license to hand them on has been established. So no build has them, also not one that a person makes on their own computer: `scripts/lib/inside-t3-models.mjs` takes them out, and an archive with a model in it is refused. T3 shows those devices as it shows every other one, flat or in the plain shape that it draws itself.
 
-Stable versions stay. Nightlies beyond the newest 20 go, and so does an archive that was replaced, with the first change of the lists that comes an hour later. A file that a person put there is never deleted. When one stands where a list belongs, it gets another name.
+An archive goes for one of two reasons, each time the lists change:
 
-When `builds.json` is gone or cannot be read while archives are there, nothing is built or changed, and the issue says how to put it right. The newest run of `t3 build` that published has the list in its file `published`.
+- The list names a newer one for the same version, made more than an hour ago.
+- It is a nightly that is no longer among the newest 20. That goes at once, and never while T3's versions could not be read.
+
+A file that a person put there is never deleted. When one stands where a list belongs, it gets another name.
+
+The list heals by itself. An entry in `builds.json` counts only when it is whole and the release holds the archive that it names, with its size and checksum. Any other is as if it were not there, and a list that is gone or broken is an empty one. The next looks build what is missing, under new numbers, and the old archives stay until their replacements have been there for an hour. When GitHub does not answer, the run ends and changes nothing, and the next look goes on.
 
 A version where the entry has no place is given up at once, any other failure after the third time. From then on it gets one more try a day, since GitHub or npm can have been at fault. One issue names them, also before anything was ever published. It is the same one each time, and it closes when none is left. Both are tried again when what we add changes, or on request.
 

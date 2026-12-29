@@ -169,12 +169,4 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
           NUMBER: ${{ inputs.number }}
-        run: node scripts/t3-builds/publish.mjs results published
-      # The lists as they are now, should somebody take them out of the release.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: published
-          path: published
-          retention-days: 90
-          if-no-files-found: ignore
-          overwrite: true
+        run: node scripts/t3-builds/publish.mjs results

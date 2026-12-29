@@ -61,7 +61,7 @@ export const underWay = async (branch) => (await api(`${RUNS}/runs?branch=${enco
   .filter((one) => one.status !== 'completed').map((one) => readRun(one.display_title)).filter(Boolean);
 export const startRun = (branch, inputs) => api(`${RUNS}/dispatches`, { method: 'POST', body: { ref: branch, inputs } });
 
-/** The list in the release as it is now, or null while there is none. */
+/** What `builds.json` in the release says now, or null while there is none. When GitHub does not give it out, that is an error and no answer. */
 export async function listNow(gh, release) {
   if (!release) return null;
   for (let tries = 3; ; tries--) {

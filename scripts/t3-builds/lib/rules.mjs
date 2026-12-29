@@ -17,7 +17,7 @@ export const TRIES = 3;
 const REST_MS = 24 * 3_600_000;
 /** What the public directory takes in one listing. */
 const LISTED = 32;
-/** An archive that was replaced stays this long, for whoever read the list a moment ago. */
+/** An archive that was replaced stays longer than this. */
 const HOLD_MS = 3_600_000;
 
 const VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-nightly\.(\d{8})\.(\d+))?$/;
@@ -62,12 +62,36 @@ export function versionsIn(printed) {
 export const candidates = (versions) => [...versions].filter((version) => isNightly(version) || newestFirst(version, FIRST) <= 0).sort(newestFirst);
 
 export const EMPTY = { format: 1, builds: [], unfit: [], tried: [] };
-/** What the release says now. Anything that is no list of ours stops the run, or it would write over it. */
-export function readList(text) {
-  if (text === null) return EMPTY;
-  const list = JSON.parse(text);
-  if (list?.format !== 1 || !Array.isArray(list.builds) || !Array.isArray(list.unfit)) throw new Error('builds.json is not in the form that this workflow writes.');
-  return { ...EMPTY, ...list };
+const isDate = (text) => typeof text === 'string' && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(text) && !Number.isNaN(Date.parse(text));
+const isText = (text) => typeof text === 'string' && text !== '';
+const isHash = (text, length) => typeof text === 'string' && text.length === length && /^[0-9a-f]+$/.test(text);
+const isCount = (number) => Number.isSafeInteger(number) && number > 0;
+const isTry = ({ t3, parts, count, why, since, again }) => isVersion(t3) && isText(parts) && isCount(count) && isText(why) && why === plain(why) && isDate(since) && (again === undefined || isDate(again));
+const isUnfit = ({ t3, why, since }) => isVersion(t3) && isText(why) && why === plain(why) && isDate(since);
+/** Whether an entry has all its fields and the release holds exactly the archive that it names. */
+const isBuild = (one, files) => isVersion(one.t3) && isCount(one.n) && isHash(one.commit, 40) && isHash(one.dusk, 40) && isText(one.parts) && isHash(one.sha256, 64) && isCount(one.bytes) && isDate(one.made)
+  && one.file === nameOf(one.t3, one.n)
+  && files.some(({ name, state, size = one.bytes, digest }) => name === one.file && state === 'uploaded' && size === one.bytes && (!digest || digest === `sha256:${one.sha256}`));
+
+/**
+ * What the list in the release says and is true. Everything else in it is as if it were not there, so a list that is
+ * gone, broken or old costs new builds and nothing more: the next looks make what is missing.
+ */
+export function readList(text, files) {
+  let list = null;
+  try {
+    list = JSON.parse(text);
+  } catch {
+    // It is no list then.
+  }
+  if (list?.format !== 1) return EMPTY;
+  const those = (all, is) => (Array.isArray(all) ? all : []).filter((one) => one !== null && typeof one === 'object' && is(one));
+  const builds = those(list.builds, (one) => isBuild(one, files));
+  return {
+    ...EMPTY,
+    builds: builds.filter((one) => !builds.some((other) => other.t3 === one.t3 && other.n > one.n)),
+    unfit: those(list.unfit, isUnfit), tried: those(list.tried, isTry),
+  };
 }
 
 /** Whether a version went wrong too often with what we add now. */
@@ -102,17 +126,19 @@ export function whatToBuild({ list, released, parts, now, asked = null, active =
 
 /** One line of plain text. What a build or T3's window said is a stranger's text, and it goes into an issue. */
 export function plain(text) {
-  const line = String(text ?? '').replace(/\s+/g, ' ').replace(/[^\w .,:;()'"/+-]/g, '').replace(/\b(?:[a-z][\w+.-]*:\/\/|www\.|(?:mailto|xmpp|tel):)\S+/gi, 'an address').replace(/\bGH-(?=\d)/gi, 'GH ').trim();
+  const line = (typeof text === 'string' ? text : '').replace(/\s+/g, ' ').replace(/[^\w .,:;()'"/+-]/g, '').replace(/\b(?:[a-z][\w+.-]*:\/\/|www\.|(?:mailto|xmpp|tel):)\S+/gi, 'an address').replace(/\bGH-(?=\d)/gi, 'GH ').trim();
   return line.length > 200 ? `${line.slice(0, 197)}...` : line || 'It ended without a word.';
 }
+
+/** Whether a nightly is older than the newest ones that T3 has published. When nobody knows those, none is. */
+const isBeyond = (version, stay) => isNightly(version) && stay.length > 0 && newestFirst(version, [...stay].sort(newestFirst).at(-1)) > 0;
 
 /**
  * The lists after a run. `made` are the builds that passed everything, as `builds.json` names them, and `failed`
  * the versions that did not, with `why`, and with `misfit` when the entry has no place there.
  */
 export function afterRun(list, { made, failed, stay, parts, now }) {
-  // A nightly that came out since `stay` was read is newer than all of them.
-  const stays = (version) => !isNightly(version) || stay.includes(version) || !stay.length || newestFirst(version, stay[0]) < 0;
+  const stays = (version) => !isBeyond(version, stay);
   const isNew = (one) => !list.builds.some((old) => old.t3 === one.t3 && old.n >= one.n);
   const added = made.filter((one) => stays(one.t3) && isNew(one));
   const builds = [...added, ...list.builds.filter((old) => stays(old.t3) && !added.some((one) => one.t3 === old.t3))].sort((a, b) => newestFirst(a.t3, b.t3));
@@ -130,11 +156,16 @@ export function afterRun(list, { made, failed, stay, parts, now }) {
   return { format: 1, builds, unfit, tried };
 }
 
-/** The files of the release that may go: archives of ours that neither the list before this run nor the one after it names, and none whose version got another one just now. */
-export function leftOver(assets, before, after, now = '9999-12-31') {
-  const named = new Set([...before.builds, ...after.builds].map((one) => one.file));
-  const isRecent = (version) => before.builds.some((one) => one.t3 === version && Date.parse(now) - Date.parse(one.made) < HOLD_MS);
-  return assets.filter((one) => isOurs(one) && readName(one.name) && !named.has(one.name) && !isRecent(readName(one.name).t3));
+/**
+ * The archives of the release that may go: one whose version has a newer one in the list for over an hour, since
+ * somebody can have read the list a moment ago, and a nightly beyond the newest. What an earlier list said does not matter.
+ */
+export function leftOver(assets, { builds }, stay, now) {
+  const isReplaced = ({ t3, n }) => builds.some((one) => one.t3 === t3 && one.n > n && Date.parse(now) - Date.parse(one.made) > HOLD_MS);
+  return assets.filter((one) => {
+    const about = isOurs(one) && readName(one.name);
+    return about && (isReplaced(about) || isBeyond(about.t3, stay));
+  });
 }
 
 /** What the one issue says, or null when every version has its build. What a stranger's code said stands there as code, so GitHub makes nothing of it. How often each was tried stays out, so the text changes only with the facts. */
@@ -144,16 +175,6 @@ export function issueText(list) {
   const line = ({ t3, why, since }) => `- **${t3}**, since ${since.slice(0, 10)}${list.builds.some((one) => one.t3 === t3) ? ', the build before stays' : ', no build'}: \`${why}\``;
   return `The workflow \`t3 builds\` makes no build for these versions of T3 Code now:\n\n${stuck.map(line).join('\n')}\n\nIt tries them again when what we add to T3's interface changes and, unless the entry has no place there, once a day. Or on request:\n\n\`\`\`\ngh workflow run t3-builds.yml -f versions=${stuck[0].t3}\n\`\`\`\n\nThis page is written by the workflow, and it closes it when none is left.`;
 }
-
-/** What the issue says when the list itself is lost. Then nobody knows which archive belongs to which version, so nothing is changed. */
-export const lostText = (why, tag) => `The workflow \`t3 builds\` has stopped and changed nothing in the release \`${tag}\`: ${why}.
-
-That list says which archive is for which version of T3 Code, with its checksum. One of these puts it right, and the next look then goes on by itself:
-
-- Put \`builds.json\` back. The newest run of \`t3 build\` that published has it, in its file \`published\`.
-- Or delete all archives, \`builds.json\` and \`${SLUG}.json\` from the release. Then every version is built again.
-
-This page is written by the workflow, and it closes it when all is well.`;
 
 /** The description for the public directory, by https://t3extensions.com/schema/frontend.json. */
 export function listing(list, { words, repository, owner, addressOf }) {

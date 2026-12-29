@@ -20,5 +20,6 @@
 - [x] 5.1 One version of T3 for each run, started by the look, at most four at once.
 - [x] 5.2 No 3D model in any build, and T3's device view works without them.
 - [x] 5.3 No cache in any workflow.
-- [x] 5.4 A lost list stops everything, and the issue says so.
-- [x] 5.5 Three tries count before the first release, a person's file is never deleted, no address in the issue leads anywhere, and the text of the GPL is in each archive.
+- [x] 5.4 The list heals by itself: only true entries count, and the next looks build what is missing.
+- [x] 5.5 An archive goes only when it was replaced over an hour ago or is a nightly beyond the newest 20.
+- [x] 5.6 Three tries count before the first release, a person's file is never deleted, no address in the issue leads anywhere, and the text of the GPL is in each archive.

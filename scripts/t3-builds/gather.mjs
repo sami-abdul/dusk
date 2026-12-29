@@ -14,18 +14,15 @@ import { promisify } from 'node:util';
 import { ours } from './lib/github.mjs';
 import { addressOf, OWNER, REPOSITORY, WORDS } from './lib/names.mjs';
 import { planNow } from './lib/plan.mjs';
-import { listOf, Lost } from './lib/publishing.mjs';
+import { listOf } from './lib/publishing.mjs';
 import { collect, listsAfter } from './lib/results.mjs';
-import { EMPTY, plain, SLUG } from './lib/rules.mjs';
+import { plain, SLUG } from './lib/rules.mjs';
 
 const [folder, out] = process.argv.slice(2);
 const LISTING = `${SLUG}.json`;
 const now = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 const gh = ours();
-const before = await listOf(gh, await gh.release()).catch((err) => {
-  if (err instanceof Lost) return EMPTY;
-  throw err;
-});
+const before = await listOf(gh, await gh.release());
 const plan = await planNow(before, process.env);
 const results = collect(folder, plan, now);
 const { files } = listsAfter(before, results, plan, now);

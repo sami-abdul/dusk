@@ -11,7 +11,7 @@ const REPO = path.resolve(import.meta.dirname, '../../..');
 const lib = (name: string) => import(path.join(REPO, 'scripts/t3-builds/lib', name));
 const { afterRun, candidates, EMPTY, issueText, leftOver, LINES, listing, nameOf, newestFirst, plain, readList, readName, readRun, versionsIn, whatToBuild } = await lib('rules.mjs');
 const { naming, pack, PAPERS, problemOf, sha256 } = await lib('archive.mjs');
-const { isInOrder, publish } = await lib('publishing.mjs');
+const { isInOrder, listOf, publish } = await lib('publishing.mjs');
 const { addressOf, WORDS } = await lib('names.mjs');
 
 const NOW = '2026-12-29T12:00:00Z';
@@ -151,19 +151,31 @@ describe('the lists after a run', () => {
     expect(now.builds.map((one: { t3: string }) => one.t3)).toEqual([late, newest]);
   });
 
-  it('take away only archives of this workflow that no list names, the one before included', () => {
-    const [before, now] = [list({ builds: [build('0.1.17')] }), list({ builds: [build('0.1.17', { n: 2 })] })];
+  it('take away only archives of this workflow that were replaced over an hour ago, and nightlies beyond the newest', () => {
     const bot = { login: 'github-actions[bot]' };
-    const files = [
-      { name: nameOf('0.1.17', 1), uploader: bot }, { name: nameOf('0.1.17', 2), uploader: bot }, { name: nameOf('0.1.16', 1), uploader: bot },
-      { name: nameOf('0.1.15', 1), uploader: { login: 'someone' } }, { name: 'notes.txt', uploader: bot }, { name: 'builds.json', uploader: bot },
-    ];
-    expect(leftOver(files, before, now).map((one: { name: string }) => one.name)).toEqual([nameOf('0.1.16', 1)]);
+    const names = [nameOf('0.1.17', 1), nameOf('0.1.17', 2), nameOf('0.1.17', 3), nameOf('0.1.16', 1), nameOf(nightly(5), 1), nameOf(nightly(6), 1), 'notes.txt', 'builds.json'];
+    const files = [...names.map((name) => ({ name, uploader: bot })), { name: nameOf('0.1.17', 0), uploader: { login: 'someone' } }];
+    const goes = (made: string, stay: string[]) => leftOver(files, list({ builds: [build('0.1.17', { n: 2, made })] }), stay, NOW).map((one: { name: string }) => one.name);
+    expect(goes('2026-12-29T10:59:59Z', [nightly(7), nightly(6)])).toEqual([nameOf('0.1.17', 1), nameOf(nightly(5), 1)]);
+    expect(goes('2026-12-29T11:00:00Z', [nightly(5)])).toEqual([]);
+    // Nobody knows T3's versions.
+    expect(goes(NOW, [])).toEqual([]);
   });
 
-  it('stop at a list in another form', () => {
-    expect(readList(null)).toEqual(EMPTY);
-    expect(() => readList('{"format":2}')).toThrow();
+  it('come from what is true in the list before, and from nothing else in it', () => {
+    const good = build('0.1.18', { dusk: COMMIT });
+    const held = { name: good.file, state: 'uploaded', size: 5, digest: `sha256:${good.sha256}` };
+    const read = (one: unknown, file: object = held) => readList(JSON.stringify({ format: 1, builds: [one, good.t3 === '0.1.18' ? {} : null] }), [file]).builds;
+    expect(read(good)).toEqual([good]);
+    for (const [field, value] of Object.entries({ t3: '0.1', n: '1', commit: 'main', dusk: null, parts: '', file: nameOf('0.1.18', 2), sha256: 'b'.repeat(64), bytes: 6, made: 'today' })) {
+      expect([field, read({ ...good, [field]: value })]).toEqual([field, []]);
+      expect([field, read({ ...good, [field]: undefined })]).toEqual([field, []]);
+    }
+    for (const other of [{ name: 'x' }, { size: 6 }, { digest: `sha256:${'b'.repeat(64)}` }, { state: 'starter' }]) expect(read(good, { ...held, ...other })).toEqual([]);
+    const once = { t3: '0.1.17', parts: 'now', count: 1, why: 'x', since: NOW };
+    const all = { format: 1, builds: null, unfit: {}, tried: [null, once, { ...once, count: 'many' }, { ...once, why: '`x` @someone' }, { ...once, again: 5 }] };
+    expect(readList(JSON.stringify(all), [])).toEqual({ ...EMPTY, tried: [once] });
+    for (const text of [null, '', '<html>', 'null', '[]', '5', '{"format":2,"builds":[]}', '{"format":1}']) expect(readList(text, [])).toEqual(EMPTY);
     expect(readName('dusk-for-t3-0.1.18-2.tar.gz')).toEqual({ t3: '0.1.18', n: 2 });
     expect(readName('dusk-for-t3-../x-2.tar.gz')).toBeNull();
   });
@@ -289,13 +301,14 @@ describe.skipIf(process.platform !== 'linux')('an archive', () => {
 
 /** GitHub's release and issues, as far as a run sees them. Every change is written down in `did`. */
 function madeUpGitHub() {
-  type File = { id: number; name: string; bytes: Buffer; state: string; uploader: { login: string } };
+  type File = { id: number; name: string; bytes: Buffer; state: string; size: number; digest: string; uploader: { login: string } };
   let next = 1;
   const state = { release: null as null | { id: number }, files: [] as File[], issues: [] as { number: number; state: string; body: string }[], did: [] as string[], stopAt: '', cutAfter: Infinity };
   const note = (what: string) => {
     if ((state.stopAt && what.startsWith(state.stopAt)) || state.did.length === state.cutAfter) throw new Error('cut off');
     state.did.push(what);
   };
+  const about = (bytes: Buffer) => ({ bytes, size: bytes.length, digest: `sha256:${sha256(bytes)}`, state: 'uploaded' });
   const gh = {
     release: async () => state.release,
     makeRelease: async () => { note('release'); return (state.release = { id: 1 }); },
@@ -304,9 +317,9 @@ function madeUpGitHub() {
     upload: async (_: object, name: string, bytes: Buffer) => {
       note(`upload ${name}`);
       if (state.files.some((one) => one.name === name)) throw new Error('GitHub answered 422');
-      const file = { id: next++, name, bytes: Buffer.from(bytes), state: 'uploaded', uploader: { login: 'github-actions[bot]' } };
+      const file = { id: next++, name, ...about(Buffer.from(bytes)), uploader: { login: 'github-actions[bot]' } };
       state.files.push(file);
-      return { id: file.id, size: bytes.length, digest: `sha256:${sha256(bytes)}` };
+      return { id: file.id, size: file.size, digest: file.digest };
     },
     rename: async ({ id }: File, name: string) => { note(`name ${name}`); state.files.find((one) => one.id === id)!.name = name; },
     remove: async ({ id }: File) => { note(`remove ${state.files.find((one) => one.id === id)!.name}`); state.files = state.files.filter((one) => one.id !== id); },
@@ -316,12 +329,12 @@ function madeUpGitHub() {
   };
   const held = () => state.files.map((one) => one.name).sort();
   const builds = () => JSON.parse(state.files.find((one) => one.name === 'builds.json')!.bytes.toString());
-  return { state, gh, held, builds };
+  return { state, gh, held, builds, about };
 }
 
 describe.skipIf(process.platform !== 'linux')('publishing', () => {
   const planned = (t3: string, n = 1) => ({ t3, n, commit: COMMIT });
-  const planOf = (...builds: object[]) => ({ parts: 'now', dusk: COMMIT, stay: [nightly(1), nightly(2)], builds });
+  const planOf = (...builds: object[]) => ({ parts: 'now', dusk: COMMIT, stay: [nightly(2), nightly(1)], builds });
   let folder = '';
   const leave = (name: string, result: object, files: Record<string, Buffer> = {}) => {
     fs.mkdirSync(path.join(folder, name), { recursive: true });
@@ -340,7 +353,7 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     passed('0.1.18');
     await publish(gh, folder, planOf(planned('0.1.18')), NOW);
     const file = nameOf('0.1.18', 1);
-    expect(state.did).toEqual(['release', 'upload builds.json.new', 'name builds.json', `upload ${file}`, 'upload builds.json.new', 'remove builds.json', 'name builds.json', 'upload dusk.json.new', 'name dusk.json']);
+    expect(state.did).toEqual(['release', `upload ${file}`, 'upload builds.json.new', 'name builds.json', 'upload dusk.json.new', 'name dusk.json']);
     expect(held()).toEqual(['builds.json', file, 'dusk.json'].sort());
     const [one] = builds().builds;
     const { bytes } = state.files.find(({ name }) => name === file)!;
@@ -387,39 +400,111 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     expect(left).toEqual([[1, 0], [1, 0], [0, 1]]);
   });
 
-  it.each([
-    ['is gone', (files: { name: string }[]) => files.filter((one) => one.name !== 'builds.json')],
-    ['cannot be read', (files: { name: string }[]) => files.map((one) => (one.name === 'builds.json' ? { ...one, bytes: Buffer.from('{"format":1,"bui') } : one))],
-  ])('stops when the list %s, changes nothing, says so in the issue, and goes on once it is back', async (why, lose) => {
+  /** What the next looks do, each with the runs that it starts, until one finds nothing to do. Nobody helps. */
+  async function heal({ gh, state, held }: ReturnType<typeof madeUpGitHub>, released: string[], parts = 'now') {
+    const good = held().filter((name) => readName(name));
+    const since = new Map<string, number>();
+    for (let hour = 14; ; hour += 0.5) {
+      const now = new Date(Date.parse('2026-12-29T00:00:00Z') + hour * 3_600_000).toISOString();
+      const list = await listOf(gh, state.release);
+      const { builds: due } = whatToBuild({ list, released, parts, now, files: held() });
+      if (!due.length && await isInOrder(gh, state.release, { ...planOf(), parts })) break;
+      expect(hour).toBeLessThan(17);
+      for (const { t3, n } of due) {
+        expect(held().some((name) => readName(name)?.t3 === t3 && readName(name)!.n >= n)).toBe(false);
+        passed(t3, n);
+        await publish(gh, folder, { ...planOf(planned(t3, n)), parts }, now);
+        since.set(t3, hour);
+      }
+      if (!due.length) await publish(gh, folder, { ...planOf(), parts }, now);
+      for (const name of good) if (!held().includes(name)) expect(hour - (since.get(readName(name)!.t3) ?? hour)).toBeGreaterThan(1);
+    }
+    const builds = JSON.parse(state.files.find((one) => one.name === 'builds.json')!.bytes.toString()).builds as { t3: string; parts: string; file: string; sha256: string }[];
+    expect(builds.map((one) => [one.t3, one.parts])).toEqual(released.map((t3) => [t3, parts]));
+    for (const { file, sha256: sum } of builds) expect(state.files.find((one) => one.name === file)?.digest).toBe(`sha256:${sum}`);
+    expect(Object.keys(JSON.parse(state.files.find((one) => one.name === 'dusk.json')!.bytes.toString()).install.builds)).toEqual(released);
+    expect(good.filter((name) => !held().includes(name))).toEqual([]);
+    expect(state.issues).toEqual([]);
+  }
+
+  const STABLE = ['0.1.18', '0.1.17', '0.1.16'];
+  type Hub = ReturnType<typeof madeUpGitHub>;
+  const rewrite = (change: (list: { builds: Record<string, unknown>[] }) => unknown) => ({ state, about }: Hub) => {
+    const file = state.files.find((one) => one.name === 'builds.json')!;
+    Object.assign(file, about(Buffer.from(JSON.stringify(change(JSON.parse(file.bytes.toString()))))));
+  };
+  it.each<[string, (hub: Hub) => void]>([
+    ['is gone', ({ state }) => { state.files = state.files.filter((one) => one.name !== 'builds.json'); }],
+    ['is cut in half', ({ state, about }) => { Object.assign(state.files.find((one) => one.name === 'builds.json')!, about(Buffer.from('{"format":1,"bui'))); }],
+    ['is empty', rewrite((list) => ({ ...list, builds: [] }))],
+    ['lacks one build', rewrite((list) => ({ ...list, builds: list.builds.slice(1) }))],
+    ['has an entry without a file', rewrite((list) => ({ ...list, builds: list.builds.map(({ file, ...one }) => one) }))],
+    ['has entries that are nothing', rewrite((list) => ({ ...list, builds: [{}, null, ...list.builds.slice(1)], tried: null, unfit: {} }))],
+    ['names an archive that somebody deleted', ({ state }) => { state.files = state.files.filter((one) => one.name !== nameOf('0.1.17', 1)); }],
+    ['names an archive that somebody changed', ({ state, about }) => { Object.assign(state.files.find((one) => one.name === nameOf('0.1.17', 1))!, about(archive({ 'more.js': '' }))); }],
+  ])('heals by itself when the list %s, and no archive goes before its replacement was there for an hour', async (_what, spoil) => {
+    const hub = madeUpGitHub();
+    for (const t3 of STABLE) {
+      passed(t3);
+      await publish(hub.gh, folder, planOf(planned(t3)), NOW);
+    }
+    spoil(hub);
+    await heal(hub, STABLE);
+  });
+
+  it('heals by itself when somebody puts an older list back', async () => {
+    const hub = madeUpGitHub();
+    for (const [parts, n, now] of [['before', 1, NOW], ['now', 2, '2026-12-29T13:55:00Z']] as const) {
+      for (const t3 of STABLE) {
+        passed(t3, n);
+        await publish(hub.gh, folder, { ...planOf(planned(t3, n)), parts }, now);
+      }
+      const file = hub.state.files.find((one) => one.name === 'builds.json')!;
+      if (n === 1) hub.state.stopAt = file.bytes.toString();
+    }
+    const older = hub.state.stopAt;
+    hub.state.stopAt = '';
+    rewrite(() => JSON.parse(older))(hub);
+    await heal(hub, STABLE);
+  });
+
+  it('changes nothing and opens no issue while GitHub does not answer', async () => {
     const { gh, state } = madeUpGitHub();
     passed('0.1.18');
     await publish(gh, folder, planOf(planned('0.1.18')), NOW);
-    const good = state.files;
-    state.files = lose(good) as typeof good;
-    const lost = [...state.files];
+    const before = [...state.files];
     state.did.length = 0;
     passed('0.1.17');
-    expect(await publish(gh, folder, planOf(planned('0.1.17')), NOW)).toMatchObject({ added: [], lost: expect.stringContaining(why) });
-    expect([state.did, state.files]).toEqual([[], lost]);
-    expect(state.issues).toMatchObject([{ state: 'open', body: expect.stringContaining(`\`builds.json\` ${why}`) }]);
-    state.files = good;
-    expect(await isInOrder(gh, state.release, planOf())).toBe(false);
-    await publish(gh, folder, planOf(), NOW);
-    expect(state.issues).toMatchObject([{ state: 'closed' }]);
-    expect(await isInOrder(gh, state.release, planOf())).toBe(true);
+    const refuse = async () => { throw Object.assign(new Error('GitHub answered 403'), { final: true }); };
+    for (const broken of [{ ...gh, read: refuse }, { ...gh, files: refuse }, { ...gh, release: refuse }]) {
+      await expect(publish(broken, folder, planOf(planned('0.1.17')), NOW)).rejects.toThrow('403');
+      await expect(listOf(broken, state.release).then(() => broken.release())).rejects.toThrow('403');
+    }
+    expect([state.did, state.files, state.issues]).toEqual([[], before, []]);
+  }, 40_000);
+
+  it('counts a build that gives no text as its reason, and names it in the issue after three times', async () => {
+    const { gh, state, builds } = madeUpGitHub();
+    for (const why of [{ toString: 1 }, ['x'], 5, null, true]) {
+      leave('built-0.1.18', { ok: false, why });
+      await publish(gh, folder, planOf(planned('0.1.18')), NOW);
+    }
+    expect(builds().tried).toMatchObject([{ t3: '0.1.18', count: 5, why: 'It ended without a word.' }]);
+    expect(state.issues).toMatchObject([{ state: 'open', body: expect.stringContaining('`It ended without a word.`') }]);
   });
 
   it('never deletes a file that a person put there', async () => {
-    const { gh, state, held } = madeUpGitHub();
+    const { gh, state, held, about } = madeUpGitHub();
     passed('0.1.18');
     await publish(gh, folder, planOf(planned('0.1.18')), NOW);
     // Somebody put the list back by hand, and a file with the name of the next archive.
     const person = { login: 'someone' };
     state.files.find((one) => one.name === 'builds.json')!.uploader = person;
-    for (const [id, name] of [[900, nameOf('0.1.17', 1)], [901, 'dusk.json.new'], [902, nameOf('0.1.16', 1)]] as const) state.files.push({ id, name, bytes: Buffer.from('theirs'), state: 'uploaded', uploader: person });
+    for (const [id, name] of [[900, nameOf('0.1.17', 1)], [901, 'dusk.json.new'], [902, nameOf('0.1.16', 1)]] as const) state.files.push({ id, name, ...about(Buffer.from('theirs')), uploader: person });
     passed('0.1.17');
-    const { failed } = await publish(gh, folder, planOf(planned('0.1.17')), NOW);
-    expect(failed).toMatchObject([{ t3: '0.1.17', why: expect.stringContaining('A person put a file') }]);
+    const { added } = await publish(gh, folder, planOf(planned('0.1.17')), NOW);
+    // The archive takes the next number.
+    expect(added).toMatchObject([{ t3: '0.1.17', n: 2, file: nameOf('0.1.17', 2) }]);
     expect(state.files.filter((one) => one.uploader === person)).toHaveLength(4);
     expect(held().filter((name) => name.includes('.kept-'))).toEqual([expect.stringMatching(/^builds\.json\.kept-\d+$/), 'dusk.json.new.kept-901']);
     expect(await isInOrder(gh, state.release, planOf())).toBe(true);
@@ -457,7 +542,7 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     for (const { file } of builds().builds) expect(state.files.some((one) => one.name === file)).toBe(true);
   });
 
-  it('goes on after the very first run was cut off, wherever that was, and never takes the list for lost', async () => {
+  it('goes on after the very first run was cut off, wherever that was', async () => {
     passed('0.1.18');
     const whole = madeUpGitHub();
     await publish(whole.gh, folder, planOf(planned('0.1.18')), NOW);
@@ -466,35 +551,40 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
       state.cutAfter = at;
       await expect(publish(gh, folder, planOf(planned('0.1.18')), NOW)).rejects.toThrow('cut off');
       state.cutAfter = Infinity;
-      expect(await publish(gh, folder, planOf(planned('0.1.18')), '2026-12-29T13:00:00Z')).not.toHaveProperty('lost');
+      await publish(gh, folder, planOf(planned('0.1.18')), '2026-12-29T13:00:00Z');
       expect(held()).toEqual(whole.held());
       expect(await isInOrder(gh, state.release, planOf())).toBe(true);
     }
   });
 
   it('goes on after an upload that broke off and left an empty file', async () => {
-    const { gh, state, held } = madeUpGitHub();
+    const { gh, state, held, about } = madeUpGitHub();
     state.release = { id: 1 };
-    state.files.push({ id: 99, name: 'builds.json.new', bytes: Buffer.alloc(0), state: 'starter', uploader: { login: 'github-actions[bot]' } });
+    state.files.push({ id: 99, name: 'builds.json.new', ...about(Buffer.alloc(0)), state: 'starter', uploader: { login: 'github-actions[bot]' } });
     passed('0.1.18');
     await publish(gh, folder, planOf(planned('0.1.18')), NOW);
     expect(held()).toEqual(['builds.json', nameOf('0.1.18', 1), 'dusk.json'].sort());
   });
 
-  it('leaves a replaced archive for one more change, for whoever read the list a moment ago', async () => {
+  it('leaves a replaced archive for an hour, for whoever read the list a moment ago, and takes a nightly beyond the newest at once', async () => {
     const { gh, held } = madeUpGitHub();
     for (const n of [1, 2, 3]) {
       passed('0.1.18', n);
       await publish(gh, folder, planOf(planned('0.1.18', n)), `2026-12-29T1${n}:00:00Z`);
     }
-    expect(held().filter((name) => readName(name))).toEqual([nameOf('0.1.18', 2), nameOf('0.1.18', 3)]);
+    expect(held().filter((name) => readName(name))).toHaveLength(3);
     // Other versions are published minutes later, each by a run of its own.
     passed('0.1.17');
     await publish(gh, folder, planOf(planned('0.1.17')), '2026-12-29T13:05:00Z');
     expect(held()).toContain(nameOf('0.1.18', 2));
     passed('0.1.16');
     await publish(gh, folder, planOf(planned('0.1.16')), '2026-12-29T14:05:00Z');
-    expect(held()).not.toContain(nameOf('0.1.18', 2));
+    expect(held().filter((name) => readName(name)?.t3 === '0.1.18')).toEqual([nameOf('0.1.18', 3)]);
+    passed(nightly(1));
+    await publish(gh, folder, planOf(planned(nightly(1))), '2026-12-29T14:10:00Z');
+    expect(held()).toContain(nameOf(nightly(1), 1));
+    await publish(gh, folder, { ...planOf(), stay: [nightly(3), nightly(2)] }, '2026-12-29T14:11:00Z');
+    expect(held()).not.toContain(nameOf(nightly(1), 1));
   });
 
   it('writes one issue, opens the same one again, and closes it when all is well', async () => {

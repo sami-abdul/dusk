@@ -383,7 +383,7 @@ describe.skipIf(!fs.existsSync(workflowFolder))('the workflows of a public repos
     // The files of a run can be written by the code it built, so a second version in it, or a file of another run, would be at its mercy.
     expect(text).not.toMatch(/matrix|run-id:|github-token:/);
     expect(jobs.get('publish')).toContain("vars.T3_BUILDS == 'on' && github.ref == 'refs/heads/main'");
-    expect(jobs.get('publish')!.match(/^ +(?:- )?run: .*$/gm)?.map((line) => line.trim())).toEqual(['run: node scripts/t3-builds/publish.mjs results published']);
+    expect(jobs.get('publish')!.match(/^ +(?:- )?run: .*$/gm)?.map((line) => line.trim())).toEqual(['run: node scripts/t3-builds/publish.mjs results']);
     expect(text).toMatch(/^ {2}group: t3-build-\$\{\{ inputs\.version && inputs\.line \|\| 'lists' \}\}\n {2}queue: max$/m);
     expect(text).toContain("options: ['1', '2', '3', '4']");
   });

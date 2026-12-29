@@ -55,18 +55,26 @@ The jobs that build and try SHALL have no secret and no right to change the repo
 - **THEN** nothing of it is published
 
 ### Requirement: The List Is Never Ahead Of The Files
-Archives SHALL be uploaded before `builds.json` and `dusk.json`, which name them, and an archive SHALL never change under its name. A build that another run published SHALL stay. Stable versions SHALL stay, nightlies beyond the newest 20 SHALL go, and only files that this workflow made SHALL be taken away. A file that a person put there SHALL never be deleted.
+Archives SHALL be uploaded before `builds.json` and `dusk.json`, which name them, and an archive SHALL never change under its name. A build that another run published SHALL stay. An archive SHALL be taken away for one of two reasons only: the list in force names a build of the same version with a higher number, made more than an hour ago, or it is a nightly beyond the newest 20 that T3 has published. The second SHALL never hold when T3's versions could not be read. What an earlier list said SHALL NOT matter. A file that a person put there SHALL never be deleted.
 
 #### Scenario: Cut off in the middle
 - **WHEN** a run ends after it uploaded an archive and before it wrote the list
 - **THEN** the list still names only files that are there, and the next run goes on, also with nothing to build
 
-### Requirement: A Lost List Stops Everything
-When `builds.json` is missing or cannot be read while archives lie in the release, no version SHALL be built and nothing in the release SHALL change. The issue SHALL say so, and how to put it right.
+### Requirement: The List Heals By Itself
+An entry of `builds.json` SHALL count only when it has all its fields in their form and the release holds the archive that it names, with its size and, where GitHub names one, its checksum. Any other entry SHALL be as if it were not there, and a list that is gone, broken or of another form SHALL be an empty one. What is missing then SHALL be built again by the next looks, with a number above every file of that version in the release, and no person SHALL have to put anything back. When GitHub does not answer, the run SHALL end, change nothing and open no issue.
 
-#### Scenario: Somebody deleted the list
-- **WHEN** `builds.json` is gone and the archives are there
-- **THEN** every archive stays, the issue says what happened, and the next look after the list is back goes on and closes the issue
+#### Scenario: Somebody deleted or spoiled the list
+- **WHEN** `builds.json` is gone, empty, broken or an older one, and the archives are there
+- **THEN** every archive stays until its replacement has been in the list for an hour, and after the next looks the list names a current build for every version
+
+#### Scenario: Somebody deleted an archive
+- **WHEN** the list names an archive that is not in the release
+- **THEN** the next look builds that version again, and the list names the new archive
+
+#### Scenario: GitHub refuses to answer
+- **WHEN** GitHub answers 403, 429 or an error of its own while the list is read
+- **THEN** nothing in the release changes, no issue is opened, and the next look goes on
 
 ### Requirement: A Version That Does Not Fit
 A version where the entry has no place SHALL be named as unfit with one plain line. One that fails in another way SHALL be tried three times first, and after that once a day, also before anything was published. It SHALL be tried again when what Dusk adds changed, or when a person asks. One issue SHALL name all of them, the same one each time, and SHALL be closed when none is left. The run itself SHALL NOT fail for it. Words of other people's code SHALL stand in the issue as plain text, without any address.
