@@ -4,3 +4,6 @@
 
 ## 2. A folder with a space in its name
 - [x] 2.1 Let the two patterns in `start-checks.test.ts` take the double quotes round a path.
+
+## 3. A test that started the reader of T3's history as a program
+- [x] 3.1 `asked-again-unread.test.ts` keeps reading it inside the test. On Node.js 24.0 a started one warns that SQLite is new there, and Dusk takes an empty answer with a warning for a failed read.

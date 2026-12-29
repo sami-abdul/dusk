@@ -561,7 +561,6 @@ describe('answers in lines with the numbers of the items, while they wait in the
       await meanwhile(() => write(text), { reads: false });
       expect(shown()).toEqual([{ open: [MENU], settled: four }]);
       await server.app.close();
-      vi.restoreAllMocks();
       t3.cleanup();
       runs.clear();
       t3 = createHarness();
