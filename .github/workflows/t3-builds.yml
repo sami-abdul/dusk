@@ -1,0 +1,65 @@
+# Looks which versions of T3 have no build of T3's interface with Dusk in it, and starts a run of t3-build.yml for
+# each: that one builds, tries and publishes a single version. What both do is in scripts/t3-builds/, with a page
+# of its own.
+#
+# It runs by itself only while the repository variable T3_BUILDS is `on`. Without that somebody can still start
+# it: the builds then stay with their runs, as files, and nothing is published. Off main nothing is published
+# either way.
+name: t3 builds
+run-name: ${{ inputs.versions && format('t3 builds of {0}', inputs.versions) || 't3 builds' }}
+
+on:
+  schedule:
+    - cron: '11,41 * * * *'
+  push:
+    branches: [main]
+    # What goes into T3's interface, and how it is built.
+    paths:
+      - .github/workflows/t3-build.yml
+      - .github/workflows/t3-builds.yml
+      - packages/shared/src/brand.ts
+      - scripts/inside-t3/**
+      - scripts/lib/inside-t3-build.mjs
+      - scripts/lib/inside-t3-models.mjs
+      - scripts/lib/inside-t3-pieces.mjs
+      - scripts/t3-builds/**
+      - web/public/icon-*.png
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: Versions such as "0.1.18", or "stable:3 nightly:10" for the newest. Empty builds what is missing.
+        type: string
+        default: ''
+
+permissions: {}
+
+# A look that waits gives way to a newer one, which finds the same work. What a person asked for waits for nobody.
+concurrency:
+  group: t3-builds-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'by-itself' }}
+  cancel-in-progress: false
+
+jobs:
+  # It may start other runs, so it runs nothing but our own code and installs nothing.
+  look:
+    if: github.event.repository.visibility == 'public' && (vars.T3_BUILDS == 'on' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
+    permissions:
+      actions: write
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            packages/shared/src
+            scripts
+            web/public
+      - name: Look
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PUBLISHES: ${{ vars.T3_BUILDS == 'on' && github.ref == 'refs/heads/main' }}
+          VERSIONS: ${{ inputs.versions }}
+        run: node scripts/t3-builds/look.mjs
