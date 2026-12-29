@@ -21,3 +21,6 @@ Whoever wants Dusk in the window of T3's desktop app has to build T3's interface
 - `.github/workflows/t3-builds.yml` and `scripts/t3-builds/`, which people who install Dusk do not get.
 - `scripts/lib/inside-t3-build.mjs`: the source and the build, moved out of `scripts/lib/inside-t3.mjs`, and where the ready builds are.
 - `server/src/__tests__/checks-on-github.test.ts`: one job of one workflow may write releases and issues.
+- `server/src/__tests__/t3-builds.test.ts`: the tests, with made-up answers of GitHub.
+- `scripts/lib/picture-cards.mjs`, `scripts/readme-picture.mjs`: the made-up cards of the README picture, shared with the pictures of the listing.
+- `.gitattributes`, `scripts/ci/README.md`: what stays out of the archive, and the page that lists the workflows.

@@ -17,3 +17,5 @@ Once a day the newest commit of `main` is installed, built, tested and started w
 `node scripts/mac-check/run.mjs` tries your pushed branch on clean Macs at GitHub and answers as the status `dusk/mac`. It types the commands of the README, keeps Dusk running and runs every test there. [Its page](../mac-check/README.md) names the parts.
 
 `node scripts/t3-check/run.mjs` tries it against two real T3 servers and answers as the status `dusk/t3`. [Its page](../t3-check/README.md) names the parts.
+
+The workflow `t3 builds` checks nothing of Dusk's. It makes the interface of T3 with Dusk in it for each version of T3, tries it in T3's app and publishes it. [Its page](../t3-builds/README.md) says how to switch it on and off.
