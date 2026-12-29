@@ -308,6 +308,8 @@ let given = false;
 let over = false;
 let touched = false;
 let typedAt = -Infinity;
+/** The person moved the mouse in T3 since the last key. */
+let aimed = false;
 let hadIt: HTMLElement | null = null;
 /** T3's window lost the keyboard, to another window or to a page in it. */
 let lost = false;
@@ -350,6 +352,7 @@ function watchKeyboard(page: HTMLIFrameElement) {
   window.addEventListener("keydown", ({ key }) => {
     pressed = false;
     typedAt = performance.now();
+    aimed = false;
     given = key === "Tab";
   }, true);
   window.addEventListener("pointerdown", ({ pointerType }) => {
@@ -367,13 +370,17 @@ function watchKeyboard(page: HTMLIFrameElement) {
     // The command palette has gone by now.
     giveKeyboard();
   }));
+  // Something that appears under a mouse at rest also makes such an event, without a movement.
+  window.addEventListener("pointermove", ({ movementX, movementY }) => {
+    aimed ||= movementX !== 0 || movementY !== 0;
+  }, true);
   page.addEventListener("pointerenter", () => void (over = true));
   page.addEventListener("pointerleave", () => void (over = false));
   const look = () => {
     if (!pageHasKeyboard()) return;
     // T3 hears of no press in the page. There is none in the middle of a word, nor behind a dialog.
     const behind = !!hadIt?.isConnected && !!hadIt.closest("[role=dialog], [role=alertdialog]");
-    given ||= inSight() && (over || touched) && performance.now() - typedAt > 700 && !behind;
+    given ||= inSight() && (over || touched) && (aimed || performance.now() - typedAt > 700) && !behind;
     if (!given || !inSight()) takeKeyboard();
   };
   window.addEventListener("focus", () => void (lost = false));

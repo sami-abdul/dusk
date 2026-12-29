@@ -53,6 +53,7 @@ let active: FakeElement | null = null;
 const about = (event: Event, target: FakeElement) => Object.defineProperty(event, 'target', { value: target });
 const key = (name: string) => void page.dispatchEvent(Object.assign(new Event('keydown'), { key: name }));
 const point = (pointerType = 'mouse') => void page.dispatchEvent(Object.assign(new Event('pointerdown'), { pointerType }));
+const move = (movementX: number) => void page.dispatchEvent(Object.assign(new Event('pointermove'), { movementX, movementY: 0 }));
 let frames: FakeElement[] = [];
 let classes = new Set<string>();
 let classChanged = () => {};
@@ -459,6 +460,23 @@ describe('The keyboard', () => {
     }
     leave();
     expect(active).toBe(field);
+  });
+
+  it('is left to the page after a press soon after a key only when the mouse moved in between', async () => {
+    await start();
+    here();
+    await show();
+    const field = new FakeElement('input');
+    field.focus();
+    frame().dispatchEvent(new Event('pointerenter'));
+    move(4);
+    key('h');
+    move(0);
+    frame().focus();
+    expect(active).toBe(field);
+    move(4);
+    frame().focus();
+    expect(active).toBe(frame());
   });
 
   it('waits for the command palette to close', async () => {
