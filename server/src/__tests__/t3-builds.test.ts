@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 /* The ready builds of T3's interface: which ones a run makes, what it publishes, and what it never does. GitHub's answers are made up. */
@@ -102,6 +103,12 @@ describe('the lists after a run', () => {
     expect(now.tried).toEqual([]);
   });
 
+  it('keep a nightly that came out and was published while this run was on its way', () => {
+    const [late, newest] = [nightly(9), nightly(8)];
+    const now = after(list({ builds: [build(late), build(newest)] }), { stay: [newest], made: [build(nightly(7))] });
+    expect(now.builds.map((one: { t3: string }) => one.t3)).toEqual([late, newest]);
+  });
+
   it('take away only archives of this workflow that no list names, the one before included', () => {
     const [before, now] = [list({ builds: [build('0.1.17')] }), list({ builds: [build('0.1.17', { n: 2 })] })];
     const bot = { login: 'github-actions[bot]' };
@@ -121,6 +128,7 @@ describe('the lists after a run', () => {
 
   it('put no name to call, link or markup of a stranger into the issue', () => {
     expect(plain('Error: `x` <img> @someone [a](https://evil.example/x)\n#12')).toBe('Error: x img someone a(an address 12');
+    expect(plain('see www.evil.example/x and GH-12')).toBe('see an address and GH 12');
     expect(plain('')).toBe('It ended without a word.');
     expect(plain('y'.repeat(900)).length).toBe(200);
   });
@@ -193,6 +201,33 @@ describe.skipIf(process.platform !== 'linux')('an archive', () => {
     expect(problemOf(fs.readFileSync(path.join(dir, 'out.tar.gz')))).toContain('is no name for a file');
   });
 
+  it('hides nothing behind what a reader would skip', () => {
+    const tar = zlib.gunzipSync(archive());
+    /** One header, with its sum, and nothing in the file. */
+    const head = (name: string, kind: string, prefix = '') => {
+      const block = Buffer.alloc(512);
+      block.write(name, 0);
+      block.write('0000644\0', 100);
+      block.write('00000000000\0', 124);
+      block.write('        ', 148);
+      block.write(kind, 156);
+      block.write('ustar\x0000', 257, 'latin1');
+      block.write(prefix, 345);
+      block.write(`${block.reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, '0')}\0 `, 148);
+      return block;
+    };
+    const end = tar.length - 512 * [...Array(tar.length / 512).keys()].findIndex((i) => tar.subarray(tar.length - 512 * (i + 1), tar.length - 512 * i).some(Boolean));
+    const withMore = (...more: Buffer[]) => problemOf(zlib.gzipSync(Buffer.concat([tar.subarray(0, end), ...more, Buffer.alloc(1024)])));
+    expect(withMore()).toBeNull();
+    expect(withMore(head('more.js', '0'))).toBeNull();
+    expect(withMore(head('', '0', 'evil'), head('link', '2'))).toBe('it is no archive of the form we make');
+    expect(withMore(Buffer.alloc(1024), head('link', '2'))).toBe('it does not end as an archive does');
+    const wrongSum = head('x', '0');
+    wrongSum[0] = 121;
+    expect(withMore(wrongSum)).toBe('it is no archive of the form we make');
+    expect(problemOf(zlib.gzipSync(tar.subarray(0, end)))).toBe('it does not end as an archive does');
+  });
+
   it('is searched for the folders of the machine that made it', () => {
     const folder = path.join(dir, 'told');
     fs.mkdirSync(path.join(folder, 'assets'), { recursive: true });
@@ -204,7 +239,7 @@ describe.skipIf(process.platform !== 'linux')('an archive', () => {
 
 /** GitHub's release and issues, as far as a run sees them. Every change is written down in `did`. */
 function madeUpGitHub() {
-  type File = { id: number; name: string; bytes: Buffer; uploader: { login: string } };
+  type File = { id: number; name: string; bytes: Buffer; state: string; uploader: { login: string } };
   let next = 1;
   const state = { release: null as null | { id: number }, files: [] as File[], issues: [] as { number: number; state: string; body: string }[], did: [] as string[], stopAt: '' };
   const note = (what: string) => {
@@ -219,7 +254,7 @@ function madeUpGitHub() {
     upload: async (_: object, name: string, bytes: Buffer) => {
       note(`upload ${name}`);
       if (state.files.some((one) => one.name === name)) throw new Error('GitHub answered 422');
-      const file = { id: next++, name, bytes: Buffer.from(bytes), uploader: { login: 'github-actions[bot]' } };
+      const file = { id: next++, name, bytes: Buffer.from(bytes), state: 'uploaded', uploader: { login: 'github-actions[bot]' } };
       state.files.push(file);
       return { id: file.id, size: bytes.length, digest: `sha256:${sha256(bytes)}` };
     },
@@ -244,7 +279,7 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     for (const [file, bytes] of Object.entries(files)) fs.writeFileSync(path.join(folder, name, file), bytes);
   };
   const passed = (t3: string, n = 1, bytes = archive()) => {
-    leave(`built-${t3}`, { ok: true }, { [nameOf(t3, n)]: bytes });
+    leave(`built-${t3}`, { ok: true, commit: COMMIT }, { [nameOf(t3, n)]: bytes });
     leave(`tried-${t3}-linux`, { ok: true });
   };
   beforeEach(() => { folder = fs.mkdtempSync(path.join(dir, 'results-')); });
@@ -255,7 +290,7 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     leave('tried-0.1.18-mac', { ok: true });
     await publish(gh, folder, planOf(planned('0.1.18', 1, true)), NOW);
     const file = nameOf('0.1.18', 1);
-    expect(state.did).toEqual([`upload ${file}`, 'upload dusk.json.new', 'name dusk.json', 'upload builds.json.new', 'name builds.json']);
+    expect(state.did).toEqual([`upload ${file}`, 'upload builds.json.new', 'name builds.json', 'upload dusk.json.new', 'name dusk.json']);
     expect(held()).toEqual(['builds.json', file, 'dusk.json'].sort());
     const [one] = builds().builds;
     const { bytes } = state.files.find(({ name }) => name === file)!;
@@ -268,13 +303,16 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     passed(nightly(1));
     fs.rmSync(path.join(folder, `tried-${nightly(1)}-linux`), { recursive: true });
     passed('0.1.16', 1, Buffer.from('no archive'));
+    passed(nightly(2));
+    leave(`built-${nightly(2)}`, { ok: true, commit: 'd'.repeat(40) });
     // Nobody asked for this one.
     passed('9.9.9');
     leave('built-0.1.17', { ok: false, misfit: true, why: 'The entry has no place: x.' });
-    const { failed } = await publish(gh, folder, planOf(planned('0.1.18', 1, true), planned(nightly(1)), planned('0.1.16'), planned('0.1.17')), NOW);
+    const { failed } = await publish(gh, folder, planOf(planned('0.1.18', 1, true), planned(nightly(1)), planned('0.1.16'), planned('0.1.17'), planned(nightly(2))), NOW);
     expect(failed.map((one: { t3: string; why: string }) => [one.t3, one.why])).toEqual([
       ['0.1.18', 'The machine gave no answer.'], [nightly(1), 'The machine gave no answer.'],
       ['0.1.16', 'The archive is not right: it cannot be unpacked.'], ['0.1.17', 'The entry has no place: x.'],
+      [nightly(2), 'It was built from another commit than the one that was planned.'],
     ]);
     expect(state.files).toEqual([]);
     expect(state.issues).toMatchObject([{ state: 'open', body: expect.stringContaining('**0.1.17**') }]);
@@ -298,11 +336,22 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     passed('0.1.17');
     state.stopAt = stopAt;
     await expect(publish(gh, folder, planOf(planned('0.1.17')), '2026-12-29T13:00:00Z')).rejects.toThrow('cut off');
+    const described = state.files.find((one) => one.name === 'dusk.json');
+    for (const { url } of Object.values(JSON.parse(described?.bytes.toString() ?? '{"install":{"builds":{}}}').install.builds) as { url: string }[]) expect(state.files.map((one) => one.name)).toContain(path.basename(url));
     state.stopAt = '';
     await publish(gh, folder, planOf(planned('0.1.17')), '2026-12-29T14:00:00Z');
     expect(builds().builds.map((one: { t3: string }) => one.t3)).toEqual(['0.1.18', '0.1.17']);
     expect(state.files.filter((one) => one.name.endsWith('.new'))).toEqual([]);
     for (const { file } of builds().builds) expect(state.files.some((one) => one.name === file)).toBe(true);
+  });
+
+  it('goes on after an upload that broke off and left an empty file', async () => {
+    const { gh, state, held } = madeUpGitHub();
+    state.release = { id: 1 };
+    state.files.push({ id: 99, name: 'builds.json.new', bytes: Buffer.alloc(0), state: 'starter', uploader: { login: 'github-actions[bot]' } });
+    passed('0.1.18');
+    await publish(gh, folder, planOf(planned('0.1.18')), NOW);
+    expect(held()).toEqual(['builds.json', nameOf('0.1.18', 1), 'dusk.json'].sort());
   });
 
   it('leaves a replaced archive for one more change, for whoever read the list a moment ago', async () => {

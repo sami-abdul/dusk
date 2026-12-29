@@ -124,12 +124,6 @@ try {
     await page.screenshot({ path: path.join(out, 'thread.png') });
     return undefined;
   });
-  await point('Nothing red that T3 does not have itself', async () => {
-    await walk();
-    const added = [...new Set(red.filter((text) => text !== NO_ADDRESS && !known.has(sameEachTime(text))))];
-    console.log(`T3 by itself reports ${known.size} kinds of errors.`);
-    if (added.length) throw new Error(added.map((text) => text.split('\n').slice(0, 6).join('\n')).join('\n'));
-  });
   await point('The number of open requests shows', async () => {
     const shown = () => entry.evaluate((button) => `${button.getAttribute('aria-label')} ${(button.closest('li') ?? button).textContent}`);
     await entry.click();
@@ -139,6 +133,13 @@ try {
     await page.screenshot({ path: path.join(out, 'number.png') });
     await tell(0);
     await until(async () => !/\d/.test(await shown()), async () => `The entry still says "${await shown()}" with nothing open.`);
+  });
+  // The last one, so that it has seen all of it.
+  await point('Nothing red that T3 does not have itself', async () => {
+    await walk();
+    const added = [...new Set(red.filter((text) => text !== NO_ADDRESS && !known.has(sameEachTime(text))))];
+    console.log(`T3 by itself reports ${known.size} kinds of errors.`);
+    if (added.length) throw new Error(added.map((text) => text.split('\n').slice(0, 6).join('\n')).join('\n'));
   });
 } catch (err) {
   failed = err;

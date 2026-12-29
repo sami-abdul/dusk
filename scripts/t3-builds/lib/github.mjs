@@ -56,7 +56,7 @@ export function ours(repository = GITHUB_REPOSITORY) {
 /** The list in the release as it is now, or null while there is none. */
 export async function listNow(gh, release) {
   if (!release) return null;
-  const all = await gh.files(release.id);
+  const all = (await gh.files(release.id)).filter((one) => one.state === 'uploaded');
   // A run that ended between taking the old list away and naming the new one leaves only the new one.
   const file = all.find((one) => one.name === 'builds.json') ?? all.find((one) => one.name === 'builds.json.new');
   return file ? gh.read(file) : null;

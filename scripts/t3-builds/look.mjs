@@ -43,6 +43,7 @@ const asked = words.length ? [...new Set(words.flatMap((word) => {
   if (kind) return released.filter((one) => isNightly(one) === (kind === 'nightly')).slice(0, Number(count));
   const version = word.replace(/^v/, '');
   if (!isVersion(version) || !commits.has(version)) throw new Error('T3 Code has no such version. Name them as "0.1.18", "stable:3" or "nightly:10".');
+  if (isNightly(version) && !released.includes(version)) throw new Error(`Only the ${NIGHTLIES} newest nightlies have a build, once T3 has put up their apps.`);
   return version;
 }))] : null;
 

@@ -17,6 +17,7 @@ const LISTED = 32;
 const VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-nightly\.(\d{8})\.(\d+))?$/;
 export const isVersion = (text) => typeof text === 'string' && VERSION.test(text);
 export const isNightly = (version) => version.includes('-');
+/** The names of the files are fixed: programs that people have look for them, whatever the product is called one day. */
 export const nameOf = (version, n) => `dusk-for-t3-${version}-${n}.tar.gz`;
 /** The version and the number in the name of an archive, or null for a file that is not from here. */
 export function readName(name) {
@@ -76,7 +77,7 @@ export function whatToBuild({ list, released, parts, asked = null }) {
 
 /** One line of plain text. What a build or T3's window said is a stranger's text, and it goes into an issue. */
 export function plain(text) {
-  const line = String(text ?? '').replace(/\s+/g, ' ').replace(/[^\w .,:;()'"/+-]/g, '').replace(/https?:\/\/\S+/g, 'an address').trim();
+  const line = String(text ?? '').replace(/\s+/g, ' ').replace(/[^\w .,:;()'"/+-]/g, '').replace(/(https?:\/\/|www\.)\S+/gi, 'an address').replace(/\bGH-(?=\d)/gi, 'GH ').trim();
   return line.length > 200 ? `${line.slice(0, 197)}...` : line || 'It ended without a word.';
 }
 
@@ -85,7 +86,8 @@ export function plain(text) {
  * the versions that did not, with `why` and `misfit` when the entry has no place there.
  */
 export function afterRun(list, { made, failed, stay, parts, now }) {
-  const stays = (version) => !isNightly(version) || stay.includes(version);
+  // `stay` is from the start of the run. A nightly that came out since is newer than all of them.
+  const stays = (version) => !isNightly(version) || stay.includes(version) || !stay.length || newestFirst(version, stay[0]) < 0;
   const isNew = (one) => !list.builds.some((old) => old.t3 === one.t3 && old.n >= one.n);
   const added = made.filter((one) => stays(one.t3) && isNew(one));
   const builds = [...added, ...list.builds.filter((old) => stays(old.t3) && !added.some((one) => one.t3 === old.t3))].sort((a, b) => newestFirst(a.t3, b.t3));

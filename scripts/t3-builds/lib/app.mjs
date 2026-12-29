@@ -43,10 +43,15 @@ class T3OnLinux extends T3Server {
     this.command = path.join(home, '.t3', 'bin', 't3');
   }
 
-  open(args) {
+  async open(args) {
     const run = path.join(this.temp, 'run');
     fs.mkdirSync(run, { recursive: true, mode: 0o700 });
-    if (!this.screen) this.screen = spawn('Xvfb', [DISPLAY, '-screen', '0', '2880x1800x24'], { stdio: 'ignore' });
+    if (!this.screen) {
+      this.screen = spawn('Xvfb', [DISPLAY, '-screen', '0', '2880x1800x24'], { stdio: 'ignore' });
+      // The app ends at once when no screen is there yet.
+      const door = `/tmp/.X11-unix/X${DISPLAY.slice(1)}`;
+      for (const until = Date.now() + 30_000; !fs.existsSync(door); await sleep(100)) if (Date.now() > until) throw new Error('The machine gave no screen.');
+    }
     const log = fs.openSync(path.join(this.temp, 't3.log'), 'a');
     this.app = spawn(this.program, ['--no-sandbox', ...args], {
       detached: true, stdio: ['ignore', log, log],
@@ -103,7 +108,7 @@ export const sameEachTime = (text) => String(text).split('\n')[0].replace(/\b[\w
 export async function openWindow(t3, { tools, width = 1440, height = 900, scale = 1 }) {
   const { chromium } = createRequire(path.join(tools, 'package.json'))('playwright-core');
   // The frame of the page is a program of its own, which takes its sharpness from the app alone.
-  t3.open([`--remote-debugging-port=${PORT}`, ...(scale === 1 ? [] : [`--force-device-scale-factor=${scale}`])]);
+  await t3.open([`--remote-debugging-port=${PORT}`, ...(scale === 1 ? [] : [`--force-device-scale-factor=${scale}`])]);
   let browser;
   let page;
   for (const until = Date.now() + 120_000; !page;) {

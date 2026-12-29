@@ -7,8 +7,8 @@ import { afterRun, listing, nameOf } from './rules.mjs';
 
 function answerIn(folder) {
   try {
-    const { ok, why, misfit } = JSON.parse(fs.readFileSync(path.join(folder, 'result.json'), 'utf8'));
-    return { ok: ok === true, why, misfit: misfit === true };
+    const { ok, why, misfit, commit } = JSON.parse(fs.readFileSync(path.join(folder, 'result.json'), 'utf8'));
+    return { ok: ok === true, why, misfit: misfit === true, commit };
   } catch {
     return { ok: false, why: 'The machine gave no answer.' };
   }
@@ -20,7 +20,8 @@ export function collect(folder, { builds, parts, dusk }, now) {
   const failed = [];
   for (const { t3, n, commit, mac } of builds) {
     const steps = [`built-${t3}`, `tried-${t3}-linux`, ...(mac ? [`tried-${t3}-mac`] : [])];
-    const wrong = steps.map((name) => answerIn(path.join(folder, name))).find((one) => !one.ok);
+    const answers = steps.map((name) => answerIn(path.join(folder, name)));
+    const wrong = answers.find((one) => !one.ok) ?? (answers[0].commit === commit ? undefined : { why: 'It was built from another commit than the one that was planned.' });
     const file = nameOf(t3, n);
     const at = path.join(folder, steps[0], file);
     const isFile = !wrong && fs.lstatSync(at, { throwIfNoEntry: false })?.isFile();
@@ -32,10 +33,10 @@ export function collect(folder, { builds, parts, dusk }, now) {
   return { made, failed };
 }
 
-/** Both lists of the release after a run, as the text of each file. */
+/** Both lists of the release after a run, as the text of each file, in the order they are put in force: the description names nothing that `builds.json` does not. */
 export function listsAfter(before, results, plan, now) {
   const list = afterRun(before, { ...results, stay: plan.stay, parts: plan.parts, now });
   const about = listing(list, { words: { ...WORDS, screenshots: pictures() }, repository: REPOSITORY, owner: OWNER, addressOf });
   const text = (value) => `${JSON.stringify(value, null, 2)}\n`;
-  return { list, files: { ...(about ? { 'dusk.json': text(about) } : {}), 'builds.json': text(list) } };
+  return { list, files: { 'builds.json': text(list), ...(about ? { 'dusk.json': text(about) } : {}) } };
 }

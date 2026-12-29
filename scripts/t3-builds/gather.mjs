@@ -21,7 +21,7 @@ const plan = JSON.parse(process.env.PLAN);
 const now = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 const gh = ours();
 const results = collect(folder, plan, now);
-const { files } = listsAfter(readList(await listNow(gh, await gh.release())), results, plan, now);
+const { list, files } = listsAfter(readList(await listNow(gh, await gh.release())), results, plan, now);
 fs.mkdirSync(out, { recursive: true });
 for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(out, name), text);
 
@@ -35,10 +35,11 @@ if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_S
 
 // ---- The directory's own tool ----
 
-if (results.made.length) {
+const listed = results.made.filter((one) => list.builds.some(({ file }) => file === one.file));
+if (listed.length) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'directory-'));
   const tool = async (...args) => (await promisify(execFile)('node', [path.join(process.env.TOOLS, 'node_modules/t3extensions/bin/t3ext.mjs'), ...args], { cwd: home, env: { PATH: process.env.PATH, HOME: home, T3EXT_HOME: path.join(home, 'tool') } })).stdout;
-  const at = Object.fromEntries(results.made.map((one) => [one.file, path.join(folder, `built-${one.t3}`, one.file)]));
+  const at = Object.fromEntries(listed.map((one) => [one.file, path.join(folder, `built-${one.t3}`, one.file)]));
   // The addresses in the listing are not there before the first release. Here the same files come from this machine.
   const server = http.createServer((request, answer) => {
     const name = path.basename(request.url);
@@ -48,10 +49,10 @@ if (results.made.length) {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = `http://127.0.0.1:${server.address().port}/dusk.json`;
   try {
-    const [first] = results.made;
+    const [first] = listed;
     console.log(await tool('init', path.resolve(at[first.file]), '--title', WORDS.title, '--summary', WORDS.tagline, '--description', WORDS.description, '--t3-version', first.t3, '--screenshot', 'https://example.com/none.webp', '--github', OWNER, '--repo', REPOSITORY, '--tags', WORDS.tags.join(','), '--dry-run'));
     console.log(await tool('info', address));
-    for (const { t3 } of [results.made[0], results.made.at(-1)]) {
+    for (const { t3 } of [listed[0], listed.at(-1)]) {
       const said = await tool('install', address, '--t3-version', t3);
       const about = fs.readFileSync(path.join(home, 'tool', 'active', 'ABOUT-THIS-BUILD.txt'), 'utf8');
       if (!said.includes('Activated') || !about.includes(`T3 Code ${t3},`)) throw new Error(`The directory's tool did not take the build for ${t3}:\n${said}`);

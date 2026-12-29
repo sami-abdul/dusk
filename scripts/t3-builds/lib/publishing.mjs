@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sha256 } from './archive.mjs';
 import { listNow } from './github.mjs';
+import { APP } from '../../lib/product.mjs';
 import { UNOFFICIAL } from './names.mjs';
 import { issueText, leftOver, readList } from './rules.mjs';
 import { collect, listsAfter } from './results.mjs';
@@ -41,7 +42,12 @@ async function tell(gh, list) {
 
 /** Ends a change of lists that was cut off. While the old list is there, the new one was not whole or not yet in force. */
 async function settle(gh, release) {
-  const all = await gh.files(release.id);
+  const all = [];
+  for (const one of await gh.files(release.id)) {
+    // An upload that broke off leaves a file with nothing in it.
+    if (one.state === 'uploaded') all.push(one);
+    else if (one.uploader?.login === 'github-actions[bot]') await gh.remove(one);
+  }
   for (const next of all.filter((one) => one.name.endsWith('.json.new'))) {
     const name = next.name.slice(0, -'.new'.length);
     if (all.some((one) => one.name === name)) await gh.remove(next);
@@ -57,7 +63,7 @@ export async function publish(gh, folder, plan, now) {
   const results = collect(folder, plan, now);
   const { list, files } = listsAfter(before, results, plan, now);
   const added = list.builds.filter((one) => one.made === now && results.made.some((made) => made.file === one.file));
-  if (!release && added.length) release = await gh.makeRelease("Dusk in T3's window: the builds", NOTES);
+  if (!release && added.length) release = await gh.makeRelease(`${APP} in T3's window: the builds`, NOTES);
   if (release) {
     const there = await gh.files(release.id);
     for (const { t3, file } of added) {

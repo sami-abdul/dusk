@@ -27,6 +27,10 @@ export const naming = (folder, places) => filesIn(folder).filter((file) => {
   return places.some((place) => bytes.includes(place));
 }).map((file) => path.relative(folder, file));
 
+/** What stands in a header as its sum: all its bytes, with blanks in the place of the sum. A reader skips a header where it is wrong. */
+const sumOf = (head) => head.reduce((sum, byte, at) => sum + (at >= 148 && at < 156 ? 32 : byte), 0);
+const isEmpty = (bytes) => bytes.every((byte) => byte === 0);
+const number = (bytes) => (/^ *[0-7]+[ \0]*$/.test(bytes.toString('latin1')) ? parseInt(bytes.toString('latin1'), 8) : NaN);
 const text = (bytes) => bytes.toString('utf8').replace(/\0[\s\S]*$/, '');
 
 /** Why an archive may not be published, or null. It reads the names in it and unpacks nothing to the disk. */
@@ -39,12 +43,15 @@ export function problemOf(packed) {
     return 'it cannot be unpacked';
   }
   const names = new Set();
-  for (let at = 0; at + 512 <= tar.length && tar[at] !== 0;) {
+  const isOver = (at) => at + 512 > tar.length || isEmpty(tar.subarray(at, at + 512));
+  let at = 0;
+  while (!isOver(at)) {
     const head = tar.subarray(at, at + 512);
     const kind = String.fromCharCode(head[156]);
     const full = [text(head.subarray(345, 500)), text(head.subarray(0, 100))].filter(Boolean).join('/');
-    const size = parseInt(text(head.subarray(124, 136)), 8);
-    if (!Number.isSafeInteger(size) || size < 0 || text(head.subarray(257, 262)) !== 'ustar') return 'it is no archive of the form we make';
+    const size = number(head.subarray(124, 136));
+    if (head.toString('latin1', 257, 265) !== 'ustar\x0000' || number(head.subarray(148, 156)) !== sumOf(head) || head[0] === 0
+      || !Number.isSafeInteger(size) || (kind === '5' && size > 0) || at + 512 + size > tar.length) return 'it is no archive of the form we make';
     if (kind !== '0' && kind !== '5') return `${full} is neither a file nor a folder`;
     const name = full.replace(/^\.\//, '').replace(/\/$/, '');
     if (name.startsWith('/') || /[\\\0-\x1f:]/.test(name) || name.split('/').includes('..')) return `${JSON.stringify(full)} is no name for a file`;
@@ -53,6 +60,7 @@ export function problemOf(packed) {
     if (kind === '0') names.add(name.toLowerCase());
     at += 512 + Math.ceil(size / 512) * 512;
   }
+  if (at >= tar.length || !isEmpty(tar.subarray(at))) return 'it does not end as an archive does';
   const missing = ['index.html', ...PAPERS].find((name) => !names.has(name.toLowerCase()));
   return missing ? `${missing} is missing` : null;
 }
