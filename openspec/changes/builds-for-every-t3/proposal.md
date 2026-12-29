@@ -23,4 +23,5 @@ Whoever wants Dusk in the window of T3's desktop app has to build T3's interface
 - `server/src/__tests__/checks-on-github.test.ts`: one job of one workflow may write releases and issues.
 - `server/src/__tests__/t3-builds.test.ts`: the tests, with made-up answers of GitHub.
 - `scripts/lib/picture-cards.mjs`, `scripts/readme-picture.mjs`: the made-up cards of the README picture, shared with the pictures of the listing.
+- `server/src/__tests__/notices.test.ts`: it reads each `NOTICES.md`, since the pictures of the listing have one beside them.
 - `.gitattributes`, `scripts/ci/README.md`: what stays out of the archive, and the page that lists the workflows.

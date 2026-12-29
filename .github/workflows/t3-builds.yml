@@ -16,7 +16,7 @@ on:
   schedule:
     - cron: '11,41 * * * *'
   push:
-    branches: [main, feat/builds-for-every-t3]
+    branches: [main]
     # What goes into T3's interface, and how it is built.
     paths:
       - .github/workflows/t3-builds.yml
