@@ -60,6 +60,13 @@ Where nothing else on this computer tells the person, Dusk's page SHALL hand T3'
 - **WHEN** the person answers the request on their phone
 - **THEN** the notice in T3's window goes
 
+### Requirement: Keys while T3 shows something else
+While T3 shows something else, no key SHALL act in Dusk's page.
+
+#### Scenario: A letter meant for T3
+- **WHEN** Dusk's page takes the keyboard out of sight while the person types in a thread
+- **THEN** the letter does nothing to a card
+
 ### Requirement: Links from T3's window
 In T3's window a link to a web page SHALL open in the browser, and a link to a T3 thread in T3. T3's window opens no other program, so a mail address, a phone number and a reply for WhatsApp SHALL be copied, and the page SHALL say so. Dusk's page SHALL stay where it is.
 

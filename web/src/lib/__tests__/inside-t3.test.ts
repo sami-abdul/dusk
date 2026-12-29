@@ -52,7 +52,7 @@ describe('The page in the window of T3', () => {
     const { said, listeners, onTheWayDown } = pageIn(T3);
     talk.speakToT3();
     // A panel over the page stops a press on its way up.
-    expect(onTheWayDown).toEqual(['click']);
+    expect(onTheWayDown).toEqual(['keydown', 'click']);
     expect(said.mock.calls).toEqual([[{ type: 'command-inbox:here', can: ['places', 'count', 'notices', 'look', 'open'] }, T3]]);
 
     const thread = pressOn('t3code://threads/laptop/one%2Etwo');
@@ -76,6 +76,24 @@ describe('The page in the window of T3', () => {
       expect(own.preventDefault).not.toHaveBeenCalled();
     }
     expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets no key act while T3 shows something else', () => {
+    vi.stubGlobal('Document', undefined);
+    vi.stubGlobal('document', new EventTarget());
+    const { hears, listeners } = pageIn(T3);
+    talk.speakToT3();
+    const type = () => {
+      const key = { preventDefault: vi.fn(), stopImmediatePropagation: vi.fn() };
+      listeners.keydown!(key);
+      return key.preventDefault.mock.calls.length + key.stopImmediatePropagation.mock.calls.length;
+    };
+    // An older interface never says what it shows.
+    expect(type()).toBe(0);
+    hears({ type: 'command-inbox:shown', shown: false });
+    expect(type()).toBe(2);
+    hears({ type: 'command-inbox:shown', shown: true });
+    expect(type()).toBe(0);
   });
 
   it('hears which notice that window gives back', () => {

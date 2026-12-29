@@ -227,6 +227,13 @@ export function speakToT3(): void {
     const [, name] = /^command-inbox:([a-z]+)$/.exec(data.type) ?? [];
     if (name && Object.hasOwn(HEARS, name)) HEARS[name](data);
   });
+  // The page moves the keyboard as cards change, also out of sight. What a person types in T3 then must not act on a card. This one
+  // stands before all others of the page.
+  window.addEventListener('keydown', (event) => {
+    if (now.shown) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
   window.addEventListener('load', () => setTimeout(() => become({ settled: true }), SAYS_IN_MS));
   // On the way down: a panel that lies over the page keeps the presses inside it from coming up to the window.
   window.addEventListener('click', (event) => {
