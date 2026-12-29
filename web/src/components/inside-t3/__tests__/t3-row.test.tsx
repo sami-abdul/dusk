@@ -14,6 +14,7 @@ vi.mock('@/lib/inside-t3', () => ({
   onT3Press: (hear: (press: T3Press) => void) => { t3.press = hear; return () => { t3.press = null; }; },
 }));
 vi.mock('../closed-links', () => ({ copyClosedLinks: () => () => {} }));
+vi.mock('../own-files', () => ({ saveOwnFiles: () => () => {} }));
 
 const tabs: RowTab[] = [
   { id: 'inbox', name: 'Needs you', count: 3, here: true, badge: 'red', tip: '3 need you by today' },

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { isInsideT3, onT3Press, tellCount, tellPlaces, type T3Place, type T3Press } from '@/lib/inside-t3';
 import { copyClosedLinks } from './closed-links';
+import { saveOwnFiles } from './own-files';
 
 /** After this long without the server its number is old. A restart is over before that. */
 const LOST_MS = 30_000;
@@ -16,6 +17,7 @@ export function useAppInT3({ count, away, places, onPress }: { count: number; aw
   useLayoutEffect(() => { now.current = { ready, onPress }; });
 
   useEffect(() => (isInsideT3() ? copyClosedLinks() : undefined), []);
+  useEffect(() => (isInsideT3() ? saveOwnFiles() : undefined), []);
   const [lost, setLost] = useState(false);
   useEffect(() => {
     if (!away || !isInsideT3()) return;
