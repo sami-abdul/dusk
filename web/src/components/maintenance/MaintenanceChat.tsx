@@ -216,7 +216,8 @@ export function MaintenanceChat({ phone, covered, onOpen, onOpenPlan }: Maintena
           ) : (
             <>
               <Suspense fallback={<Reads />}>
-                {chat ? <Conversation messages={messages} unsent={unsent} examples={chat.examples} planReady={chat.plan.state === 'ready'} onOpen={onOpen} onWrite={() => box?.focus()} onGone={takeFocus} /> : <Reads />}
+                {/* A new one starts at its end, wherever somebody was reading in the one before */}
+                {chat ? <Conversation key={chat.id} messages={messages} unsent={unsent} examples={chat.examples} planReady={chat.plan.state === 'ready'} onOpen={onOpen} onWrite={() => box?.focus()} onGone={takeFocus} /> : <Reads />}
               </Suspense>
               <div data-maintenance-foot className="shrink-0 px-2.5 pt-1 pb-[max(10px,env(safe-area-inset-bottom))]">
                 {trouble && (

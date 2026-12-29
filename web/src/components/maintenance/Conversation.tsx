@@ -54,16 +54,27 @@ function AboutTag({ about }: { about: MaintenanceAbout }) {
   );
 }
 
-/** Whoever sends wants to see it go, wherever they were reading. */
+/** Whoever sends wants to see it go, wherever they were reading, and whoever scrolls back to the end stays there. */
 function GoesToEnd({ newest }: { newest: string | null }) {
-  const { scrollToEnd } = useMessageScroller();
+  const { atEnd, scrollToEnd } = useMessageScroller();
+  const mark = useRef<HTMLSpanElement>(null);
   // What stands there when the page opens is at the end already
   const seen = useRef<string | null>(null);
   useIsoLayoutEffect(() => {
     if (newest && newest !== seen.current) scrollToEnd();
     seen.current = newest;
   }, [newest, scrollToEnd]);
-  return null;
+  // The scroller takes a way back that ends where it stood itself for its own, and would not follow the talk any more
+  useEffect(() => {
+    const view = mark.current?.closest('[role="region"]');
+    if (atEnd || !view) return;
+    const onScroll = () => {
+      if (view.scrollHeight - view.clientHeight - view.scrollTop < 1) scrollToEnd();
+    };
+    view.addEventListener('scroll', onScroll, { passive: true });
+    return () => view.removeEventListener('scroll', onScroll);
+  }, [atEnd, scrollToEnd]);
+  return <span ref={mark} hidden />;
 }
 
 export interface ConversationProps {

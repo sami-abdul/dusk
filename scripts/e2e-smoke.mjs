@@ -2462,6 +2462,10 @@ async function main() {
       const { x, y } = await js(`(() => { const box = document.querySelector('[data-maintenance-chat] [role="region"]').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: -20_000 });
       await until(inTalk('[data-chat-side="out"]'), 'the wheel brings the first words of a long talk into sight');
+      const toLatest = '[data-maintenance-chat] [data-jump-to-latest] button';
+      await until(`Boolean(document.querySelector('${toLatest}'))`, 'a button leads to the newest line');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: 20_000 });
+      await until(`!document.querySelector('${toLatest}') && ${inTalk('[data-maintenance-question]')}`, 'back at the end in one step, the button is gone');
       await cdp.click('[data-maintenance-new]', 'New conversation');
       await until(`Boolean(document.querySelector('[data-maintenance-empty]'))`, 'the long talk emptied');
       await cdp.press('Escape');
