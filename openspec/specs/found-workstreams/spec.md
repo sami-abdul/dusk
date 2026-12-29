@@ -206,7 +206,11 @@ The next look SHALL lay the last answer of a plan over the rules' list before an
 - **THEN** the list has a row "Price list" where the rules put it, and no row "Dentist"
 
 ### Requirement: Only Names Go To The Plan
-The question SHALL hold only titles of threads, tasks and pull requests, names of groups, workstreams, projects and repositories, and numbers of what is open. It SHALL NOT hold a message, a link, an email address, a sign-in name, a folder, or an ID that a tool or Dusk uses. The owner of a repository SHALL stay out, also where a title has it in front of a repository, since that can be a sign-in name. Titles of agents' threads SHALL go along only for a row that has no other title. Nothing of a group that the person hid SHALL go out, neither under a name that a plan gave it since, nor in a row of another group whose agents worked there, nor in a group of the same name that new titles make. The question SHALL stay under a ceiling, and what tells least about the work SHALL be left out first. What was left out SHALL stay as the rules have it.
+The question SHALL hold only titles of threads, tasks and pull requests, names of groups, workstreams, projects and repositories, whose each project and repository is, and numbers of what is open. Each repository SHALL have its account before its name, and each project its tracker behind it, with the account that works on its tasks. When nobody knows that account, the team or the initiative that the project is in SHALL stand there, in words that do not call it the owner. The question SHALL say that the same name at two owners means two things, also inside an entry of the first guess, SHALL name what of another owner a thread, a branch or a pull request works for together with an entry, and SHALL mark the entries that came together like that before. It SHALL NOT hold a message, a link, an email address, a sign-in name, a folder, or an ID that a tool or Dusk uses. The person's own account SHALL stay out, since that is a sign-in name, and at each host where nobody knows which account that is, every account SHALL be a number. In a title the owner before a repository SHALL stay out as well. Titles of agents' threads SHALL go along only for a row that has no other title. Nothing of a group that the person hid SHALL go out, neither under a name that a plan gave it since, nor in a row of another group whose agents worked there, nor in a group of the same name that new titles make, nor as the owner of something else, also when its account is called otherwise. The question SHALL stay under a ceiling, and what tells least about the work SHALL be left out first. What was left out SHALL stay as the rules have it.
+
+#### Scenario: Whose it is
+- **WHEN** the repository `boiler-shop/agents`, the person's own `danareyes/rocket` and a Plane project "Agents" that `fabrikam-labs/platform` works on are in the list
+- **THEN** the question calls them "boiler-shop/agents", "rocket" and "Agents (Plane, fabrikam-labs)"
 
 #### Scenario: A title with an address in it
 - **WHEN** a thread is called "Ask dana@northwind.example about https://northwind.example/x"
@@ -501,3 +505,129 @@ When a repository belongs to a host whose sign-in name is unknown and its accoun
 - **WHEN** the GitHub login is known and the person has three repositories under `gitlab.com/dana-r/*`, so the rules create a group named after that account
 - **THEN** the question sends the repositories with a numbered account and omits the account's name from `groups`
 - **AND** if the plan returns a name such as `Account 1` or another replacement name for that group ID, the group keeps its existing name
+
+### Requirement: A Plan Joins Nothing Of Two Owners
+An answer SHALL NOT make one workstream of things that Dusk knows to be two owners', unless a thread, a branch or a pull request works for both, or the person put them together. Of an entry that does so, what there is most of SHALL be one workstream, with all that is not known to be another owner's, and the rest SHALL stay where it was. Two things of two owners SHALL be one only when the thread, the branch or the pull request works for at least half of each, so that it brings no other work of the same owner, also when a later answer adds that. A folder or a repository of the person's own SHALL tie nothing, since anybody's work can lie there. What came together over a tie SHALL stay together when the pull request is merged or the thread is closed. What comes to a part of it later SHALL be a workstream of its own when it is not the other owner's too, also when the rules have it together with that part. That workstream SHALL have the name and the group of the entry only when it is at least two thirds of it. One that the person changed SHALL be the part that counts, and nothing SHALL go to it that would not go with it if they took their change back.
+
+What an earlier answer joined like that SHALL come apart at the next look, before any plan is asked. Where that answer is from before Dusk looked at owners, each workstream that such an entry left SHALL count as new until a plan has got it, so that one places it once more. After that it SHALL NOT cause another question.
+
+#### Scenario: One name at two clients
+- **WHEN** the tracker of one client has a project "Agents", another client has the repository `boiler-shop/agents`, and the plan makes one entry of both
+- **THEN** the project is a workstream without the repository, and the repository is in the workstream where it was
+
+#### Scenario: A pull request for both
+- **WHEN** an agent's thread in `boiler-shop/agents` has a pull request in the other client's `api`, and the plan makes one entry of both
+- **THEN** they are one workstream, and so they are at every later look, also once the pull request is merged
+
+#### Scenario: Other work of the same two clients
+- **WHEN** the plan puts `boiler-shop/website` into that workstream at a later answer, which nothing works for together with the other client's `api`
+- **THEN** the website stays where it was, and the workstream is as it was
+
+#### Scenario: New work of one of the two
+- **WHEN** the Boiler Shop gets a website later, and the rules have it together with `boiler-shop/agents`
+- **THEN** the workstream of both clients keeps `boiler-shop/agents`, and the website is a workstream of the Boiler Shop
+
+#### Scenario: One pull request and all that a client has
+- **WHEN** the plan makes one entry of the other client's `api` and of all that the Boiler Shop has, and one pull request works for the `api` and for one of its six repositories
+- **THEN** the two stay apart
+
+#### Scenario: An answer from before
+- **WHEN** the list that the last plan made has such an entry from before Dusk looked at owners
+- **THEN** it comes apart at the first look with the update, a plan is asked once by itself, and not again for that after it answered
+
+#### Scenario: The person put them together
+- **WHEN** the person puts the project "Agents" into "Boiler Shop", and the plan adds another project of the first client to it
+- **THEN** the two stay together, and the other project stays where it was
+
+### Requirement: One Group For One Owner
+A workstream SHALL stand in the group of its owner when everything in it is surely of that one owner: its open threads of the person's, its repositories and its projects. The group SHALL be the one that is called like the owner, then the one that the person's own word for that account names, and else the one that more than half of the owner's workstreams are in. A word before titles SHALL count as the owner's name only when it stands before work in several of the owner's repositories or projects; before one place alone it SHALL come after the account, since it can be a product. A word that two accounts share, a kind of work, and a group in T3 that is not called like the owner SHALL be no name of the owner. What can be anybody's, such as a repository in the person's own account, SHALL say nothing against it, and a word before a single title in a client's repository SHALL NOT keep that work out of the client's group. A project that nobody can be named for SHALL keep the workstream where it is.
+
+A workstream SHALL stay in a group that the person made or chose, that the settings file has, or that the tracker has over its projects and that is not called like the owner. When a tracker's group is called like the client, what nobody can be named for in it SHALL go along with the client's rows unless a border stops it. Taking a row out of a group SHALL NOT leave other rows behind in a group too small for the list. Two rows of one name moved from different groups of one owner SHALL stay two rows and say their own group in their name. Where the person works for one owner only, a group that a folder makes SHALL stay too, also while the person's login is unknown or the client has a second account, and a word before a single title SHALL not count as another owner. Nothing SHALL cross the border of a group that is kept apart. A group SHALL be called as the person writes it before their titles, when they do and it says no more than the account, and else as the account is called. What surely belongs to a hidden client by account or known owner, never by a title guess alone, SHALL go along into that client's hidden group.
+
+While an owner has a group in the list, nothing of theirs SHALL stand in the group for the rest, also when the group that it was filed in is too small for the list, and also when no single row of the list is surely of that account alone. This SHALL count for workstreams, for threads that no workstream has (also in a shared folder whose only row is private), and for what a place has beside its workstreams.
+
+With a stored answer of a plan, new work of a group whose earlier rows stand in another group SHALL go into that other group, never into the group for the rest and never against what the person filed since, and SHALL still count as new for the next question.
+
+#### Scenario: A folder called after a product
+- **WHEN** three workstreams lie in the folder "Doorman", all of them work on tasks of Fabrikam, and the person has another client
+- **THEN** they stand under "Fabrikam", and there is no group "Doorman"
+
+#### Scenario: A folder with rows of nobody left behind
+- **WHEN** the folder "Doorman" holds three workstreams, only one of which is Fabrikam's and two are private
+- **THEN** all three stay in "Doorman" so the two private rows do not fall into "Personal"
+
+#### Scenario: Two moved rows with the same name
+- **WHEN** Fabrikam has "Doorman - Website", "Doorman - Bells", "Till - Website" and "Till - Receipts" and both product groups are too small for the list
+- **THEN** both websites stand in "Fabrikam" as two workstreams, "Doorman website" and "Till website"
+
+#### Scenario: A product in one repository
+- **WHEN** two titles in `fl-care/app` begin with "Doorman:" while three other repositories belong to `fl-care`
+- **THEN** the other repositories stand under "Fl care" and not under "Doorman"
+
+#### Scenario: A project without a group
+- **WHEN** nothing says a group for the project "Agents", and nearly all branches that name tasks of its tracker are Fabrikam's
+- **THEN** "Agents" stands under "Fabrikam" and not under "Personal"
+
+#### Scenario: A project that is only called like the client
+- **WHEN** the project "Fab Command Centre" stands under the initiative "Fab OS", and the person's titles begin with "Fab:"
+- **THEN** it is the workstream "Command Centre" under "Fab"
+
+#### Scenario: A group that is too small for the list
+- **WHEN** the tracker has the initiative "Outside" over only two projects, and both are surely Fabrikam's
+- **THEN** they stand under "Fabrikam" and not under "Personal"
+
+#### Scenario: An account with another name
+- **WHEN** the account is called `fl-care`, and the titles of the threads there begin with "Fabrikam:" across several repositories
+- **THEN** all that `fl-care` has stands under "Fabrikam"
+
+#### Scenario: Before GitHub says who the person is
+- **WHEN** nobody knows the person's own account yet, and three of their threads are filed in the group "Hobby" in T3
+- **THEN** nothing else moves to "Hobby"
+
+#### Scenario: The person's own group
+- **WHEN** the person filed the threads of these workstreams in a group "Autumn" in T3
+- **THEN** they stand under "Autumn"
+
+#### Scenario: A product that most titles begin with
+- **WHEN** six titles begin with "Doorman:" and two with "Fabrikam:", all of them work for Fabrikam, and nobody filed the repository `fabrikam-labs/site`
+- **THEN** the repository's workstream stands under "Fabrikam", and those of the six titles under "Doorman"
+
+#### Scenario: The name of a group
+- **WHEN** the account is called `fabrikam-labs`, and the person's titles begin with "Fabrikam:"
+- **THEN** the group is called "Fabrikam"
+
+#### Scenario: New work with a stored answer of a plan
+- **WHEN** the last answer of a plan kept Fabrikam's earlier workstreams in "Clinics", and a new workstream of Fabrikam arrives
+- **THEN** the new workstream stands in "Clinics" and still counts as new for the next question
+
+### Requirement: Names Within A Group And Never Twice
+A workstream's name SHALL NOT repeat the name of its group at the start, whatever separates the two, unless the person gave that name themself. This SHALL hold for the rules, for a plan's answer, and at every look for names stored from before, using the group's current name. A group that is only a general folder such as "Personal" or "Work" SHALL cut nothing off a name.
+
+Names SHALL be unique within each group rather than over the whole list, so two groups SHALL be allowed to each have a workstream of the same name. In the group for the rest, or in a group that only says when, a name SHALL still differ from those of other groups where something tells it apart. A numbered name such as "Website 2" SHALL stay as it is beside "Website" in the same group.
+
+#### Scenario: A multi-part group name in front of a title
+- **WHEN** the group is called "Acme: Launch" and a thread in it is called "Launch: Security" or "Acme: Launch website"
+- **THEN** the workstreams are called "Security" and "Website"
+
+#### Scenario: A stored long name at the next look
+- **WHEN** an earlier version stored "Acme: Launch security" inside "Acme: Launch" and the person did not give that name themself
+- **THEN** the next look shows it as "Security", while a name that the person gave stays as they wrote it
+
+#### Scenario: Two groups with a Website
+- **WHEN** "Acme: Launch" and "Fabrikam" each have a workstream for their website, and a third website stands in the group for the rest
+- **THEN** the first two are both called "Website" inside their own groups, and the third says whose it is
+
+#### Scenario: A numbered workstream in the same group
+- **WHEN** a second "Website" arrives in a group that already has a "Website"
+- **THEN** it is called "Website 2" and stays "Website 2" on later looks
+
+### Requirement: What Can Be Anybody's
+Where two owners have something of one name, a thread, a folder or a repository of the person's own account that nothing says the owner of SHALL be in nothing of either, whichever comes first. The same SHALL count for a name that goes on after that one, and for the name that several projects of an owner begin with. A folder or a repository of the person's own SHALL NOT tie two owners together.
+
+#### Scenario: A thread in a folder
+- **WHEN** a thread in a folder is called "Patient booking", one client has a project of that name and another one has the repository `contoso/patient-booking`
+- **THEN** the thread is a workstream of its own, without the project and without the repository
+
+#### Scenario: Two clients in the person's own repository
+- **WHEN** threads "Northwind: Offer" and "Contoso: Offer" both lie in the person's own repository
+- **THEN** they are not tied and stay two workstreams

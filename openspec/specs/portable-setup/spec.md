@@ -143,3 +143,10 @@ A scan SHALL wait briefly for a paired machine that is still connecting. It SHAL
 #### Scenario: T3 stopped on the connect screen
 - **WHEN** T3 is found on this device but is not paired or not online
 - **THEN** the setup map does not count it as live
+
+### Requirement: The Oldest Node.js Can Do Everything
+Everything Dusk does SHALL work with every Node.js that the README allows, the oldest one too. No statement to its database SHALL number its values, which Node.js takes only since 24.7, and a test of each push SHALL find one that does.
+
+#### Scenario: Notifications on Node.js 24.0
+- **WHEN** Dusk runs on Node.js 24.0.0 and a person turns notifications on in a browser
+- **THEN** Dusk stores that browser and its alerts arrive there
