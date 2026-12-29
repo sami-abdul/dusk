@@ -47,13 +47,13 @@ describe('what stands in the way of a start', () => {
   it('names a free port when another program holds the one in the settings', async () => {
     const port = await listening(health({ ok: true }));
     const line = await startProblem(at(port), dataDir);
-    // The path is in quotes when this copy is in a folder with a space in its name.
-    const free = Number(/ sh '?\/.+\/scripts\/install\.sh'? --port (\d+)$/.exec(line!)?.[1]);
+    // The path is in double quotes when a folder has a space in its name, and in single quotes when one has a !.
+    const free = Number(/ sh (["']?)\/.+\/scripts\/install\.sh\1 --port (\d+)$/.exec(line!)?.[2]);
     expect(line).toMatch(new RegExp(`^Another program already uses port ${port}\\. `));
     expect(await startProblem(at(free), dataDir)).toBeNull();
     // In a terminal it is about this one start.
     vi.stubEnv('COMMAND_INBOX_PARENT', String(process.ppid));
-    expect(await startProblem(at(port), dataDir)).toMatch(new RegExp(`: env COMMAND_INBOX_PORT=${free} sh '?/.+/scripts/start\\.sh'?$`));
+    expect(await startProblem(at(port), dataDir)).toMatch(new RegExp(`: env COMMAND_INBOX_PORT=${free} sh (["']?)/.+/scripts/start\\.sh\\1$`));
     vi.unstubAllEnvs();
   });
 
@@ -145,7 +145,7 @@ describe('what stands in the way of a start', () => {
         return err;
       }
     })();
-    expect(await explainStartError(error, at(0), dataDir)).toMatch(/^The inbox in .+ is damaged and cannot be opened\. .+ run: sh '?\/.+\/scripts\/start-over\.sh'?$/);
+    expect(await explainStartError(error, at(0), dataDir)).toMatch(/^The inbox in .+ is damaged and cannot be opened\. .+ run: sh (["']?)\/.+\/scripts\/start-over\.sh\1$/);
   });
 
   it('keeps the words of a refusal, and leaves an unknown error to its stack trace', async () => {

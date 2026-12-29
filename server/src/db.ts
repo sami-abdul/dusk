@@ -1062,7 +1062,7 @@ export class Store {
    */
   private keepDraftsToTheirWords(): void {
     const cut = (select: string, update: string, drop?: string) => {
-      // Values with names, because Node before 24.7 refuses numbered ones such as ?1.
+      // Values with names, because Node before 24.7 refuses numbered ones. A test looks for them: older-node.test.ts.
       const write = this.db.prepare(update);
       for (const { id, text } of this.db.prepare(select).all() as { id: string; text: string }[]) {
         const own = beforeNextDraft(text);
@@ -6017,15 +6017,17 @@ export class Store {
     const res = this.db
       .prepare(
         `INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at, let_in_kind, let_in_value, sound)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, COALESCE(?8, 0))
+         VALUES ($endpoint, $p256dh, $auth, $userAgent, $createdAt, $letInKind, $letInValue, COALESCE($sound, 0))
          ON CONFLICT(endpoint) DO UPDATE
            SET p256dh = excluded.p256dh, auth = excluded.auth, user_agent = excluded.user_agent,
-             let_in_kind = excluded.let_in_kind, let_in_value = excluded.let_in_value, sound = COALESCE(?8, sound)
+             let_in_kind = excluded.let_in_kind, let_in_value = excluded.let_in_value, sound = COALESCE($sound, sound)
            WHERE (p256dh, auth, user_agent, let_in_kind, let_in_value, sound)
-             IS NOT (excluded.p256dh, excluded.auth, excluded.user_agent, excluded.let_in_kind, excluded.let_in_value, COALESCE(?8, sound))`
+             IS NOT (excluded.p256dh, excluded.auth, excluded.user_agent, excluded.let_in_kind, excluded.let_in_value, COALESCE($sound, sound))`
       )
-      .run(sub.endpoint, sub.p256dh, sub.auth, sub.userAgent ?? null, new Date().toISOString(),
-        sub.letInAs?.kind ?? null, sub.letInAs?.value ?? null, sub.sound === undefined ? null : Number(sub.sound));
+      .run({
+        endpoint: sub.endpoint, p256dh: sub.p256dh, auth: sub.auth, userAgent: sub.userAgent ?? null, createdAt: new Date().toISOString(),
+        letInKind: sub.letInAs?.kind ?? null, letInValue: sub.letInAs?.value ?? null, sound: sub.sound === undefined ? null : Number(sub.sound),
+      });
     return Number(res.changes) > 0;
   }
 
