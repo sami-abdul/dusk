@@ -34,6 +34,22 @@ describe('WhatsApp reply', () => {
     expect(copy).not.toHaveBeenCalled();
   });
 
+  it('copies every reply in T3\'s window, which opens no other app', async () => {
+    const navigate = vi.fn();
+    const copy = vi.fn(async () => {});
+    vi.stubGlobal('window', { parent: {}, location: { ancestorOrigins: ['t3code://app'] } });
+    try {
+      expect(await openWhatsAppReply(person, 'Friday works', navigate, copy)).toBe('copied');
+      const page = show(person);
+      expect(page).toContain('Copy the reply');
+      expect(page).not.toMatch(/Opens WhatsApp|Open in WhatsApp/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(copy).toHaveBeenCalledWith('Friday works');
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it('copies a group reply, then opens WhatsApp', async () => {
     const navigate = vi.fn();
     const copy = vi.fn(async () => {});

@@ -3,6 +3,7 @@ import { newTryId } from './access-api';
 import { chosenAlerts } from './alert-choice';
 import { alertsApi } from './alerts-api';
 import { ApiError } from './api';
+import { isInsideT3 } from './inside-t3';
 
 /** What this browser's push service signed up. The address in it is where its alerts go. */
 
@@ -121,6 +122,8 @@ function nameOfItsOwn(): string {
 
 /** What the server knows this browser by when a card comes. */
 export async function thisBrowser(): Promise<string> {
+  // The page in T3's window never signs up. It has two seconds for its answer, and out of sight its clock is slow.
+  if (isInsideT3()) return nameOfItsOwn();
   const sub = await inTime(signUp(), NAME_LIMIT_MS).catch(() => lastSignUp);
   lastSignUp = sub;
   return sub && !alertsTurnedOff() ? sub.endpoint : nameOfItsOwn();

@@ -19,7 +19,7 @@ const NEVER: QuietHoursConfig = { enabled: false, start: '22:00', end: '08:00', 
 const NIGHT: QuietHoursConfig = { enabled: true, start: '22:00', end: '08:00', timezone: 'UTC' };
 
 /** An open page, and what it says to an alert. One without an answer is on a device that sleeps. */
-type OpenPage = Partial<Omit<PageAlertAnswer, 'id'>> & { since?: number; asleep?: boolean };
+type OpenPage = Partial<Omit<PageAlertAnswer, 'id'>> & { since?: number; asleep?: boolean; computer?: string | null };
 
 const cardOf = (id: string, over: Partial<InboxCard> = {}): InboxCard => ({
   id, fingerprint: id, kind: 'decision', status: 'open', priority: 'normal', basePriority: 'normal', title: `Ask ${id}`, summary: 'Pick a date',
@@ -35,7 +35,7 @@ describe('open pages', () => {
   let open: OpenPage[];
   /** What went to the pages, and what each of them was told to do. */
   let told: { alert: PageAlert; verdicts: PageAlertVerdict[] }[];
-  let sent: { to: string; cardId: string; title: string; silent: boolean }[];
+  let sent: { to: string; cardId: string; title: string; silent: boolean; shown?: string }[];
   let quietHours: QuietHoursConfig;
 
   beforeEach(() => {
@@ -51,17 +51,17 @@ describe('open pages', () => {
       send: (_event, payload) => {
         const round = { alert: payload as PageAlert, verdicts: [] as PageAlertVerdict[] };
         told.push(round);
-        open.forEach(({ since: _since, asleep, ...says }, index) => {
+        open.forEach(({ since: _since, asleep, computer = null, ...says }, index) => {
           if (asleep) return;
-          void push.openPages.answer({ id: round.alert.id, browser: `window-${index}`, inUse: false, sound: 'off', ...says })
+          void push.openPages.answer({ id: round.alert.id, browser: `window-${index}`, inUse: false, sound: 'off', ...says }, computer)
             .then((verdict) => { round.verdicts[index] = verdict; });
         });
       },
     };
     push.openPages.follow(pages);
     vi.spyOn(webpush, 'sendNotification').mockImplementation(async ({ endpoint }, payload) => {
-      const { cardId, title, silent } = JSON.parse(String(payload));
-      sent.push({ to: endpoint, cardId, title, silent });
+      const { cardId, title, silent, shown } = JSON.parse(String(payload));
+      sent.push({ to: endpoint, cardId, title, silent, ...(shown && { shown }) });
       return took;
     });
   });
@@ -301,6 +301,126 @@ describe('open pages', () => {
     });
   });
 
+  describe('and the window of T3 on the same computer', () => {
+    /** The browser is signed up on the computer that Dusk runs on, the phone on another. */
+    beforeEach(() => {
+      signUp(LAPTOP);
+      store.savePushSubscription({ endpoint: PHONE, p256dh: 'key', auth: 'auth', letInAs: { kind: 'session', value: 'one' }, computer: '100.64.0.9' });
+    });
+    const inT3 = (over: OpenPage = {}): OpenPage => ({ browser: 'in-t3', inT3: true, computer: 'this', ...over });
+
+    it('is told that a browser there gets the notification, and tells itself where none does', async () => {
+      open = [inT3()];
+      await alertFor(cardOf('a'));
+      expect(told[0].verdicts).toEqual([{ due: ['a'], sound: null, notified: true, unsure: true }]);
+      expect(sent.map(({ to }) => to).sort()).toEqual([LAPTOP, PHONE]);
+
+      // The phone is another device, also when nobody can say which computer the window is on.
+      for (const computer of ['192.168.1.20', null]) {
+        open = [inT3({ computer })];
+        await alertFor(cardOf(`b-${computer}`));
+        expect(told.at(-1)!.verdicts, String(computer)).toEqual([{ due: [`b-${computer}`], sound: null, notified: false }]);
+      }
+      open = [inT3({ computer: '100.64.0.9' })];
+      await alertFor(cardOf('c'));
+      expect(told.at(-1)!.verdicts[0].notified).toBe(true);
+    });
+
+    describe('hears what the browser there showed', () => {
+      const wordOf = (to: string) => sent.findLast((one) => one.to === to)!.shown!;
+      const ask = (round = told.length - 1, browser = 'in-t3') => {
+        const heard = { due: undefined as string[] | null | undefined };
+        void push.openPages.unshown(told[round].alert.id, browser).then((due) => { heard.due = due; });
+        return heard;
+      };
+
+      it('at once when it says so, before or after the page asks', async () => {
+        open = [inT3()];
+        await alertFor(cardOf('a'));
+        const early = ask();
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(early.due).toBeUndefined();
+        push.openPages.shown(wordOf(LAPTOP));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(early.due).toEqual([]);
+
+        await alertFor(cardOf('b'));
+        push.openPages.shown(wordOf(LAPTOP));
+        const late = ask();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(late.due).toEqual([]);
+      });
+
+      it('and gets the cards back after four seconds when it is closed, whatever others say', async () => {
+        open = [inT3()];
+        await alertFor(cardOf('a'));
+        const heard = ask();
+        // Nobody waits for the phone, so it is not asked for a word.
+        expect(sent.map(({ to, shown }) => [to, shown !== undefined]).sort()).toEqual([[LAPTOP, true], [PHONE, false]]);
+        push.openPages.shown('a-word-that-nobody-gave');
+        await vi.advanceTimersByTimeAsync(3_900);
+        expect(heard.due).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(200);
+        expect(heard.due).toEqual(['a']);
+      });
+
+      it('for each of two notifications by itself, and nothing of an alert that is long over', async () => {
+        open = [inT3()];
+        await alertFor(cardOf('a'), cardOf('b'));
+        expect(told).toHaveLength(1);
+        const heard = ask();
+        push.openPages.shown(sent.find(({ to, cardId }) => to === LAPTOP && cardId === 'a')!.shown!);
+        await vi.advanceTimersByTimeAsync(4_100);
+        expect(heard.due).toEqual(['b']);
+        const other = ask(0, 'another');
+        await vi.advanceTimersByTimeAsync(20_000);
+        const over = ask();
+        await vi.advanceTimersByTimeAsync(0);
+        expect([other.due, over.due]).toEqual([null, null]);
+      });
+    });
+
+    it('keeps the notification from the browser there while the person works in it, and from no other device', async () => {
+      open = [inT3({ inUse: true })];
+      await alertFor(cardOf('a'));
+      expect(sent.map(({ to }) => to)).toEqual([PHONE]);
+      // A page in a browser speaks for its own browser alone.
+      open = [{ browser: 'another', inUse: true, computer: 'this' }];
+      await alertFor(cardOf('b'));
+      expect(sent.slice(1).map(({ to }) => to).sort()).toEqual([LAPTOP, PHONE]);
+    });
+
+    it('stays quiet while the person works in a second window of T3', async () => {
+      store.db.exec('DELETE FROM push_subscriptions');
+      for (const computer of ['this', null]) {
+        open = [inT3({ inUse: true, computer }), inT3({ computer }), inT3({ browser: 'elsewhere', computer: '100.64.0.9' })];
+        await alertFor(cardOf(`a-${computer}`));
+        expect(told.at(-1)!.verdicts.map(({ notified }) => notified), String(computer)).toEqual([false, true, false]);
+      }
+    });
+
+    it('stays quiet while the person works in a browser there that is not signed up', async () => {
+      store.db.exec('DELETE FROM push_subscriptions');
+      open = [inT3(), { browser: 'another', inUse: true, computer: 'this' }];
+      await alertFor(cardOf('a'));
+      expect(told[0].verdicts.map(({ notified }) => notified)).toEqual([true, false]);
+      open = [inT3(), { browser: 'another', inUse: true, computer: '100.64.0.9' }];
+      await alertFor(cardOf('b'));
+      expect(told[1].verdicts.map(({ notified }) => notified)).toEqual([false, false]);
+    });
+
+    it('rings as one with the browser there', async () => {
+      open = [inT3({ sound: 'ready' }), { browser: LAPTOP, sound: 'ready', computer: 'this' }, { browser: PHONE, sound: 'ready', computer: '100.64.0.9' }];
+      await alertFor(cardOf('a'));
+      expect(sounds()).toEqual(['play', null, 'play']);
+    });
+
+    it('takes a browser that this computer let in before that was kept for one on it', () => {
+      store.db.exec('UPDATE push_subscriptions SET computer = NULL');
+      expect(store.listPushSubscriptions().map(({ endpoint, computer }) => [endpoint, computer])).toEqual([[LAPTOP, 'this'], [PHONE, null]]);
+    });
+  });
+
   it('do not hear of what the person opened again themself, but of the next ask', async () => {
     signUp(PHONE);
     const now = () => store.getCardById('a')!;
@@ -383,6 +503,24 @@ describe('a running copy', () => {
     // The round is over.
     expect((await send('POST', '/api/alerts/page', { id: alert.id, browser: LAPTOP, inUse: true, sound: 'ready' })).json()).toEqual({ due: [], sound: null, notified: false });
     expect((await send('POST', '/api/alerts/page', { id: alert.id, browser: '', inUse: true, sound: 'ready' })).statusCode).toBe(400);
+    page.stream.destroy();
+  });
+
+  it('takes the word of a browser that it showed a notification, and tells a page in T3\'s window', async () => {
+    await signUp(LAPTOP);
+    const page = await openPage();
+    file('a');
+    const synced = server.sync.syncNow();
+    const { id } = await page.alert();
+    const verdict = await send('POST', '/api/alerts/page', { id, browser: 'in-t3', inUse: false, sound: 'off', inT3: true });
+    expect(verdict.json()).toEqual({ due: ['a'], sound: null, notified: true, unsure: true });
+    await synced;
+    await vi.waitFor(() => expect(sent).toHaveBeenCalled());
+    const asked = send('POST', '/api/alerts/page/unshown', { id, browser: 'in-t3' });
+    expect((await send('POST', '/api/push/shown', { word: JSON.parse(String(sent.mock.calls[0][1])).shown })).json()).toEqual({ ok: true });
+    expect((await asked).json()).toEqual({ due: [] });
+    expect((await send('POST', '/api/alerts/page/unshown', { id: 'another', browser: 'in-t3' })).statusCode).toBe(404);
+    expect((await send('POST', '/api/push/shown', {})).statusCode).toBe(400);
     page.stream.destroy();
   });
 

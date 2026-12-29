@@ -3,6 +3,7 @@ import { Bell, BellOff } from 'lucide-react';
 import { AlertChoices } from '@/components/AlertChoices';
 import { useBrowserAlerts } from '@/hooks/useBrowserAlerts';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
+import { alertPlace } from '@/lib/alert-words';
 import type { DashboardSnapshot } from '@/lib/types';
 
 /** How this browser alerts, as in Settings. A replay changes nothing, so there the row says where that is done. */
@@ -32,7 +33,7 @@ export function BrowserAlertsRow({ live, pushStatus, alerts }: {
       <div className="onb-machine-row">
         <Icon aria-hidden="true" />
         <span className="onb-machine-name">
-          <strong>Alerts in this browser</strong>
+          <strong>Alerts in {alertPlace()}</strong>
           <span className="onb-machine-sub">
             {text}
             {!live && ' You choose it in Settings.'}

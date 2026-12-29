@@ -35,6 +35,7 @@ export * from './contracts/asks.schema.js';
 export * from './contracts/comms.schema.js';
 export * from './contracts/environments.schema.js';
 export * from './contracts/found-workstreams.schema.js';
+export * from './contracts/inside-t3.schema.js';
 export * from './contracts/maintenance.schema.js';
 export * from './contracts/needed.schema.js';
 export * from './contracts/onboarding.schema.js';

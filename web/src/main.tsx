@@ -10,12 +10,13 @@ import { LinkPage } from './components/access/LinkPage';
 import { installChunkPreloadRecovery } from './lib/chunk-recovery';
 import { trackFocusSource } from './lib/focus-source';
 import { speakToT3 } from './lib/inside-t3';
+import { followT3Window } from './lib/inside-t3-window';
 import './index.css';
 import './touch.css';
 
 installChunkPreloadRecovery();
-trackFocusSource();
 speakToT3();
+trackFocusSource();
 
 // Keeps the page that says that the program does not answer: see web/shell/sw.js.
 if ('serviceWorker' in navigator) {
@@ -33,6 +34,8 @@ function Root() {
   const code = useLinkCode();
   return code ? <LinkPage key={code} code={code} /> : <App />;
 }
+
+followT3Window();
 
 const start = () => createRoot(document.getElementById('root')!).render(
   <StrictMode>

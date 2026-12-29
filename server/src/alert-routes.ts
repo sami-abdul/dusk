@@ -1,7 +1,9 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { BRAND } from '@dusk/shared/brand';
-import { pageAlertAnswerSchema } from '@dusk/shared/schemas';
+import { pageAlertAnswerSchema, unshownRequestSchema } from '@dusk/shared/schemas';
+import type { Unshown } from '@dusk/shared/types';
+import { computerOf } from './access/where-from.js';
 import type { Store } from './db.js';
 import { alertSettingsInForce, applyPersonZone, type OnboardingAwarePushService } from './onboarding/apply.js';
 import type { OnboardingStore } from './onboarding/store.js';
@@ -39,7 +41,14 @@ export function registerAlertRoutes(app: FastifyInstance, deps: AlertRouteDeps):
   });
 
   /** What an open page says to the `alert` event. It hears what to do once all of them answered. */
-  app.post('/api/alerts/page', (req) => push.openPages.answer(pageAlertAnswerSchema.parse(req.body)));
+  app.post('/api/alerts/page', (req) => push.openPages.answer(pageAlertAnswerSchema.parse(req.body), computerOf(req)));
+
+  /** A page in T3's window asks what no browser on its computer showed a notification for. It tells of that itself. */
+  app.post('/api/alerts/page/unshown', async (req, reply) => {
+    const { id, browser: page } = unshownRequestSchema.parse(req.body);
+    const due = await push.openPages.unshown(id, page);
+    return due ? ({ due } satisfies Unshown) : reply.code(404).send({ error: 'That alert is over.' });
+  });
 
   /** Every open page asks this again whenever it is let in, so the answer holds no state. */
   app.post('/api/push/subscribe', async (req, reply) => {
@@ -57,6 +66,7 @@ export function registerAlertRoutes(app: FastifyInstance, deps: AlertRouteDeps):
       auth: body.keys.auth,
       userAgent: req.headers['user-agent'] ?? null,
       letInAs: await letInAs(req),
+      computer: computerOf(req),
       sound: body.sound,
     });
     if (changed) sync.announce();
@@ -74,6 +84,12 @@ export function registerAlertRoutes(app: FastifyInstance, deps: AlertRouteDeps):
 
   /** A browser asks before it rings, since an alert can reach a computer that slept long after somebody dealt with the card. */
   app.get('/api/push/may-ring', async (req) => ({ ring: push.mayRing(z.object({ card: z.string().max(500) }).parse(req.query).card) }));
+
+  /** A browser says that it showed a notification, by the word that came with it. */
+  app.post('/api/push/shown', async (req) => {
+    push.openPages.shown(z.object({ word: z.string().max(100) }).parse(req.body).word);
+    return { ok: true };
+  });
 
   app.post('/api/push/test', async (req) => {
     const result = await push.sendTest(browser.partial().parse(req.body ?? {}).endpoint);

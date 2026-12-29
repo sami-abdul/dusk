@@ -15,6 +15,29 @@
 /* A phone that lies on its side has room for a few lines alone, whatever stands beside it. */
 @custom-variant turned (@media (max-height: 500px) and (pointer: coarse));
 
+/* In T3's window the page has no side bar of its own, so its parts have the room to stand side by side sooner, and it is
+   never a phone, however narrow. `lg` and `xl` are `TWO_QUERY` and `THREE_QUERY` in `hooks/usePhoneLayout.ts`.
+   Everywhere else these are Tailwind's own. `index.html` sets the attribute. */
+@custom-variant md {
+  @media (width >= 48rem) { @slot; }
+  @media (width < 48rem) { &:where([data-in-t3] *) { @slot; } }
+}
+@custom-variant max-md {
+  @media (width < 48rem) { &:where(html:not([data-in-t3]) *) { @slot; } }
+}
+@custom-variant lg {
+  @media (width >= 64rem) { @slot; }
+  @media (760px <= width < 64rem) { &:where([data-in-t3] *) { @slot; } }
+}
+@custom-variant max-lg {
+  @media (width < 64rem) { &:where(html:not([data-in-t3]) *) { @slot; } }
+  @media (width < 760px) { &:where([data-in-t3] *) { @slot; } }
+}
+@custom-variant xl {
+  @media (width >= 80rem) { @slot; }
+  @media (1044px <= width < 80rem) { &:where([data-in-t3] *) { @slot; } }
+}
+
 @theme inline {
   --font-sans: "Geist Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-display: "Geist Variable", system-ui, -apple-system, sans-serif;

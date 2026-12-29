@@ -174,9 +174,12 @@ button.work-need:focus-visible { outline: 2px solid var(--brand); outline-offset
   .work-place > :first-child:not(a) { padding-right: 30px; }
 }
 
-/* A narrow window makes the line as high as a finger needs, also beside a mouse, and its words stand in the middle */
+/* A narrow window makes the line as high as a finger needs, also beside a mouse, and its words stand in the middle. In T3's
+   window a narrow page is no phone, and has the sizes of a mouse there. */
 @media (max-width: 767px) {
-  .work-place > .work-dots { top: 0; bottom: 0; margin-block: auto; }
+  :where(html:not([data-in-t3='mouse'])) {
+    .work-place > .work-dots { top: 0; bottom: 0; margin-block: auto; }
+  }
 }
 
 /* What is dragged stays pale where it was, a small card goes along with the mouse, and what takes it is marked */
@@ -247,6 +250,16 @@ button.work-need:focus-visible { outline: 2px solid var(--brand); outline-offset
   .work-line[data-brief] > .work-line-out { margin-left: -2px; }
   /* The sign says that the line leads out, and what its tool calls it stands behind that */
   .work-line[data-brief] > .work-line-out > span:not(:last-child) { display: none; }
+}
+/* The same in a narrow window of T3, which is no phone */
+@media (max-width: 767px) {
+  :where([data-in-t3='mouse']) {
+    .work-line[data-brief] { grid-template: "mark name says out" auto / 18px minmax(0, 1fr) auto auto; }
+    .work-line[data-brief] > .work-line-name { -webkit-line-clamp: 1; }
+    .work-line[data-brief] > .work-line-says { margin-left: 6px; line-height: 18px; white-space: nowrap; }
+    .work-line[data-brief] > .work-line-out { margin-left: -2px; }
+    .work-line[data-brief] > .work-line-out > span:not(:last-child) { display: none; }
+  }
 }
 
 /* A pull request, or a thread at work without one. The whole of it leads to its page, and the threads that build it lie above that */
@@ -425,19 +438,21 @@ span.work-agent { z-index: auto; }
 
 /* Where a finger works it, each line is at least 44px high */
 @media (max-width: 767px), (pointer: coarse) {
-  .work-line, .work-pull, .work-part-line { min-height: 44px; }
-  .work-pull { padding-bottom: 10px; }
-  a.work-agent { min-height: 32px; }
-  a.work-agent::after { content: ""; position: absolute; inset: -3px -8px -9px; }
-  .work-also { height: 44px; }
-  .work-pulls > button::after { inset: -9px -8px; }
-  button.work-need::after { content: ""; position: absolute; inset: -13px 0 -12px; }
-  .work-fold-need > button.work-need::after { inset-block: -4px -12px; }
-  .work-nextup > * { min-height: 44px; }
-  .work-fold { height: 44px; font-size: 13px; }
-  .work-item { min-height: 44px; }
-  .work-group { height: 44px; padding-right: 0; }
-  .work-name-field, .work-group .work-name-field { height: 44px; margin-block: -12px; font-size: 16px; }
+  :where(html:not([data-in-t3='mouse'])) {
+    .work-line, .work-pull, .work-part-line { min-height: 44px; }
+    .work-pull { padding-bottom: 10px; }
+    a.work-agent { min-height: 32px; }
+    a.work-agent::after { content: ""; position: absolute; inset: -3px -8px -9px; }
+    .work-also { height: 44px; }
+    .work-pulls > button::after { inset: -9px -8px; }
+    button.work-need::after { content: ""; position: absolute; inset: -13px 0 -12px; }
+    .work-fold-need > button.work-need::after { inset-block: -4px -12px; }
+    .work-nextup > * { min-height: 44px; }
+    .work-fold { height: 44px; font-size: 13px; }
+    .work-item { min-height: 44px; }
+    .work-group { height: 44px; padding-right: 0; }
+    .work-name-field, .work-group .work-name-field { height: 44px; margin-block: -12px; font-size: 16px; }
+  }
 }
 /* A finger has no way to be over a line. A group has its menu in sight, a workstream on the page that opens */
 @media (pointer: coarse) {
