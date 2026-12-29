@@ -136,8 +136,8 @@ function Task({ text }: { text: string }) {
 /** A question back. One press answers it. */
 function Question({ answer }: { answer: MaintenanceAnswer }) {
   const { options, picked, open } = answer.question!;
-  // One that did not get through and was taken away again can be pressed once more
-  const onItsWay = useMaintenanceChat(({ unsent }) => unsent.find(({ picks }) => picks?.answer === answer.id)?.picks?.option);
+  // One that was refused, or did not get through and was taken away again, can be pressed once more
+  const onItsWay = useMaintenanceChat(({ unsent }) => unsent.find(({ picks, stopped }) => picks?.answer === answer.id && !stopped)?.picks?.option);
   const chosen = picked ?? onItsWay ?? null;
   const over = !open || chosen !== null;
   return (

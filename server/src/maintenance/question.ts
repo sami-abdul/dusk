@@ -194,7 +194,7 @@ export function meantBy(reading: Reading, { can, marks, words: writes, nowMs, of
   const { say, options, opens } = reading;
   const agent = taskOf(reading.agent);
   return {
-    names: marks.named([say, ...options.flatMap(({ label, hint }) => [label, hint]), ...opens.map(({ label }) => label), agent].join('\n')),
+    names: marks.named([say, ...options.flatMap(({ label, hint }) => [label, hint]), ...opens.map(({ label }) => label), reading.agent, agent].join('\n')),
     say: say.trim().slice(0, SAY_CHARS),
     steps, look,
     options: options.map(({ label, hint }) => ({ label: short(label, LABEL_CHARS), hint: short(hint, HINT_CHARS) || null }))

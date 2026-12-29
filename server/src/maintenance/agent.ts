@@ -374,12 +374,12 @@ export class MaintenanceAgent {
     const { groups, isOut } = this.sight();
     const isClear = (turn: Turn) => knewNothingOf(turn.work, groups) && !inAnswer(turn).some(isOut);
     const told = turns.slice(0, turns.findIndex(({ answer }) => answer.id === answerId)).filter(isClear).slice(-BEFORE);
-    // The newest task goes along whole, because the words can want a part of it changed.
+    // The newest task goes along whole and with its links, because the words can want a part of it changed. A plan wrote it, and has no link but from the person's words.
     const proposed = told.findLast(({ answer }) => answer.task);
     return told.map(({ words, answer, work }) => ({
       person: cutText(withoutLinksAndKeys(words.text), 600),
       ...(answer.text && { you: cutText(withoutLinksAndKeys(answer.text), 600) }),
-      ...(answer.task && { task: proposed?.answer === answer ? withoutLinksAndKeys(answer.task) : cutText(withoutLinksAndKeys(answer.task), 600) }),
+      ...(answer.task && { task: proposed?.answer === answer ? answer.task : cutText(withoutLinksAndKeys(answer.task), 600) }),
       ...(answer.question && { options: answer.question.options.map(({ label }) => label) }),
       ...(answer.done.length && {
         app: answer.done.slice(0, MAINTENANCE_CHANGES_MAX).map(({ id, text, until, name, state }) => {

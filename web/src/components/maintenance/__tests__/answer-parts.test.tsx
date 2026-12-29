@@ -134,6 +134,14 @@ describe('a question back', () => {
     expect(vi.mocked(sayAbout).mock.calls.at(-1)).toEqual(['Online shop', null, { answer: 'a1', option: 'shop' }]);
   });
 
+  it('can be answered again while a press that was refused stands below', async () => {
+    const page = await partOf({ question }, 'Question');
+    await click(optionsOf(page.view())[1]);
+    await call(() => Object.assign(stateForTest().unsent[0], { stopped: true }));
+    const again = await partOf({ question }, 'Question');
+    expect(optionsOf(again.view()).map((one) => [one['aria-pressed'], one.disabled])).toEqual([[false, false], [false, false]]);
+  });
+
   it('shows what was picked on another device, and takes no press once the person wrote something else', async () => {
     const picked = await partOf({ question: { ...question, picked: 'shop', open: false } }, 'Question');
     expect(optionsOf(picked.view()).map((one) => [one['aria-pressed'], one.disabled])).toEqual([[true, false], [false, true]]);
