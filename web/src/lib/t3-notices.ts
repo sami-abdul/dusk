@@ -15,8 +15,15 @@ type Shown = Record<string, Asked[]>;
 
 /** The list in a browser that keeps nothing. It lasts as long as the page. */
 let unkept: Shown = {};
-/** The ones that this window sent. Another window can strike them off the list, and only this one can take them back. */
+/**
+ * The ones that this window may show: what it sent, and what was on the list as its page was loaded. Another window can strike
+ * them off the list, and only this one can take its own back. To take back one that it does not have does nothing.
+ */
 let mine: Shown = {};
+/** Before the page hears anything, so that none of those from before it was loaded gets lost. */
+export function recallShown(): void {
+  mine = { ...shownInT3(), ...mine };
+}
 
 /** Each notice, by its name, with the cards it tells of. */
 export function shownInT3(): Shown {

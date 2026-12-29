@@ -34,7 +34,7 @@ Dusk's page SHALL tell T3's window how many requests need the person by today, a
 - **THEN** T3's window hears the new number without a press
 
 ### Requirement: Notices in T3's window
-While the person looks at something else, and nothing else on this computer tells them, Dusk's page SHALL hand T3's window one notice for a request that newly needs them, in the words of its own notice. It SHALL take the notice back once the request is dealt with, on whatever device. Where a browser on the same computer gets Dusk's notifications, or the person works in Dusk there, T3's window SHALL show none. While Dusk's page is in use in T3's window, no browser on that computer SHALL get a notification of it. Settings SHALL let the person turn the notices of this window off. They SHALL be on from the start.
+While the person looks at something else, and nothing else on this computer tells them, Dusk's page SHALL hand T3's window one notice for a request that newly needs them, in the words of its own notice. It SHALL take the notice back once the request is dealt with, on whatever device. Where a browser on the same computer gets Dusk's notifications, or the person works in Dusk there, T3's window SHALL show none. Dusk knows the computer that it runs on, and another one by its address in Tailscale. Where it cannot tell, both MAY tell the person. While Dusk's page is in use in T3's window, no browser on that computer SHALL get a notification of it. Settings SHALL let the person turn the notices of this window off. They SHALL be on from the start.
 
 #### Scenario: Another page of T3
 - **WHEN** a request comes while a thread is open in T3

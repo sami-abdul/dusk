@@ -74,6 +74,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await unmountAll();
+  takeAllBack();
   vi.unstubAllGlobals();
 });
 
@@ -130,6 +131,9 @@ describe('A card that needs the person while T3 shows something else', () => {
       expect(t3.sent).toEqual([]);
       await act(async () => { await vi.advanceTimersByTimeAsync(5_100); });
       expect(t3.sent).toMatchObject([{ title: 'Pick a', card: 'a' }]);
+      // It is told of by itself when it comes after all, and the first is not told again.
+      await turn([card('a'), card('b')]);
+      expect(t3.sent.slice(1)).toMatchObject([{ title: 'Pick b', card: 'b' }]);
     } finally {
       vi.useRealTimers();
     }
@@ -143,6 +147,17 @@ describe('A card that needs the person while T3 shows something else', () => {
     localStorage.setItem('command-inbox-t3-notices', '{}');
     await turn([card('a', { status: 'done' })]);
     expect(t3.gone).toEqual([id]);
+  });
+
+  it('goes from this window also after its page was loaded anew', async () => {
+    // What the page noted before, and this one never sent itself.
+    localStorage.setItem('command-inbox-t3-notices', JSON.stringify({ before: [{ card: 'a', ask: '2026-01-01T09:00:00Z' }] }));
+    cards = [card('a')];
+    await open();
+    expect(t3.gone).toEqual([]);
+    localStorage.setItem('command-inbox-t3-notices', '{}');
+    await turn([card('a', { status: 'done' })]);
+    expect(t3.gone).toEqual(['before']);
   });
 
   it('stands on the page when the person came back to it while the server was asked', async () => {

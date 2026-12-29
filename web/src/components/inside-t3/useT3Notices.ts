@@ -2,13 +2,15 @@ import { useCallback, useEffect, useRef } from 'react';
 import { asking, dueOf, newCardWords, rowOfDay } from '@/components/new-card-words';
 import { linkedCard } from '@/lib/card-request';
 import { groupNamer } from '@/lib/groups';
-import { sendNotice } from '@/lib/inside-t3';
-import { noteShown, shownInT3, takeBackWhere, type Asked } from '@/lib/t3-notices';
+import { isInsideT3, sendNotice } from '@/lib/inside-t3';
+import { noteShown, recallShown, shownInT3, takeBackWhere, type Asked } from '@/lib/t3-notices';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 import { openPlacesOf, rowKey, type CardRow } from '@/lib/urgency';
 
 /** The state with a card in it can come a moment after the alert that names it. */
 const COMES_WITHIN_MS = 5_000;
+/** One that is not there after this long is dealt with, or was never for this page. */
+const COMES_AT_ALL_MS = 60_000;
 
 const askOf = (card: InboxCard, day?: string) => [asking(card).askCreatedAt, day, day && dueOf(rowOfDay(card, day))].filter(Boolean).join(' ');
 
@@ -29,17 +31,22 @@ export function useT3Notices(snapshot: DashboardSnapshot | null, told: Map<strin
   const waiting = useRef<{ at: number; cardIds: string[]; days: Record<string, string> }[]>([]);
 
   const late = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(late.current), []);
+  useEffect(() => {
+    if (isInsideT3()) recallShown();
+    return () => clearTimeout(late.current);
+  }, []);
 
-  const send = useCallback((isLate = false) => {
+  const send = useCallback(() => {
     const now = latest.current;
     if (!now) return;
-    waiting.current = waiting.current.filter(({ at, cardIds, days }) => {
+    waiting.current = waiting.current.flatMap((alert) => {
+      const { at, cardIds, days } = alert;
       const found = cardIds.map((id) => linkedCard(now.cards, id));
       // One that is not on the page yet comes with the next state.
-      if (found.includes(undefined) && Date.now() - at <= COMES_WITHIN_MS) return true;
-      // Without any of them there is nothing to say yet.
-      if (isLate && found.every((card) => card === undefined)) return true;
+      if (found.includes(undefined) && Date.now() - at <= COMES_WITHIN_MS) return [alert];
+      // What did not come in that time is told of by itself, if it still comes.
+      const missing = Date.now() - at <= COMES_AT_ALL_MS ? cardIds.filter((_, index) => found[index] === undefined) : [];
+      const rest = missing.length > 0 ? [{ ...alert, cardIds: missing }] : [];
       const known = Object.values(shownInT3()).flat();
       const rows: CardRow[] = [];
       const ofTheDay = new Set<InboxCard>();
@@ -57,13 +64,13 @@ export function useT3Notices(snapshot: DashboardSnapshot | null, told: Map<strin
         if (!rows.some((one) => rowKey(one) === rowKey(row))) rows.push(row);
         asked.push({ card: id, day, ask });
       });
-      if (rows.length === 0) return false;
+      if (rows.length === 0) return rest;
       const { title, from } = newCardWords(rows, groupNamer(now), (card) => ofTheDay.has(card));
       const id = `${asked[0].card} ${asked[0].ask}`;
       noteShown(id, asked);
       const [question] = rows[0].part ? openPlacesOf(rows[0]) : [];
       sendNotice({ id, title, text: from, card: rows[0].id, question });
-      return false;
+      return rest;
     });
   }, [told]);
 
@@ -79,7 +86,7 @@ export function useT3Notices(snapshot: DashboardSnapshot | null, told: Map<strin
     // One of them may never come, and no new state either. The others do not wait for that.
     if (waiting.current.length === 0) return;
     clearTimeout(late.current);
-    late.current = setTimeout(() => send(true), COMES_WITHIN_MS + 50);
+    late.current = setTimeout(send, COMES_WITHIN_MS + 50);
   }, [send]);
 }
 
