@@ -12,11 +12,16 @@ Vault communications ingestion SHALL preserve up to 40 structured per-message tu
 - **THEN** every inbound `needs_reply` row is present in `DashboardSnapshot.comms`, their number per workspace equals `counts.commsActionableByWorkspace`, and the badge equals the number of people in the default Comms list
 
 ### Requirement: Workspace-Scoped Left-Rail Counters
-Left-rail navigation counters SHALL be computed by a pure function (`computeRailBadges`) scoped to the active workspace filter, rendered with animated `GlassCounter` badges that hide at zero and dim to 50% when disconnected or stale (>5 minutes): `Needs you` counts open cards in workspace; `Comms` counts the people in workspace with at least one inbound `needs_reply` conversation, meaning a client or team member is waiting for the operator's response, counts each person once, and never counts pending drafts, calls, operator-last conversations, automated senders, closing acknowledgments, or archived items; `Health` counts global faulty connectors and signed-out subscriptions only. `Workstreams` SHALL have no counter, because its threads that wait on the operator are already counted in `Needs you`.
+Left-rail navigation counters SHALL be computed by a pure function (`computeRailBadges`) scoped to the active workspace filter, rendered with animated `GlassCounter` badges that hide at zero and dim to 50% when disconnected or stale (>5 minutes): `Needs you` counts open cards in the workspace that fall under `Overdue` or `Today` in the viewer's clock and time zone (excluding future-day and `No date` cards); `Comms` counts the people in workspace with at least one inbound `needs_reply` conversation, meaning a client or team member is waiting for the operator's response, counts each person once, and never counts pending drafts, calls, operator-last conversations, automated senders, closing acknowledgments, or archived items; `Health` counts global faulty connectors and signed-out subscriptions only. `Workstreams` SHALL have no counter, because its threads that wait on the operator are already counted in `Needs you`.
 
 #### Scenario: Switching workspace filters updates Needs you and Comms badges accurately
 - **WHEN** the operator switches the workspace filter from `All` to a single workspace
 - **THEN** the `Needs you` and `Comms` rail badges update to match the exact actionable counts for that workspace while `Health` remains global and stays hidden (`0`) when only quota-limited subscriptions exist
+
+#### Scenario: Future-day and No date cards do not inflate the Needs you badge
+- **WHEN** a workspace has one card needed today, one card needed next Tuesday, and one undated offer under `No date`
+- **THEN** the `Needs you` rail badge and tab title show `1`
+- **AND** once Tuesday arrives at local midnight, the `Needs you` badge count increases to include Tuesday's card
 
 #### Scenario: Pending draft alone raises no Comms badge
 - **WHEN** a workspace holds one `pending_review` outbound draft and no inbound `needs_reply` item
@@ -27,7 +32,7 @@ Left-rail navigation counters SHALL be computed by a pure function (`computeRail
 - **THEN** the `Comms` rail badge counts them once
 
 ### Requirement: Chat Bubble Threads for Inbox and Comms
-Thread and comms history SHALL render through one shared `ChatThread`: agent or contact messages on the left with an avatar, operator messages on the right with a delivery mark, consecutive messages from one sender within five minutes grouped with tightened corner radii, sticky PKT date pills (`Today`, `Yesterday`, or a day and month), history longer than 14 lines clamped behind `Show more`, truncated messages fetched in full on demand, and the ask never clamped. `CommsView` SHALL render `CommsItem.messages` this way and SHALL show a pending outbound draft in the composer under them, marked as not sent, with inline editing and the copy and slide-to-confirm gate.
+Thread and comms history SHALL render through one shared `ChatThread`: agent or contact messages on the left with an avatar, operator messages on the right with a delivery mark, consecutive messages from one sender within five minutes grouped with tightened corner radii, sticky date pills in the viewer's own time zone (`Today`, `Yesterday`, or a day and month), history longer than 14 lines clamped behind `Show more`, truncated messages fetched in full on demand, and the ask never clamped. `CommsView` SHALL render `CommsItem.messages` this way and SHALL show a pending outbound draft in the composer under them, marked as not sent, with inline editing and the copy and slide-to-confirm gate.
 
 #### Scenario: Comms conversation shows who said what
 - **WHEN** the operator opens a WhatsApp conversation with messages from the contact and the operator on two days

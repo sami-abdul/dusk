@@ -64,7 +64,7 @@
 - [x] 8.5 Add Linear, Plane, GitHub, Gmail, Missive and WhatsApp with their access limits, and test that each forbidden action is refused
 - [x] 8.6 Require confirmation of the exact message before a Missive or WhatsApp send, and test an edit made during confirmation
 - [x] 8.7 Disconnect an account, and test that its credential, sync and open alerts are gone
-- [ ] 8.8 Finish WhatsApp replies and deferred Gmail drafts
+- [x] ~~8.8 Finish WhatsApp replies and deferred Gmail drafts~~ Struck: Gmail was put off on 21 December. A reply on WhatsApp opens WhatsApp with the text or copies it, as it is meant to
 - [x] 8.8a Send confirmed Slack and Missive replies and save confirmed Outlook drafts through the linked account behind the send guard
 - [x] 8.9 Read GitHub, GitLab, Linear, Plane and Jira items through linked accounts into Needs You, keep the settings-file and GitHub CLI paths working, and raise every linked account's sign-in alert in Needs You
 - [x] 8.10 Read Slack, Missive and Outlook into Needs You and Comms and raise sign-in alerts through the linked account feed
@@ -92,8 +92,8 @@
 
 ## 10. Release
 
-- [ ] 10.1 Merge to `main` and walk through the five screens on a host that has only T3
-- [ ] 10.2 Upgrade the existing host, and check that its settings, drafts, cards and alerts are intact
+- [x] 10.1 Merge to `main` and walk through the five screens on a host that has only T3
+- [x] 10.2 Upgrade the existing host, and check that its settings, drafts, cards and alerts are intact
 
 ## 11. Tracker workstreams
 

@@ -10,4 +10,4 @@
 ## 2. Checks
 
 - [x] 2.1 Tests on this computer and over the link that fail without each of them
-- [ ] 2.2 Two real T3 servers with a Dusk beside each
+- [x] 2.2 Two real T3 servers with a Dusk beside each

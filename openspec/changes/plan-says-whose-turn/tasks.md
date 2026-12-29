@@ -23,4 +23,4 @@
 
 ## 5. Verification
 
-- [ ] 5.1 Run unit tests, type checks (`hq/types`), and GitHub checks (`hq/tests`), complete the PR review loop and HQ real-chat trial, and land with `hq/merge-github`
+- [x] 5.1 Run unit tests, type checks (`hq/types`), and GitHub checks (`hq/tests`), complete the PR review loop and HQ real-chat trial, and land with `hq/merge-github`

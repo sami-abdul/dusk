@@ -1,4 +1,4 @@
-## MODIFIED Requirements
+## ADDED Requirements
 
 ### Requirement: The Agreement Says What Sorting Sends
 Wherever a plan is picked or offered, the sentence beside the button SHALL also say what sorting the person's work sends to it: the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, the account, team or initiative behind them, how much is open in each, and the context that the person adds. An agreement SHALL keep that this was said. Nothing SHALL go to a plan for sorting without such an agreement to that very plan, under the T3 profile on disk, and nothing while tidying is off or paused. No other plan SHALL sort when that one cannot run, and the sentence SHALL NOT say that one does. An agreement made in setup SHALL count from the moment the person presses the button, not only once setup is finished, and SHALL end when the person changes the plan, there or in Settings, goes on without one or skips setup. In a window that goes on after another one skipped or finished setup, it SHALL count once that window finishes. A skip that does not reach Dusk SHALL be sent again as soon as Dusk is back.

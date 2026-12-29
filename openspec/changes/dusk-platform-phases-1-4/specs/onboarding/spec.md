@@ -4,7 +4,7 @@ Takes a new T3 user from opening Dusk to a working inbox in six screens, showing
 ## ADDED Requirements
 
 ### Requirement: Six-Screen First Run
-On a new install Dusk SHALL show six screens in this order: sample inbox, connect T3, the plan for tidying, connectors, the operator's workstreams, then alerts and phone. The operator SHALL be able to go back, skip setup and finish later. Progress SHALL be stored on the server, so it survives a reload and a server restart and a phone sees the same state as a desktop. Choices SHALL stay a draft until the last screen commits them, except what the operator changes in the list of workstreams, which counts at once. A write from a window holding an older version SHALL be refused.
+On a new install Dusk SHALL show six screens in this order: sample inbox, connect T3, the plan for tidying, connectors, the operator's workstreams, then alerts and phone. Without T3 on this computer it SHALL leave out the screen for the plan, as "Without T3 Setup Asks For No Plan" says. The operator SHALL be able to go back, skip setup and finish later. Progress SHALL be stored on the server, so it survives a reload and a server restart and a phone sees the same state as a desktop. Choices SHALL stay a draft until the last screen commits them, except what counts at once: a machine or a tool that is connected, the choice for alerts in this browser, and what the operator changes in the list of workstreams. A write from a window holding an older version SHALL be refused.
 
 #### Scenario: Interrupted setup
 - **WHEN** the operator reloads the page on the third screen
@@ -12,7 +12,7 @@ On a new install Dusk SHALL show six screens in this order: sample inbox, connec
 
 #### Scenario: Skipping setup
 - **WHEN** the operator skips setup or presses Escape
-- **THEN** the draft is not committed and nothing in the running inbox changes
+- **THEN** the draft is not committed, and nothing in the running inbox changes but for what counted at once
 
 #### Scenario: Existing install
 - **WHEN** an install that already has synced cards upgrades
@@ -23,7 +23,7 @@ On a new install Dusk SHALL show six screens in this order: sample inbox, connec
 - **THEN** it starts on the first screen and saves nothing it is shown
 
 ### Requirement: Safe Sample Inbox
-The first screen SHALL present invented cards that the operator can approve, answer by voice and mute. The voice answer SHALL be a rehearsal that records no audio. Nothing done there SHALL be sent, saved to the real inbox or passed to T3, and the screen SHALL make no request to the server.
+The first screen SHALL present invented cards that the operator can approve, answer by voice and hide. The voice answer SHALL be a rehearsal that records no audio. Nothing done there SHALL be sent, saved to the real inbox or passed to T3, and the screen SHALL make no request to the server.
 
 #### Scenario: Approving a sample card
 - **WHEN** the operator approves a sample card
@@ -56,10 +56,10 @@ Reading T3 for setup SHALL NOT change anything in T3, and the scan SHALL refuse 
 - **THEN** the cards in the real inbox are unchanged and T3 has received nothing
 
 ### Requirement: Quiet Alerts and Phone Pairing
-The last screen SHALL turn on alerts for asks that block an agent and for urgent failures, and SHALL leave routine agent turns muted. The committed choices SHALL decide which Tier-1 pushes are sent. Quiet hours SHALL be set in the operator's own time zone. The screen SHALL show how Dusk gets on a phone, with the code that `phone-access` describes.
+The last screen SHALL suggest alerts for asks that block an agent and for urgent failures, and SHALL leave routine agent turns muted. Whether this browser gets any is a choice of its own, as "The Last Screen Turns Alerts On" says. The committed choices SHALL decide which Tier-1 pushes are sent. Quiet hours SHALL be set in the operator's own time zone. The screen SHALL show how Dusk gets on a phone, with the code that `phone-access` describes.
 
 #### Scenario: Default alerts
-- **WHEN** the operator accepts the suggested alerts
+- **WHEN** the operator accepts the suggested alerts and turns alerts on
 - **THEN** an ask that blocks an agent notifies the phone, and an ordinary completed turn does not
 
 #### Scenario: A phone signs in during setup

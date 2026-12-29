@@ -18,12 +18,12 @@
 
 ## 3. The page
 
-- [ ] 3.1 The conversation with its button and its key, on every size
-- [ ] 3.2 "Tell the maintenance agent" on cards, workstreams, projects and repositories
-- [ ] 3.3 The remembered sentences in Settings
+- [x] 3.1 The conversation with its button and its key, on every size
+- [x] 3.2 "Tell the maintenance agent" on cards, workstreams, projects and repositories
+- [x] 3.3 The remembered sentences in Settings
 
 ## 4. Checks
 
-- [ ] 4.1 Forty made-up orders on a made-up life, for a real plan. None of them does what was not asked for
+- [x] 4.1 Forty made-up orders on a made-up life, for a real plan. None of them does what was not asked for
 - [x] 4.2 Orders hidden in titles, more changes than were asked for, and IDs of something else
 - [x] 4.3 A card of another client over the whole app: it stands under the right one in the list and in the Inbox, and goes back with Undo

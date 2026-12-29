@@ -27,3 +27,7 @@ Comms lists conversations, not people. One person who writes on WhatsApp and by 
 - `packages/shared/src/badges.ts`, new: the badges of the menu, out of `sorting.ts`. The Comms badge counts people.
 - `packages/shared/src/comms-people.ts`: a chat whose answer went out as a draft no longer waits.
 - The panel reads `GET /api/comms/people/:id/about`. Copy reads `GET /api/comms/:id/later-activity`, which arrives with its own change. Until then Copy works as before.
+
+## When this was filed away
+
+Filed on 29 December. "Workspace-Scoped Left-Rail Counters" has the rule of `asks-by-day` that only what is overdue or for today counts, and the date pills of a conversation go by the viewer's own time zone, as the specs said by then.

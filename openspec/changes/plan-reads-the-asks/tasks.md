@@ -44,7 +44,7 @@
 
 ## 6. Threads without a card
 
-- [ ] 6.1 What is finished, and when the person is needed next, reach Workstreams for each thread of the person's own that has come to an end
+- [x] ~~6.1 What is finished, and when the person is needed next, reach Workstreams for each thread of the person's own that has come to an end~~ Struck here: it goes to `plan-word-on-workstreams`
 
 ## 7. How good it is
 

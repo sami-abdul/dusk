@@ -42,7 +42,7 @@
 
 ## 8. Before it is done
 
-- [ ] 8.1 Each part on real work, with numbers and shapes only
+- [x] 8.1 Each part on real work, with numbers and shapes only
 - [ ] 8.2 Two linked T3 servers, and a phone
 
 ## 9. Modules on the page

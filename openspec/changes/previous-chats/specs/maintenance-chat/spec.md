@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: One Conversation on Every Device
-One chat SHALL be the open one, the same on every device, and every open page SHALL show a change on another device within two seconds. "New chat" SHALL begin a new one everywhere and SHALL delete nothing. An empty chat SHALL NOT be kept. What is under way in a chat SHALL go on there, whichever chat is open, and one message SHALL be read after the other over all chats. The plan SHALL get the talk of the same chat and nothing of the others.
+One chat SHALL be the open one, the same on every device, and every open page SHALL show a change on another device within two seconds. "New chat" SHALL begin a new one everywhere and SHALL delete nothing. What was done SHALL stay done and in Recent activity. An empty chat SHALL NOT be kept. What is under way in a chat SHALL go on there, whichever chat is open, and one message SHALL be read after the other over all chats. The plan SHALL get the talk of the same chat and nothing of the others.
 
 #### Scenario: Two devices
 - **WHEN** the person writes on the phone while the chat is open on the computer

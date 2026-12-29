@@ -24,3 +24,7 @@ Every client has a website, an API and agents. Where two of them have something 
 - `server/src/workstreams/found/owners.ts`, which the rules use too, says whose something is
 - `question.ts`, `answer.ts`, `last.ts` and `plan.ts` beside it
 - `TIDYING_DISCLOSURE` in `packages/shared/src/contracts/onboarding.ts`
+
+## When this was filed away
+
+Filed on 29 December, before `workstreams-in-setup`, which wrote "The Agreement Says What Sorting Sends" first and still has open tasks. So the requirement comes into the specs from here, and that change now modifies it with the same words.

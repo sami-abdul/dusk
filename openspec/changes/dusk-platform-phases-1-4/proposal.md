@@ -79,3 +79,13 @@ Nothing else here is a breaking change. Storage keys, the database, environment 
 - **Storage:** new tables for environments, onboarding and connectors in the existing database, a key file next to the database for route credentials, and an encrypted vault under the data folder for connector tokens. Contexts add two tables, one for what is hidden and one for the context picked for a workstream.
 - **Dependencies:** Phase 2 adds `ws` for T3's WebSocket stream. `@dusk/shared` reuses the `zod` version the server already has.
 - **Deployment:** after merging, run `pnpm install` and `pnpm build` before restarting the service, because the server now loads a workspace package and `ws`. Each OAuth connector needs its client ID in the service environment.
+
+## When this was filed away
+
+Filed on 29 December, after many later changes. The texts here were brought up to what the specs said by then, so that filing takes no newer sentence away:
+
+- Left out, because later changes wrote these requirements anew and the specs have the newer text: "Direct T3 Thread Dispatch and Account Switching", "Direct New Workstream Launcher", "Operator-Opened T3 Thread Scope" and "Simplified Queue, Workstreams, and Health Surfaces".
+- "Native T3 Runtime Request Collection and Distinct Presentation" stays under its name, because `one-kind-of-card` builds on it.
+- Left out, because `workstreams-page` had taken them back already: "Workstreams Come From the Trackers", "Search and Filter Workstreams", "Every Workstream Belongs to a Context" and "Workstreams Follow Their Context".
+- "Workspace-Scoped Left-Rail Counters" has the rule of `asks-by-day` that only what is overdue or for today counts.
+- Some sentences of `onboarding`, `connectors` and `tracker-workstreams` name the later rule: the scan for tools, Enter as the confirmation in Comms, no import in Settings, alerts that start off, and how the Workstreams page hears of news.

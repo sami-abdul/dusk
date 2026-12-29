@@ -3,23 +3,8 @@ Shows the work the operator's issue trackers hold, with each issue's live status
 
 ## ADDED Requirements
 
-### Requirement: Workstreams Come From the Trackers
-The Workstreams tab SHALL list the work in Plane and Linear, with the open GitHub pull requests that go with it. A workstream SHALL be one Plane project or module, or one Linear project, team or initiative, or one repository whose pull requests wait on the operator (`openspec/changes/real-mac-check`). Its row SHALL show its name, its tracker, its context, how many issues it has in each status, and a summary of the reviews its pull requests wait for. The tab SHALL NOT read, count or link T3 threads.
-
-#### Scenario: Operator opens the tab
-- **WHEN** the operator opens Workstreams on a host that has Plane and Linear set up
-- **THEN** each project or module is one row with its tracker, context and issue statuses, and no T3 thread appears
-
-#### Scenario: Operator expands a row
-- **WHEN** the operator presses a row
-- **THEN** its issues appear with their key, title, priority, status in the tracker's own words and colour, assignee and last change, and each one links to its page in the tracker
-
-#### Scenario: Pull requests with no clear workstream
-- **WHEN** open pull requests belong to a workspace and cannot be matched to one of its workstreams
-- **THEN** they appear together in that workspace's `Repository reviews` row
-
 ### Requirement: Review State of Each Pull Request
-An open pull request SHALL appear under each issue whose key is in its title, branch name or description. One that names no listed issue SHALL appear under `Open PRs` in the workstream its repository belongs to. Labels SHALL say where each pull request stands, and link to it: waiting on the operator's review, on a named reviewer or on a required review, changes requested, checks failing, approved, ready to merge, or only open. A draft SHALL say only that it is a draft. Descriptions, branch names and raw reviews SHALL NOT leave the server.
+An open pull request SHALL appear under each issue whose key is in its title, branch name or description. One that names no listed issue SHALL stand with the workstream its repository belongs to. Labels SHALL say where each pull request stands, and link to it: waiting on the operator's review, on a named reviewer or on a required review, changes requested, checks failing, approved, ready to merge, or only open. A draft SHALL say only that it is a draft. Descriptions, branch names and raw reviews SHALL NOT leave the server.
 
 #### Scenario: Waiting on another reviewer
 - **WHEN** a pull request that names an issue waits for a review by Morgan
@@ -41,7 +26,7 @@ A workspace MAY name the Plane projects and modules, the Linear teams, projects 
 - **THEN** that project's issues appear in the first workspace and all other issues in the second
 
 ### Requirement: Read-Only and Lightly Cached
-The server SHALL read the trackers and GitHub with read-only requests, SHALL keep each reading for two minutes, and SHALL share one reading between requests that arrive together. The browser SHALL ask again every two minutes while the tab is in view, and when the operator comes back to the page. `Refresh` SHALL read the trackers at once. The endpoints SHALL be subject to the same access token and origin checks as the rest of the API.
+The server SHALL read the trackers and GitHub with read-only requests, SHALL keep each reading for two minutes, and SHALL share one reading between requests that arrive together. While a page is open, the server SHALL read them again on its own and SHALL tell the page what changed. A page that nobody looks at SHALL ask again once somebody does. `Check now` SHALL read the trackers at once. The endpoints SHALL be subject to the same access token and origin checks as the rest of the API.
 
 #### Scenario: Several tabs are open
 - **WHEN** several browser tabs ask for workstreams within two minutes
@@ -61,14 +46,3 @@ When Plane, Linear or GitHub cannot be read, the tab SHALL keep that source's la
 #### Scenario: Nothing is connected
 - **WHEN** no workspace uses a tracker or no key is set, and no GitHub account is connected
 - **THEN** the tab offers to connect a tool, and nothing is reported as a fault
-
-### Requirement: Search and Filter Workstreams
-The operator SHALL be able to search by workstream, context, issue, person, label, status and pull request, and to narrow the list to one tracker, to pull requests that wait for their review, or to ones that wait for someone else's. Finished issues SHALL be left out unless the operator includes them or one still has an open pull request.
-
-#### Scenario: Issue closed before its pull request
-- **WHEN** an issue is done in the tracker and its pull request is still open
-- **THEN** the issue stays in the list with its review state
-
-#### Scenario: Nothing matches
-- **WHEN** a search or filter leaves no workstream
-- **THEN** the tab says that none match and offers to clear the filters

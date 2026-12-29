@@ -14,4 +14,4 @@
 
 - [x] 3.1 Tests for each rule that fail without it
 - [x] 3.2 The browser test: the question stays, goes and comes back, on a card of due tasks
-- [ ] 3.3 The made-up answers with a real plan
+- [x] 3.3 The made-up answers with a real plan

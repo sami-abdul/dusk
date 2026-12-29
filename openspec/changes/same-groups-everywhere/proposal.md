@@ -62,3 +62,7 @@ Proof and words:
 - `scripts/e2e-smoke.mjs`: the browser check chooses and hides by group
 - `scripts/mac-check/parts/newcomer.mjs`: says "hidden groups" in what it prints
 - `DESIGN.md`, `docs/features.md`, `docs/settings.md` and `docs/t3.md`: say group, how groups are found and hidden, and how the settings file sets them
+
+## When this was filed away
+
+Filed on 29 December. The counters are changed under the name that `dusk-platform-phases-1-4` gave them. The text has what the specs said by then: only what is overdue or for today counts in `Needs you`, Comms counts people, and `Workstreams` has no counter.

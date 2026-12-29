@@ -29,4 +29,4 @@
 
 - [x] 5.1 Tests for each rule that fail without it
 - [x] 5.2 The browser test: an answered item that is moved, words that nobody could read, and Undo
-- [ ] 5.3 The made-up answers once more with a real plan, because the question to it asks for the words with the day
+- [x] 5.3 The made-up answers once more with a real plan, because the question to it asks for the words with the day

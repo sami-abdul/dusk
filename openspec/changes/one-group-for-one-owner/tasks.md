@@ -20,4 +20,4 @@
 
 - [x] 3.1 A client with a folder called after a product, with and without a group of the person's
 - [x] 3.2 Each repair switched off once, and a test that fails without it
-- [ ] 3.3 Counted on real lists, before and after, by a script that stays outside the repository
+- [x] 3.3 Counted on real lists, before and after, by a script that stays outside the repository

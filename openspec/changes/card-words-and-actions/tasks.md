@@ -32,13 +32,13 @@
 
 - [x] 5.1 Hide once by default, a rule as a second step in words. Made in `inbox-list-and-notices`
 - [ ] 5.2 A hidden card names its rule, with Remove rule and Show this card
-- [ ] 5.3 Reopen wins over the rule
+- [x] 5.3 Reopen wins over the rule
 - [ ] 5.4 Priority for this card, with a named switch for later ones
 
 ## 6. Answers
 
-- [ ] 6.1 A question put off stays open after the agent's DONE
-- [ ] 6.2 A closed card keeps its question and shows the answer
+- [x] 6.1 A question put off stays open after the agent's DONE
+- [x] 6.2 A closed card keeps its question and shows the answer
 - [ ] 6.3 An edited draft is reported with the words that were sent
 
 ## 7. Model picker and an empty Inbox

@@ -27,3 +27,7 @@ No alert and no sound come with it. A pull request that is ready and a task in r
 - `server/src/t3-host/`: how a thread came to its newest message, as T3 says it over the link. The history reader brings no thread into Workstreams, so nothing changes there.
 - `server/src/collectors/`: the reader of the closing block, which the Inbox and the first look share.
 - `web/src/components/workstreams/`: the tab, the row, the part in the panel, and a dot beside "Workstreams" in the sidebar.
+
+## When this was filed away
+
+Filed on 29 December without the word of the plan, which nothing hands to Workstreams yet. What "Facts Before The Plan" said about it stands in `plan-word-on-workstreams`.
