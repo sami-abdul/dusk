@@ -325,7 +325,7 @@ describe('the maintenance agent', () => {
     expect(starts).toMatchObject({ text: 'An agent in T3 would get your words and the task below. Shall it start?', task: 'Set the task NOR-1 to done', done: [], agents: [] });
     // A yes or a no may be typed too, and no plan reads it.
     const before = questions.length;
-    expect(await tell(' No. ')).toMatchObject({ text: 'No agent started.', done: [], agents: [], question: null });
+    expect(await tell(' No. ', { saw: starts.id })).toMatchObject({ text: 'No agent started.', done: [], agents: [], question: null });
     expect((await chat()).messages.find(({ id }) => id === starts.id)).toMatchObject({ question: { open: false, picked: 'no' } });
     const { id: saw } = await tell('Set NOR-1 to done');
     const answer = await tell('yes', { saw });
@@ -347,6 +347,7 @@ describe('the task for an agent in T3', () => {
     const asked = await tell('Close both, please');
     const yes = { answer: asked.id, option: 'yes' };
     for (const more of [{ picks: yes }, { picks: yes, saw: first.id }, {}]) {
+      if (!more.picks) expect(await say('no', more)).toMatchObject({ status: 409, body: { error: expect.stringContaining('did not show the task') } });
       expect(await say('Yes', more)).toMatchObject({ status: 409, body: { error: expect.stringContaining('did not show the task') } });
     }
     // Typed under the question before this one, which is closed.
@@ -354,9 +355,9 @@ describe('the task for an agent in T3', () => {
     expect((await chat()).messages.at(-1)).toMatchObject({ id: asked.id, task: TASK, question: { open: true } });
     // It got as far as looking for a computer.
     expect((await tell('Yes', { picks: yes, saw: asked.id })).done).toMatchObject([{ text: 'No agent started' }]);
-    // Nothing has to be read for a no.
-    await tell('Close both');
-    expect(await tell('no')).toMatchObject({ text: 'No agent started.', done: [] });
+    // The task does not have to be read for a no that is pressed.
+    const again = await tell('Close both');
+    expect(await tell('No, leave it', { picks: { answer: again.id, option: 'no' } })).toMatchObject({ text: 'No agent started.', done: [] });
   });
 
   it('goes along whole with the next words, so that they can want less of it', async () => {

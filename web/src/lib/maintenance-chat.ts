@@ -368,8 +368,13 @@ async function bring(words: Unsent, chat: string): Promise<boolean> {
     if (!now().unsent.some((one) => one.id === id)) return true;
     change(id, { since: undefined, ...(gone && { gone }), ...(status !== 401 && { stopped: refused, mayHaveArrived: !refused, reason: refused ? err.message : replyFailure(err).error }) });
     if (refused && !(state.open && !state.listing && isHere(now().unsent.find((one) => one.id === id) ?? words, state.chat))) {
-      if (!state.open) set({ news: true });
-      toast.error('Your message was not sent', { id: NOTE, description: err.message, action: { label: 'Open', onAction: () => (gone ? openChat() : showChat(chat)) } });
+      const say = () => toast.error('Your message was not sent', { id: NOTE, description: err.message, action: { label: 'Open', onAction: () => (gone ? openChat() : showChat(chat)) } });
+      if (!state.open) {
+        set({ news: true });
+        // As with an answer: the panel can open at another chat, which shows nothing of them.
+        missed = () => { if (state.unsent.some((one) => one.id === id && one.stopped && !isHere(one, state.chat))) say(); };
+      }
+      say();
     }
     return refused;
   }
@@ -472,7 +477,8 @@ export async function goTo(chat: string): Promise<void> {
 export async function deleteChat(chat: string): Promise<() => Promise<void>> {
   const answer = await maintenanceApi.remove(chat);
   const ofIt = now().unsent.filter((one) => one.chat === chat)
-    .map((one) => ({ ...one, gone: undefined, since: undefined, mayHaveArrived: one.mayHaveArrived || one.since !== undefined }));
+    // One that was refused because the chat was being deleted has no such reason any more once it is back.
+    .map((one) => ({ ...one, ...(one.gone && { reason: undefined }), gone: undefined, since: undefined, mayHaveArrived: one.mayHaveArrived || one.since !== undefined }));
   set({ unsent: now().unsent.filter((one) => one.chat !== chat) });
   take(answer);
   return async () => {

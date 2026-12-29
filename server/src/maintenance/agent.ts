@@ -31,8 +31,8 @@ const NO = 'no';
 const WRONG = 'Something went wrong here. The log has more.';
 const NOTHING = 'I could make nothing of that. Say it in other words.';
 const PRESSED_ELSEWHERE = 'This question has its answer by now.';
-const UNREAD = 'This page did not show the task when you said yes. Load the page again, read the task and answer there.';
-const UNSEEN = 'This page did not show the question when you said yes. Load the page again and answer there.';
+const UNREAD = 'This page did not show the task when you answered. Read it and answer again. Load the page again if it is not there.';
+const UNSEEN = 'This page did not show the question when you answered. Read it and answer again. Load the page again if it is not there.';
 const OTHER_CHAT = 'This question stands in another chat. Answer it there.';
 const DELETED = 'The chat that you wrote this in was deleted.';
 const GONE = 'This chat was deleted.';
@@ -194,8 +194,12 @@ export class MaintenanceAgent {
     if (this.talk.isDeleted(chat)) return { refused: DELETED, gone: true };
     const turns = this.talk.turns(chat);
     const picks = pressed ?? typed(turns, text);
-    // A yes or a no is for the question that it was typed under, and another one can wait there by now.
-    if (!pressed && saw && yesOrNoIn(text) && turns.some(({ answer }) => answer.id === saw && !answer.question?.open)) return { refused: PRESSED_ELSEWHERE };
+    // A yes or a no is for the question that it was typed under. That one can be closed by now, and another one can wait there.
+    if (!pressed && yesOrNoIn(text)) {
+      const waits = turns.find(({ answer }) => answer.question?.open)?.answer;
+      if (saw && saw !== waits?.id && turns.some(({ answer }) => answer.id === saw)) return { refused: PRESSED_ELSEWHERE };
+      if (waits && saw !== waits.id) return { refused: waits.task ? UNREAD : UNSEEN };
+    }
     const plan = this.deps.plan();
     const asked = turns.find(({ answer }) => answer.id === picks?.answer) ?? null;
     // A page from before the update can send an answer along into the chat that is open by now.
@@ -208,8 +212,8 @@ export class MaintenanceAgent {
     const proposal = option ? asked!.work.proposal : null;
     if (!proposal && plan.state !== 'ready') return { refused: plan.line ?? 'No plan can answer now.' };
     const goesOn = proposal && option!.id === YES ? proposal : null;
-    // A page from before the update does not know the task, and only says that there is one. A typed yes names no question at all.
-    if (goesOn && saw !== asked!.answer.id && (asked!.answer.task || !pressed)) return { refused: asked!.answer.task ? UNREAD : UNSEEN };
+    // A page from before the update does not know the task, and only says that there is one.
+    if (goesOn && asked!.answer.task && saw !== asked!.answer.id) return { refused: UNREAD };
     const { marks } = this.picture(about);
     const seen = about && marks.of(marks.has(about) ?? '');
     const at = new Date().toISOString();
@@ -242,16 +246,23 @@ export class MaintenanceAgent {
   /** What was done before stays, with its Undo. */
   stop(answerId: string): MaintenanceChat {
     const turn = this.talk.turn(answerId);
-    if (turn && this.halt(turn)) this.tell();
+    if (turn && this.halt(turn)) {
+      this.callOff([turn]);
+      this.tell();
+    }
     return this.chat();
   }
 
-  /** Whether there was something to stop. */
+  /** Keeps that an answer was stopped. Whether there was something to stop. */
   private halt(turn: Turn): boolean {
     if (!isUnderWay(turn)) return false;
     this.save(turn, { state: 'stopped' }, { todo: [], agent: '' });
-    if (this.going?.answer === turn.answer.id) this.going.stop.abort();
     return true;
+  }
+
+  /** Stops the question to a plan that is out for one of these. Only once that is kept, or a write that fails would cost an answer which is still wanted. */
+  private callOff(turns: readonly Turn[]): void {
+    if (turns.some(({ answer }) => answer.id === this.going?.answer)) this.going!.stop.abort();
   }
 
   /** Takes back lines of an answer, the last one first. */
@@ -289,6 +300,7 @@ export class MaintenanceAgent {
       for (const turn of turns) this.halt(turn);
       this.talk.delete(chat);
     });
+    this.callOff(turns);
     if (turns.length) this.purges.set(chat, setTimeout(() => this.purge(chat), UNDO_MS).unref());
     this.tell();
     return this.chat();

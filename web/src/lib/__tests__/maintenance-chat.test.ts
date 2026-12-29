@@ -564,6 +564,21 @@ describe('words and the chat that they were written in', () => {
     expect(sent()[1]).toEqual(sent()[0]);
   });
 
+  it('say once more where they stand when they were refused behind a closed panel and another chat is open by then', async () => {
+    openChat();
+    await settled();
+    gives(409);
+    say('Move it to Lumen.');
+    closeChat();
+    await settled();
+    expect(stateForTest()).toMatchObject({ news: true, unsent: [{ chat: 'one', stopped: true }] });
+    gives(chat([], { id: 'two', revision: 9, previous: true }));
+    await readChat();
+    said = [];
+    openChat();
+    expect(said).toMatchObject([{ title: 'Your message was not sent', action: { label: 'Open' } }]);
+  });
+
   it('say once more where their answer stands when the panel was closed as it came', async () => {
     openChat();
     await settled();
