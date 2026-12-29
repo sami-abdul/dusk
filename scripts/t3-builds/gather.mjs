@@ -24,7 +24,7 @@ const now = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 const gh = ours();
 const before = await listOf(gh, await gh.release());
 const plan = await planNow(before, process.env);
-const results = collect(folder, plan, now);
+const results = collect(folder, plan, before.tried, now);
 const { files } = listsAfter(before, results, plan, now);
 fs.mkdirSync(out, { recursive: true });
 for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(out, name), text);

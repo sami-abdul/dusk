@@ -508,6 +508,17 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     await publish(gh, folder, { ...planOf(planned('0.1.19')), idle: ['mac'] }, NOW);
     expect(builds().builds.map((one: { t3: string }) => one.t3)).toEqual(['0.1.18']);
     expect(builds().tried.map((one: { t3: string; why: string }) => [one.t3, one.why])).toEqual([['0.1.19', 'T3 opened no window.'], ['0.1.17', 'The entry is not there.'], ['0.1.16', 'The machine gave no answer.']]);
+
+    // What failed on a Mac waits for one, also after a failure on Linux, until what we add changes.
+    const again = async (idle: string[], parts = 'now') => (await publish(gh, folder, { ...planOf(planned('0.1.17')), idle, parts }, NOW));
+    passed('0.1.17', 1, archive(), ['linux']);
+    fs.rmSync(path.join(folder, 'tried-0.1.17-mac'), { recursive: true });
+    expect(await again(['mac'])).toMatchObject({ added: [], failed: [], missed: [{ t3: '0.1.17', job: 'mac' }] });
+    leave('tried-0.1.17-linux', { ok: false, why: 'T3 opened no window.' });
+    await again(['mac']);
+    passed('0.1.17', 1, archive(), ['linux']);
+    expect((await again(['mac'])).missed).toHaveLength(1);
+    expect((await again(['mac'], 'later')).added).toMatchObject([{ t3: '0.1.17' }]);
   });
 
   it('makes no release for a version that got no machine, and takes no skipped job for one', async () => {

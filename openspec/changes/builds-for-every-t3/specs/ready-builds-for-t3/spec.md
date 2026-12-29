@@ -16,7 +16,7 @@ While the repository's variable `T3_BUILDS` is `on`, GitHub's machines SHALL loo
 - **THEN** no run starts by itself, and one that a person starts leaves its builds with the run and publishes nothing
 
 ### Requirement: Tried In The Real App
-A build SHALL be published only after its packed archive worked in T3's real desktop app of the same version on Linux. A stable version SHALL be tried on a Mac too, and a failure there SHALL keep its build back. When GitHub has no Mac, the build SHALL be published all the same, and the page of the run SHALL say so. It works when the entry is there, a made-up page of Dusk answers in it, the number of open requests shows, a thread opens, and T3's window reports no error that it does not report with its own interface.
+A build SHALL be published only after its packed archive worked in T3's real desktop app of the same version on Linux. A stable version SHALL be tried on a Mac too, and a failure there SHALL keep its build back. When GitHub has no Mac, the build SHALL be published all the same, and the page of the run SHALL say so, unless the same build of that version had failed on a Mac before. It works when the entry is there, a made-up page of Dusk answers in it, the number of open requests shows, a thread opens, and T3's window reports no error that it does not report with its own interface.
 
 #### Scenario: A build that breaks T3
 - **WHEN** the window with the build reports an error that T3's own interface does not
