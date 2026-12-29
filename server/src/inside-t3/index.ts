@@ -41,6 +41,7 @@ export interface InsideT3Deps {
   timers: boolean;
   now?: () => number;
   busyWaitMs?: number;
+  graceMs?: number;
   home?: string;
 }
 
@@ -52,6 +53,8 @@ export class InsideT3 {
   private seen: { at: number; look: Promise<Look> } | null = null;
   private getting: InsideT3Here['getting'] = null;
   private problem: string | null = null;
+  /** Nobody pressed for what failed, so nobody has to press for the words to go. */
+  private problemByItself = false;
   /** One command after the other. */
   private line: Promise<unknown> = Promise.resolve();
   private setting: Promise<void> | null = null;
@@ -127,8 +130,8 @@ export class InsideT3 {
     let kept = this.kept();
     let used = this.uses(look, kept);
     // T3 went back to its own interface, as this waits for, or never had this one.
-    if (kept.leaving && (!look.inPlace || (used.tells && !used.is)) && !this.problem) {
-      await this.takeAway();
+    if (this.kept().leaving && (!look.inPlace || (used.tells && !used.is)) && !this.problem) {
+      await this.takeAwaySoon();
       look = await this.look();
       kept = this.kept();
       used = this.uses(look, kept);
@@ -142,13 +145,18 @@ export class InsideT3 {
       app: look.openApps > 0 || this.deps.hasApp(),
       phase: kept.leaving && inPlace ? 'leaving' : inPlace ? (used.is ? 'used' : 'ready') : this.setting ? 'getting' : kept.wanted && !this.problem ? 'waiting' : 'none',
       path: inPlace && look.path, version: inPlace?.version ?? null, t3, getting: this.getting,
-      better: used.is ? this.better(look, t3) : null, busy: this.setting !== null,
+      better: used.is ? this.better(look, t3) : null, busy: this.setting !== null || this.going !== null,
       problem: this.problem, tells: used.tells, menuHides: process.platform !== 'darwin',
     };
   }
 
   /** The address of the listing, for a computer that Dusk does not run on. */
   listing = async (): Promise<string> => (await this.look()).listing;
+
+  private fail(words: string | null, byItself = false): void {
+    this.problem = words;
+    this.problemByItself = byItself;
+  }
 
   // ---- The command ----
 
@@ -177,7 +185,7 @@ export class InsideT3 {
   /** Puts the build in place that T3 needs now. The first press sets it up, and a later one is for a build that waits. */
   setUp(byItself = false): Promise<void> {
     this.setting ??= (async () => {
-      this.problem = null;
+      this.fail(null);
       this.keep({ leaving: false });
       const look = await this.look();
       if (!look.inPlace) this.keep({ wanted: true });
@@ -192,12 +200,12 @@ export class InsideT3 {
       if (!stop) {
         this.keep({ wanted: false, own: true });
         if (!look.inPlace?.key) this.audit('inside_t3_set_up', `${BRAND.name} was set up for T3's window`);
-      } else if (!['none', 'unfit', ...(byItself ? ['offline'] : [])].includes(stop.why) || (look.inPlace && !look.inPlace.key)) {
+      } else if (byItself ? ['disk', 'bad'].includes(stop.why) : !['none', 'unfit'].includes(stop.why) || (look.inPlace && !look.inPlace.key)) {
         // The person sees why, and it goes on when they press again.
-        this.problem = stop.words;
+        this.fail(stop.words);
         this.keep({ wanted: false });
       }
-    })().catch((err: Error) => { this.problem = err.message; }).finally(() => { this.setting = null; });
+    })().catch((err: Error) => this.fail(err.message)).finally(() => { this.setting = null; });
     return this.setting;
   }
 
@@ -213,6 +221,7 @@ export class InsideT3 {
     }
     if (!look.inPlace?.key || look.inPlace.key !== window.key) return;
     this.keep({ wanted: false, window: { app: window.app, next: window.next, interface: window.interface, beside: this.versionHere(look) } });
+    if (this.problemByItself) this.fail(null);
     if (this.kept().leaving) return;
     // The one it needs now goes first: the window has only just opened.
     if (isFresh()) await this.putFetched(window.app, isFresh);
@@ -223,7 +232,8 @@ export class InsideT3 {
   private async putFetched(version: string | null, isFresh: () => boolean): Promise<void> {
     if (this.better(await this.look(), version)?.is !== 'here') return;
     const stop = await this.do(['--saved', '--version', version!], () => isFresh() && !this.kept().leaving);
-    this.problem = stop?.words ?? null;
+    // One that turned out damaged is fetched again.
+    if (stop && stop.why !== 'none') this.fail(stop.words, true);
   }
 
   /** Fetches the builds for the version that runs and the next one. Says nothing when that fails: it tries again. */
@@ -283,12 +293,12 @@ export class InsideT3 {
 
   /** Notes that the person wants it gone. It goes once T3 no longer uses it. */
   async leave(leaving: boolean): Promise<void> {
-    this.problem = null;
+    this.fail(null);
     this.keep({ leaving, wanted: false });
     const look = await this.look();
     if (!leaving) return;
     const { is, tells } = this.uses(look, this.kept());
-    if (!look.inPlace || (tells && !is)) await this.takeAway();
+    if (!look.inPlace || (tells && !is)) await this.takeAwaySoon();
     else if (tells) this.waitForLeaving();
   }
 
@@ -305,17 +315,28 @@ export class InsideT3 {
     this.leavingTimer = null;
   }
 
+  /** The files only go once the person has read what to do in T3 first. */
+  isLeaving = (): boolean => Boolean(this.kept().leaving);
+
+  /** Takes it away, and answers before it is done when another run of the command is in the way. */
+  async takeAwaySoon(): Promise<void> {
+    await Promise.race([this.takeAway(), sleep(this.deps.graceMs ?? 3_000, undefined, { ref: false })]);
+  }
+
   private going: Promise<void> | null = null;
   takeAway(): Promise<void> {
     this.going ??= (async () => {
-      const stop = await this.do(['--take-away']);
-      this.problem = stop?.words ?? null;
-      if (stop || this.closed) return;
+      let isWanted = true;
+      const stop = await this.do(['--take-away'], () => (isWanted = Boolean(this.kept().leaving)));
+      // The person chose "Keep it" while this waited.
+      if (!isWanted || this.closed) return;
+      this.fail(stop?.words ?? null);
+      if (stop) return;
       this.deps.store.deleteMeta(META);
       this.askedFor = '';
       this.stopWaiting();
       this.audit('inside_t3_removed', `${BRAND.name} was taken out of T3's window`);
-    })().finally(() => { this.going = null; });
+    })().catch((err: Error) => this.fail(err.message)).finally(() => { this.going = null; });
     return this.going;
   }
 

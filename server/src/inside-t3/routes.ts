@@ -26,7 +26,7 @@ export function registerInsideT3Routes(app: FastifyInstance, inside: InsideT3): 
   });
 
   app.delete('/api/inside-t3', { preHandler: onlyHere }, async () => {
-    await inside.takeAway();
+    if (inside.isLeaving()) await inside.takeAwaySoon();
     return inside.state();
   });
 

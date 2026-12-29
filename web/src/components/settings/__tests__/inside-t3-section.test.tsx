@@ -108,6 +108,12 @@ describe('"In T3" in Settings', () => {
     expect(reads(screen)).toContain('https://studio.example.ts.net');
     expect(names(screen)).toEqual([]);
     await unmountAll();
+    // Dusk's own computer has no T3 app, and 127.0.0.1 would lead nowhere on the one that has.
+    Object.assign(window, { location: { protocol: 'http:', hostname: '127.0.0.1', origin: 'http://127.0.0.1:8470' } });
+    const own = reads(await open(here({ app: false })));
+    expect(own).toContain('begins with https');
+    expect(own).not.toContain('127.0.0.1');
+    await unmountAll();
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)', maxTouchPoints: 5 });
     expect((await open({ here: false, listing: LISTING })).markup()).toBe('');
   });

@@ -43,7 +43,7 @@ const store = {
   getMeta: (key: string) => meta.get(key) ?? null, setMeta: (key: string, value: string) => void meta.set(key, value),
   deleteMeta: (key: string) => void meta.delete(key), recordAudit: () => ({}) as never,
 };
-const make = (hasApp = true) => new InsideT3({ run, hasApp: () => hasApp, t3DataDir: dir, store, timers: false, now: () => now, busyWaitMs: 5, home: dir });
+const make = (hasApp = true) => new InsideT3({ run, hasApp: () => hasApp, t3DataDir: dir, store, timers: false, now: () => now, busyWaitMs: 5, graceMs: 50, home: dir });
 const t3Uses = (directory: string | null) => fs.writeFileSync(path.join(dir, 'desktop-settings.json'), JSON.stringify(directory ? { customFrontend: { directory } } : {}));
 const says = (more: object = {}) => ({ app: '0.1.18', next: null, interface: '0.1.18', key: KEY, opened: 1_000, ...more });
 
@@ -152,6 +152,34 @@ describe('What Settings says', () => {
     expect((await inside.state()).phase).toBe('ready');
   });
 
+  it('goes on waiting for a build while T3 is closed', async () => {
+    t3Uses(null);
+    offered = [];
+    const inside = make();
+    await inside.setUp();
+    fail = { why: 'other', words: 'Open T3 Code first.' };
+    await inside.lookAgain();
+    expect(await inside.state()).toMatchObject({ phase: 'waiting', problem: null });
+    fail = null;
+    offered = [{ version: '0.1.18', n: 1 }];
+    await inside.lookAgain();
+    expect((await inside.state()).phase).toBe('ready');
+  });
+
+  it('keeps it when the person changes their mind while another run is in the way, and says meanwhile what it does', async () => {
+    t3Uses(null);
+    const inside = make();
+    await inside.setUp();
+    fail = { why: 'busy', words: 'Another run works there.' };
+    await inside.leave(true);
+    expect(await inside.state()).toMatchObject({ phase: 'leaving', busy: true, problem: null });
+    await inside.leave(false);
+    fail = null;
+    await vi.waitFor(async () => expect(await inside.state()).toMatchObject({ phase: 'ready', busy: false }));
+    expect(look.inPlace).not.toBeNull();
+    expect(meta.size).toBe(1);
+  });
+
   it('goes away at once while nothing is in place, also where T3 says nothing', async () => {
     offered = [];
     const inside = make();
@@ -252,6 +280,18 @@ describe('In step with T3', () => {
     await heard;
     expect(look.inPlace!.version).toBe('0.1.18');
     expect(await inside.state()).toMatchObject({ problem: null, better: { is: 'here' } });
+  });
+
+  it('takes back what failed by itself once T3 opens and nothing is in the way', async () => {
+    const inside = await inUse();
+    offered.push({ version: '0.1.19', n: 1 });
+    await inside.heard(says({ app: '0.1.19', opened: null }));
+    fail = { why: 'two', words: 'Two are open.' };
+    await inside.heard(says({ app: '0.1.19' }));
+    expect((await inside.state()).problem).toBe('Two are open.');
+    fail = null;
+    await inside.heard(says());
+    expect(await inside.state()).toMatchObject({ phase: 'used', problem: null, better: null });
   });
 
   it('says that a press is at work, also while T3 shows the one before', async () => {

@@ -67,9 +67,10 @@ function useInsideT3() {
 }
 
 /** For a computer that this Dusk does not run on: the tool of the public directory sets it up there. */
-function OnAnotherComputer({ listing }: { listing: string }) {
+function OnAnotherComputer({ listing, here }: { listing: string; here: boolean }) {
   const { protocol, hostname, origin } = window.location;
-  const opens = protocol === 'https:' || ['127.0.0.1', 'localhost', '[::1]'].includes(hostname);
+  // From the computer that this one runs on, 127.0.0.1 leads nowhere on the other.
+  const opens = protocol === 'https:' || (!here && ['127.0.0.1', 'localhost', '[::1]'].includes(hostname));
   return (
     <div className="mt-3 space-y-2">
       <p>{isInsideT3() ? 'After an update of T3 Code, run this on this computer:' : "On the computer with T3's desktop app, open a terminal and run this. It says what to do in T3:"}</p>
@@ -99,6 +100,7 @@ function Now({ state }: { state: InsideT3Here }) {
     case 'ready':
       return <>It is here, for T3 Code {version}. Three steps in T3 are left:</>;
     case 'leaving':
+      if (state.busy) return <>Removing its files.</>;
       return <>In T3 Code, choose <Menu>View &gt; Restore Bundled Frontend</Menu>. {state.tells ? `${BRAND.name} then removes its files by itself.` : 'Then remove the files here.'}</>;
     case 'used':
       if (better?.is === 'here') {
@@ -150,8 +152,8 @@ export function InsideT3Section() {
   const problem = failed ?? here?.problem ?? null;
   const working = Boolean(here && (here.phase === 'getting' || here.getting));
   const waits = pressed || Boolean(here?.busy);
-  const button = (label: string, onClick: () => void, variant: 'primary' | 'secondary' | 'tertiary' = 'secondary', icon?: typeof RefreshCw) => (
-    <Button type="button" size="compact" variant={variant} leadingIcon={icon} className={`shrink-0 ${TOUCH}`} loading={waits} disabled={waits || working} onClick={onClick}>
+  const button = (label: string, onClick: () => void, variant: 'primary' | 'secondary' | 'tertiary' = 'secondary', icon?: typeof RefreshCw, stops = false) => (
+    <Button type="button" size="compact" variant={variant} leadingIcon={icon} className={`shrink-0 ${TOUCH}`} loading={stops ? pressed : waits} disabled={pressed || (!stops && (waits || working))} onClick={onClick}>
       {label}
     </Button>
   );
@@ -183,7 +185,7 @@ export function InsideT3Section() {
           <div className="flex shrink-0 items-center gap-2">
             {here.phase === 'none' && !problem && button('Set it up', setUp, 'primary')}
             {here.phase === 'used' && here.better?.is === 'here' && !problem && button('Load it now', setUp)}
-            {here.phase === 'leaving' && button('Keep it', () => void press('POST', '/api/inside-t3/leaving', { leaving: false }), 'tertiary')}
+            {here.phase === 'leaving' && button('Keep it', () => void press('POST', '/api/inside-t3/leaving', { leaving: false }), 'tertiary', undefined, true)}
             {here.phase === 'leaving' && !here.tells && !problem && button('Remove the files', () => void press('DELETE'))}
             {['ready', 'waiting', 'used'].includes(here.phase) && button('Take it away', () => void press('POST', '/api/inside-t3/leaving', { leaving: true }), 'tertiary')}
           </div>
@@ -212,7 +214,7 @@ export function InsideT3Section() {
         </div>
       )}
       {here?.phase === 'ready' && <div className="px-5 pb-4 -mt-3"><Steps state={here} /></div>}
-      {state && !here && <div className="px-5 pb-4 -mt-3"><OnAnotherComputer listing={state.listing} /></div>}
+      {state && !here && <div className="px-5 pb-4 -mt-3"><OnAnotherComputer listing={state.listing} here={state.here} /></div>}
     </section>
   );
 }

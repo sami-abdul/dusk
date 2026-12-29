@@ -78,14 +78,14 @@ function appsHere() {
 async function openPrograms() {
   if (process.platform === 'darwin') {
     const programs = await run('/bin/ps', ['-axo', 'command=']).catch(() => '');
-    return appsHere().filter((app) => programs.includes(`${app}/Contents/MacOS/`));
+    return appsHere().filter((app) => programs.split('\n').some((line) => line.startsWith(`${app}/Contents/MacOS/`)));
   }
   const programs = new Set();
   for (const pid of fs.existsSync('/proc') ? fs.readdirSync('/proc').filter((name) => /^\d+$/.test(name)) : []) {
     try {
-      const [program, ...args] = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
-      // The name of the program in every package of T3's desktop app for Linux.
-      if (path.basename(program) === 't3code' && !args.some((arg) => arg.startsWith('--type='))) programs.add(program);
+      // The name of the program in every package of T3's desktop app for Linux. Its helpers are the same one.
+      const program = fs.readlinkSync(`/proc/${pid}/exe`);
+      if (path.basename(program) === 't3code') programs.add(program);
     } catch {
       // It ended, or it is somebody else's.
     }
@@ -157,9 +157,11 @@ async function mayChange(p) {
 const COMPANION = 'companion.json';
 
 /** Puts a whole build in place, with the address of this copy in it. The word in it stays the same for the life of the folder. */
-function putInPlace(p, made, about, url) {
+async function putInPlace(p, made, about, url) {
   const key = buildIn(p)?.key ?? crypto.randomBytes(16).toString('hex');
   fs.writeFileSync(path.join(made, COMPANION), JSON.stringify({ address: url, key }));
+  // A power cut after the change must not find files that never reached the disk.
+  await run('sync', []).catch(() => {});
   publish(p, made, { ...about, address: url, key });
 }
 
@@ -196,7 +198,7 @@ async function takeReady(p, version, url, { again: anyway, saved }) {
   const made = unpack(p, one);
   // It can have taken minutes, and the other app may be open by now.
   await mayChange(p);
-  putInPlace(p, made, { version, n: one.n, commit: one.commit, added: one.parts }, url);
+  await putInPlace(p, made, { version, n: one.n, commit: one.commit, added: one.parts }, url);
   // One that was fetched ahead stays, and so does the one for T3's other app.
   keepOnly(p, [one], 2);
 }
@@ -265,7 +267,7 @@ async function buildFor(p, version, url, anyway) {
     if (misfit) throw new Stop(`The entry does not fit T3 Code ${version}: ${misfit}.${kept || ' Nothing was built.'}`);
     const made = await build(p.source, version, env);
     await mayChange(p);
-    putInPlace(p, made, { version, commit, added }, url);
+    await putInPlace(p, made, { version, commit, added }, url);
   } catch (err) {
     if (err instanceof Stop) throw err;
     let where = '';

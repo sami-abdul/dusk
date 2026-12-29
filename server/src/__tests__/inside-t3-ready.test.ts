@@ -132,8 +132,18 @@ describe('A ready build', () => {
   it.runIf(process.platform === 'linux')('stays as it is while two T3 apps are open', async () => {
     offer([{ t3: '0.1.18' }, { t3: '0.1.19' }]);
     await run(['--version', '0.1.18']);
-    const apps = ['stable', 'nightly'].map((name) => spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], { argv0: path.join(dir, name, 't3code'), stdio: 'ignore' }));
+    const open = (name: string) => {
+      const program = path.join(dir, name, 't3code');
+      fs.mkdirSync(path.dirname(program), { recursive: true });
+      if (!fs.existsSync(program)) fs.copyFileSync(process.execPath, program, fs.constants.COPYFILE_FICLONE);
+      return spawn(program, ['-e', 'setTimeout(() => {}, 60_000)'], { argv0: name, stdio: 'ignore' });
+    };
+    // One app, and a helper of its own that has another name.
+    const apps = [open('stable')];
+    apps.push(spawn(apps[0].spawnfile, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore' }));
     try {
+      expect(await last('--version', '0.1.18', '--again')).toEqual({ done: true });
+      apps.push(open('nightly'));
       expect((await last('--version', '0.1.19')).stop).toMatchObject({ why: 'two' });
       expect(read('interface/index.html')).toBe('0.1.18 1');
     } finally {
