@@ -106,16 +106,18 @@ it('puts the card of another client where the person says that it belongs, in th
 it('names nothing of a hidden group in the chat, to the plan or in Recent activity, and says all of it again once the group shows', async () => {
   const board = await inbox.board();
   const [stock, checkout] = [board['Harbor: Stock'], board['Northwind: Checkout']];
-  plan = ({ open }) => ({ say: 'Harbor counts them again on Monday.', changes: [change('close', [open!], 'close this')], opens: [{ id: open!, label: 'Harbor: Stock' }] });
+  plan = ({ open }) => ({ say: 'Harbor counts them again on Monday.', agent: 'Count the boxes\n- of Harbor', changes: [change('close', [open!], 'close this')], opens: [{ id: open!, label: 'Harbor: Stock' }] });
   const closed = await tell('close this', { kind: 'card', id: stock.id });
   plan = ({ open }) => ({ changes: [change('priority', [open!], 'this is urgent', { text: 'urgent' })], say: 'Which one next? The boxes can wait.', options: [{ label: 'The boxes', hint: '' }, { label: 'The shifts', hint: '' }] });
   const asked = await tell('this is urgent', { kind: 'card', id: checkout.id });
   expect(asked.question).toMatchObject({ open: true });
   const whole = (await chat()).messages;
+  expect(whole[1]).toMatchObject({ task: 'Count the boxes\n- of Harbor' });
 
   await setHidden('Harbor', true);
   const { messages } = await chat();
   expect(JSON.stringify(messages)).not.toMatch(HARBORS);
+  expect(messages[1]).not.toHaveProperty('task');
   expect(messages).toMatchObject([
     { text: LEFT_OUT, about: null },
     { text: LEFT_OUT, done: [{ id: closed.done[0].id, text: 'A change in a hidden group', name: null, to: null, state: 'done' }], question: null, opens: [] },

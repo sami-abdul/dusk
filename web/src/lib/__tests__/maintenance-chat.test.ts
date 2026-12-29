@@ -281,6 +281,23 @@ it('keeps words that Dusk refuses with its reason, and brings them once more on 
   expect(stateForTest().unsent).toEqual([]);
 });
 
+it('says with the words whose task for an agent stood on the page, and with a second try whose stands there now', async () => {
+  const asks = (id: string, revision: number, task?: string) => chat([mine(id), answer(id, { ...(task && { task }), question: { options: [{ id: 'yes', label: 'Yes, start it', hint: null }], picked: null, open: true } })], { revision });
+  gives(asks('w1', 2));
+  await readChat();
+  gives(409);
+  say('yes');
+  await settled();
+  // This page knew of no task, so its yes is for none.
+  expect(sent()[0]).not.toHaveProperty('saw');
+  expect(stateForTest().unsent).toMatchObject([{ text: 'yes', stopped: true }]);
+  gives(asks('w1', 3, 'Close NOR-1 in Linear'));
+  await readChat();
+  sayAgain(stateForTest().unsent[0].id);
+  await settled();
+  expect(sent().at(-1)).toMatchObject({ text: 'yes', saw: 'a-w1' });
+});
+
 it('takes its words along into a conversation that another device began, once', async () => {
   openChat();
   await settled();

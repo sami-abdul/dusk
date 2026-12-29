@@ -27,6 +27,7 @@ const NO = 'no';
 const WRONG = 'Something went wrong here. The log has more.';
 const NOTHING = 'I could make nothing of that. Say it in other words.';
 const PRESSED_ELSEWHERE = 'This question has its answer by now.';
+const UNREAD = 'This page did not show the task when you said yes. Load the page again, read the task and answer there.';
 const EMPTIED = 'This conversation was emptied meanwhile. Your words are still in the box.';
 /** Stands where something of a hidden group could be named. */
 const LEFT_OUT = 'Left out while a group is hidden.';
@@ -135,7 +136,7 @@ export class MaintenanceAgent {
       inWords(turn).some(isCovered) ? { ...words, text: LEFT_OUT, about: null } : words,
       {
         ...answer,
-        ...(!mayTell && { text: answer.text && LEFT_OUT, question: null, opens: [] }),
+        ...(!mayTell && { text: answer.text && LEFT_OUT, task: undefined, question: null, opens: [] }),
         // A line about nothing that the app knows says what the words said.
         done: answer.done.map((line) => ((work.things[line.id]?.length ? work.things[line.id] : inWords(turn)).some(isCovered) ? leftOut(line) : line)),
         agents: mayTell ? agents : agents.map((agent) => ({ ...agent, title: LEFT_OUT })),
@@ -146,7 +147,7 @@ export class MaintenanceAgent {
   // ---- What the page sends ----
 
   /** Takes a message, once for each ID. */
-  say({ chat, id, text, about, picks: pressed, timeZone }: MaintenanceSay): MaintenanceChat | NotTaken {
+  say({ chat, id, text, about, picks: pressed, saw, timeZone }: MaintenanceSay): MaintenanceChat | NotTaken {
     if (this.talk.knows(id)) return this.chat();
     if (chat !== this.talk.id) return { refused: EMPTIED };
     const picks = pressed ?? this.typed(text);
@@ -160,6 +161,8 @@ export class MaintenanceAgent {
     const proposal = option ? asked!.work.proposal : null;
     if (!proposal && plan.state !== 'ready') return { refused: plan.line ?? 'No plan can answer now.' };
     const goesOn = proposal && option!.id === YES ? proposal : null;
+    // A page from before the update does not know the task, and only says that there is one.
+    if (goesOn && asked!.answer.task && saw !== asked!.answer.id) return { refused: UNREAD };
     const { marks } = this.picture(about);
     const seen = about && marks.of(marks.has(about) ?? '');
     const at = new Date().toISOString();
@@ -370,9 +373,12 @@ export class MaintenanceAgent {
     const turns = this.talk.turns();
     const { groups, isOut } = this.sight();
     const isClear = (turn: Turn) => knewNothingOf(turn.work, groups) && !inAnswer(turn).some(isOut);
-    return turns.slice(0, turns.findIndex(({ answer }) => answer.id === answerId)).filter(isClear).slice(-BEFORE).map(({ words, answer, work }) => ({
+    const told = turns.slice(0, turns.findIndex(({ answer }) => answer.id === answerId)).filter(isClear).slice(-BEFORE);
+    return told.map(({ words, answer, work }, index) => ({
       person: cutText(withoutLinksAndKeys(words.text), 600),
       ...(answer.text && { you: cutText(withoutLinksAndKeys(answer.text), 600) }),
+      // The words can want a part of the task changed that stands right above them. So that one goes along whole and with its links.
+      ...(answer.task && { task: index === told.length - 1 ? answer.task : cutText(withoutLinksAndKeys(answer.task), 600) }),
       ...(answer.question && { options: answer.question.options.map(({ label }) => label) }),
       ...(answer.done.length && {
         app: answer.done.slice(0, MAINTENANCE_CHANGES_MAX).map(({ id, text, until, name, state }) => {
@@ -395,19 +401,19 @@ export class MaintenanceAgent {
     const steps = whole.map(({ step }) => step);
     const count = whole.reduce((sum, { changes }) => sum + changes, 0);
     const work = { hidden, told: names };
-    // As code it stands there letter by letter, the way the agent gets it.
-    const starts = agent && `An agent in T3 would get your words and this task: \`${agent}\``;
+    const task = agent || undefined;
+    const starts = agent && 'An agent in T3 would get your words and the task below.';
     if (count > MAINTENANCE_CHANGES_MAX) {
       const { text, named } = inShort(steps, (at) => offsetMinutesIn(turn.work.timeZone, new Date(at)) * 60_000);
       this.save(turn, {
-        text: [`That would be ${count} changes at once.`, text, starts, 'Nothing is changed yet.'].filter(Boolean).join(' '),
+        text: [`That would be ${count} changes at once.`, text, starts, 'Nothing is changed yet.'].filter(Boolean).join(' '), task,
         question: yesOrNo(`Yes, make all ${count}${agent && ' and start the agent'}`),
       }, { ...work, told: [...names, ...named], todo: [], proposal: { say, steps, agent, opens } });
       return;
     }
     if (agent) {
       // What the plan asks back stays in its text, and the buttons are for the yes.
-      this.save(turn, { text: [say, starts, 'Shall it start?'].filter(Boolean).join(' '), question: yesOrNo('Yes, start it'), opens },
+      this.save(turn, { text: [say, starts, 'Shall it start?'].filter(Boolean).join(' '), task, question: yesOrNo('Yes, start it'), opens },
         { ...work, todo: steps, proposal: { say: '', steps: [], agent, opens: [] } });
       return;
     }

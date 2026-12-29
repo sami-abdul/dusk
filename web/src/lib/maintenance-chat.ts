@@ -17,7 +17,7 @@ import type { MaintenanceAbout, MaintenanceChat, MaintenanceSay } from './types'
  */
 
 /** The person's words that the server is not known to have. How far they are is told as it is of a reply to a card. */
-export interface Unsent extends Pick<MaintenanceSay, 'id' | 'text' | 'picks'>, Pick<Outgoing, 'at' | 'since' | 'stopped' | 'mayHaveArrived' | 'reason'> {
+export interface Unsent extends Pick<MaintenanceSay, 'id' | 'text' | 'picks' | 'saw'>, Pick<Outgoing, 'at' | 'since' | 'stopped' | 'mayHaveArrived' | 'reason'> {
   about: MaintenanceAbout | null;
 }
 
@@ -228,11 +228,19 @@ export function say(text: string): void {
   sayAbout(text, about);
 }
 
+/** The answer whose task for an agent waits for a yes and stands on this page. It goes along with the words that are said under it. */
+const taskOnPage = (): Pick<MaintenanceSay, 'saw'> => {
+  const asks = now().chat?.messages.findLast((one) => one.from === 'agent' && one.question?.open && one.task);
+  return asks ? { saw: asks.id } : {};
+};
+
 /** Sends words that a button stands for. What is being typed meanwhile stays in the box. */
 export function sayAbout(text: string, about: MaintenanceAbout | null, picks?: MaintenanceSay['picks']): void {
+  // An answer to the same question that was refused has done its part.
+  if (picks) set({ unsent: now().unsent.filter((one) => !(one.stopped && one.picks?.answer === picks.answer)) });
   // A clock that was set back must not change the order.
   const at = Math.max(Date.now(), (now().unsent.at(-1)?.at ?? 0) + 1);
-  add({ id: newMaintenanceId(), at, text, about, ...(picks && { picks }) });
+  add({ id: newMaintenanceId(), at, text, about, ...(picks && { picks }), ...taskOnPage() });
 }
 
 function add(words: Unsent): void {
@@ -246,7 +254,7 @@ const change = (id: string, part: Partial<Unsent>) => set({ unsent: now().unsent
 
 /** Sends words once more that were refused, under the ID that they had. */
 export function sayAgain(id: string): void {
-  change(id, { stopped: false, reason: undefined });
+  change(id, { stopped: false, reason: undefined, ...taskOnPage() });
   hurry();
 }
 
@@ -280,12 +288,12 @@ function hurry(): void {
 
 /** One try. False when no answer came, so the same words are next again. The same ID never does anything twice. */
 async function bring(words: Unsent, chat: string, again = true): Promise<boolean> {
-  const { id, text, about, picks } = words;
+  const { id, text, about, picks, saw } = words;
   asked.add(id);
   change(id, { since: Date.now() });
   try {
     const thing = about && { kind: about.kind, id: about.id, ...(about.within && { within: about.within }) };
-    take(await maintenanceApi.say({ chat, id, text, about: thing, ...(picks && { picks }), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }));
+    take(await maintenanceApi.say({ chat, id, text, about: thing, ...(picks && { picks }), ...(saw && { saw }), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }));
   } catch (err) {
     const status = err instanceof ApiError ? err.status : 0;
     // Another device began a new conversation. These words are the first of it then.

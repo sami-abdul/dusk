@@ -63,10 +63,10 @@ afterEach(async () => {
 
 const answers = async () => ((await ask('GET', '/api/maintenance')) as unknown as MaintenanceChat).messages.filter((one): one is MaintenanceAnswer => one.from === 'agent');
 /** Says it, and gives back what came of it. */
-async function tell(text: string, about: MaintenanceThing | null = null, picks?: { answer: string; option: string }) {
+async function tell(text: string, about: MaintenanceThing | null = null, picks?: { answer: string; option: string }, saw?: string) {
   const { id: chat } = (await ask('GET', '/api/maintenance')) as unknown as MaintenanceChat;
   const id = randomUUID();
-  expect(await ask('POST', '/api/maintenance/say', { chat, id, text, about, picks, timeZone: 'UTC' })).toMatchObject({ status: 200 });
+  expect(await ask('POST', '/api/maintenance/say', { chat, id, text, about, picks, saw, timeZone: 'UTC' })).toMatchObject({ status: 200 });
   return vi.waitFor(async () => {
     const answer = (await answers()).find(({ to }) => to === id)!;
     expect(answer.state).toBe('ready');
@@ -75,30 +75,44 @@ async function tell(text: string, about: MaintenanceThing | null = null, picks?:
 }
 
 /** Presses the button for yes under what the agent asked. */
-const yes = ({ id, question: asked }: MaintenanceAnswer) => tell(asked!.options[0].label, null, { answer: id, option: asked!.options[0].id });
+const yes = ({ id, question: asked }: MaintenanceAnswer) => tell(asked!.options[0].label, null, { answer: id, option: asked!.options[0].id }, id);
 /** The order of a first message, and what stands below its line. */
 const parts = (thread: Record<string, unknown>) => {
   const { text } = thread.initialMessage as { text: string };
   const [order, ...below] = text.split('\n\n---\n\n');
   return { order, below: below.join('') };
 };
+/** The task as the agent reads it. */
+const taskIn = (thread: Record<string, unknown>) => (JSON.parse(/^\{"left_for_you":.*$/m.exec(parts(thread).below)![0]) as { left_for_you: string }).left_for_you;
+/** 1,800 letters, with marks that a page could draw and a fence that could end the block of data. */
+const LONG = `Bring the price list of the garden shop up to date.
+
+- Take the \`prices.csv\` of **November** from the shop
+- Leave out what has no price <!-- also the gift cards -->
+- Compare it with [the old list](https://shop.example.com/old)
+- Write each difference down, in one line
+- Say which ones you could not find
+
+\`\`\`
+${'The old list has a line for each plant. '.repeat(60)}`.slice(0, 1_796).trimEnd().concat('\n```');
 
 it('asks before an agent starts, and starts one with the words as its order after a yes', async () => {
-  reading = { say: 'Only the team knows them.', agent: 'Ask the team in `Linear`\n for the numbers.' };
+  const task = 'Ask the team in `Linear`\n for the numbers.';
+  reading = { say: 'Only the team knows them.', agent: task };
   const asked = await tell('Get me the numbers of November');
   expect(asked).toMatchObject({
-    text: "Only the team knows them. An agent in T3 would get your words and this task: `Ask the team in 'Linear' for the numbers.` Shall it start?",
+    text: 'Only the team knows them. An agent in T3 would get your words and the task below. Shall it start?', task,
     done: [], agents: [], question: { open: true, options: [{ label: 'Yes, start it' }, { label: 'No, leave it' }] },
   });
   expect(laptop.state.started).toEqual([]);
   const answer = await yes(asked);
-  expect(answer).toMatchObject({ text: '', done: [], question: null, agents: [{ title: "Ask the team in 'Linear' for the numbers.", cardId: null }] });
+  expect(answer).toMatchObject({ text: '', done: [], question: null, agents: [{ title: 'Ask the team in `Linear` for the numbers.', cardId: null }] });
   const [made, ...others] = laptop.state.started;
   const { order, below } = parts(made);
   expect(others).toEqual([]);
   expect(made).toMatchObject({ projectId: 'project-1', threadId: startIds('laptop', 'project-1', answer.id, 'Get me the numbers of November').threadId });
   expect(order).toBe('Get me the numbers of November');
-  expect(below).toContain(`{"left_for_you":"Ask the team in 'Linear' for the numbers."}`);
+  expect(taskIn(made)).toBe(task);
   expect(below).toContain('Write to nobody by your own choice');
   // The words can name a group that is hidden, and nothing would hide this line then.
   expect(bench.store.listRecentAudit(1)).toMatchObject([{ action: 'start_workstream', summary: expect.stringMatching(/^Started a thread in [^:]+ on Laptop$/), detail: null }]);
@@ -123,6 +137,30 @@ it('lets the agent for a card without a thread belong to that card, and starts n
     { text: 'No agent started', state: 'refused', why: 'An agent works on this card already. Write to it there.' },
   ]);
   expect(laptop.state.started).toHaveLength(1);
+});
+
+it.each(['a card', 'no card'])('shows a long task whole and gives the agent the same letters, for %s', async (what) => {
+  const card = bench.sync.buildSnapshot().cards.find(({ kind }) => kind === 'tracker_triage')!;
+  reading = { agent: LONG };
+  const asked = await tell('Bring the price list up to date', what === 'a card' ? { kind: 'card', id: card.id } : null);
+  expect(LONG.length).toBeGreaterThan(1_780);
+  expect(asked.task).toBe(LONG);
+  const [{ title, cardId }] = (await yes(asked)).agents;
+  expect([title.includes('\n'), title.length <= 81, cardId]).toEqual([false, true, what === 'a card' ? card.id : null]);
+  const [made] = laptop.state.started;
+  expect(taskIn(made)).toBe(LONG);
+  expect(parts(made).below.match(/`{3,}/g)).toHaveLength(what === 'a card' ? 4 : 2);
+});
+
+it('goes on with a question from before the update, with the task as it stands there', async () => {
+  reading = { agent: 'Ask the team for the numbers' };
+  const asked = await tell('Get me the numbers');
+  // The task stood in the text then.
+  bench.store.db.prepare(`UPDATE maintenance_messages SET answer_json = json_set(json_remove(answer_json, '$.task'), '$.text', ?)`)
+    .run('An agent in T3 would get your words and this task: `Ask the team for the numbers` Shall it start?');
+  expect((await answers())[0].task).toBeUndefined();
+  await tell('Yes, start it', null, { answer: asked.id, option: 'yes' });
+  expect(taskIn(laptop.state.started[0])).toBe('Ask the team for the numbers');
 });
 
 it('starts the agent for a card in the project of the thread that asks there', async () => {

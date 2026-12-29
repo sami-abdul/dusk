@@ -16,8 +16,6 @@ export const ROUNDS = 3;
 const SAY_CHARS = 2_000;
 const LABEL_CHARS = 80;
 const HINT_CHARS = 160;
-/** The task of an agent. The person reads all of it before they say yes. */
-const TASK_CHARS = 1_000;
 const OPTIONS_AT_MOST = 6;
 /** More than anybody needs to look at in one round. */
 const LOOK_AT_MOST = 12;
@@ -76,7 +74,7 @@ const ASKED = [
   '"say": one or two short sentences to the person, in their language: the answer to their question, a question back, or why something cannot be done. Empty when the changes say it all.',
   '"look": short IDs of things that you have to know more about before you can answer. You are then asked again, with more about each. Leave the rest of the answer empty in that case. Empty when you know enough.',
   '"options": with a question back, two to four answers to it. "label" is what the person would write, and "hint" a second line or empty. Empty without a question.',
-  '"agent": what only an agent with tools can do, such as to change a task in its tracker, or to read code or a pull request. Write it as the task for that agent, with all that it needs to know, in the person\'s own words as far as they go. The app shows it to the person and asks for a yes, so do not ask for that yourself. Empty when nothing of it is left.',
+  '"agent": what only an agent with tools can do, such as to change a task in its tracker, or to read code or a pull request. Write it as the task for that agent, in the person\'s own words as far as they go: what to do, and what the agent cannot find out itself. Keep it short, in whole sentences and about 1,000 letters at most, with a line for each point where there are several. It is plain text and no Markdown. The app shows all of it to the person and asks for a yes, so do not ask for that yourself. Empty when nothing of it is left.',
   '"opens": where in the app the person does something themselves, with the short ID of a thing or one of the places in Settings, and "label", the one to four words on the button. Empty when nothing leads anywhere.',
 ];
 const CHAT_LIMITS = 'The app writes to nobody, approves nothing, answers no agent, deletes nothing, signs in nowhere, and changes neither plans nor who has access. No agent does any of this for them either. When the person wants it, say that this is for them to do, and lead there with "opens".';
@@ -84,7 +82,7 @@ const CARD_BOX_LIMITS = 'Anything in "person_writes" outside what the app can do
 const RULES = [
   'What holds for each answer:',
   'Do what the person asks for, all of it and nothing else. Never add a change that they did not ask for, not even a useful one.',
-  '"open" is what they have in front of them. "This", "here", and words that name nothing mean that. "before" is the conversation so far, and "the second one", "those" or "again" can mean something in it. When you asked something back there and they answer it, do what they had asked for before.',
+  '"open" is what they have in front of them. "This", "here", and words that name nothing mean that. "before" is the conversation so far, and "the second one", "those" or "again" can mean something in it. When you asked something back there and they answer it, do what they had asked for before. A "task" in there is one that you proposed for an agent. When they want it changed, write all of the new one into "agent".',
   'When their words fit several things and nothing tells which one is meant, change nothing and ask back. When they name something that is not there, change nothing and say so. When they only ask something, answer from what you see here and change nothing.',
   'A day without a time means 09:00, an afternoon 14:00 and an evening 19:00. "Later today" means three hours from now. "Later" without a time means tomorrow at 09:00.',
   CHAT_LIMITS,
@@ -154,6 +152,7 @@ export interface Meant {
   /** What the plan wants to see more of. Nothing is done in that round. */
   look: { id: string; thing: Named }[];
   options: { label: string; hint: string | null }[];
+  /** The task of an agent with tools. The person reads these letters before they say yes, and the agent gets the same. */
   agent: string;
   opens: { label: string; to: MaintenanceDoor }[];
   /** All that the answer names in its own words. */
@@ -167,6 +166,13 @@ function doorTo({ kind, id, within }: Named): MaintenanceDoor | null {
   if (kind === 'sentence') return { kind: 'settings', id: 'remembered' };
   return within ? { kind: 'workstream', id: within } : null;
 }
+
+/** What draws nothing on a page. The joiners and the selectors of emoji are looked at on their own. */
+const DRAWS_NOTHING = /[\0-\x08\v-\x1f\x7f-\x9f\ufff9-\ufffb]|(?![\u200c\u200d\ufe0e\ufe0f])\p{Default_Ignorable_Code_Point}/gu;
+/** Those that stand where they do nothing, but could spell something: in a row, or behind anything but an emoji or a letter of a script that joins. */
+const IDLE_JOINERS = /[\u200c\u200d\ufe0e\ufe0f]{3,}|(?<!\p{Extended_Pictographic}|\p{Emoji_Modifier}|\ufe0f|(?!\p{Script=Inherited})\p{M}|(?![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}])\p{L})[\u200c\u200d\ufe0e\ufe0f]/gu;
+/** A task with all its lines and letters. Only what nobody sees is taken out, so nothing goes along unread. */
+const taskOf = (text: string) => text.replace(/\r\n?|[\x85\u2028\u2029]/g, '\n').replace(DRAWS_NOTHING, '').replace(IDLE_JOINERS, '').replace(IDLE_JOINERS, '').trim();
 
 /**
  * What a plan's answer comes to. This holds for every answer, whichever plan gave it: a change needs a name that the app
@@ -188,14 +194,15 @@ export function meantBy(reading: Reading, { can, marks, words: writes, nowMs, of
   const look = [...new Set(reading.look.map((id) => id.trim().toLowerCase()))]
     .flatMap((id) => { const thing = marks.of(id); return thing ? [{ id, thing }] : []; }).slice(0, LOOK_AT_MOST);
   const short = (text: string, most: number) => text.replace(/\s+/g, ' ').trim().slice(0, most).trim();
-  const { say, options, opens, agent } = reading;
+  const { say, options, opens } = reading;
+  const agent = taskOf(reading.agent);
   return {
-    names: marks.named([say, ...options.flatMap(({ label, hint }) => [label, hint]), ...opens.map(({ label }) => label), agent].join('\n')),
+    names: marks.named([say, ...options.flatMap(({ label, hint }) => [label, hint]), ...opens.map(({ label }) => label), reading.agent, agent].join('\n')),
     say: say.trim().slice(0, SAY_CHARS),
     steps, look,
     options: options.map(({ label, hint }) => ({ label: short(label, LABEL_CHARS), hint: short(hint, HINT_CHARS) || null }))
       .filter(({ label }) => label).slice(0, OPTIONS_AT_MOST),
-    agent: short(agent.replace(/`/g, "'"), TASK_CHARS),
+    agent,
     opens: opens.flatMap(({ id, label }) => {
       const place = id.trim().toLowerCase().replace(/^settings[/: ]+/, '');
       const thing = marks.of(id);

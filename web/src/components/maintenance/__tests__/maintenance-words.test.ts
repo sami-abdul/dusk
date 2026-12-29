@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MaintenanceChange, MaintenancePlan } from '@/lib/types';
-import { changeWords, planTrouble } from '../maintenance-words';
+import type { MaintenanceAnswer, MaintenanceChange, MaintenancePlan } from '@/lib/types';
+import { changeWords, newsWords, planTrouble } from '../maintenance-words';
 
 const change = (rest: Partial<MaintenanceChange>): MaintenanceChange => ({ id: 'c1', text: 'Put off until', until: null, name: null, to: null, state: 'done', why: null, ...rest });
 const at = (day: number, hour: number) => new Date(2026, 11, day, hour).toISOString();
@@ -23,4 +23,12 @@ it('says why nothing can be answered now and what helps, in the words of the ser
   expect(planTrouble(plan('none'))).toEqual({ title: 'Pick a plan first', line: 'One of your plans reads what you write here, and does it.', press: 'Pick a plan' });
   expect(planTrouble(plan('room', 'It has room again at 18:00.'))).toEqual({ title: 'Studio Max has no room now', line: 'It has room again at 18:00.', press: 'Pick another plan' });
   expect(planTrouble(plan('away', 'Tidying is off.'))).toEqual({ title: 'Studio Max cannot answer now', line: 'Tidying is off.', press: 'Open Settings' });
+});
+
+it('speaks of no task below in the notice, which does not show it', () => {
+  const asks: MaintenanceAnswer = {
+    from: 'agent', id: 'a1', to: 'w1', at: '2026-12-24T09:00:00.000Z', state: 'ready', text: 'An agent in T3 would get your words and the task below. Shall it start?',
+    task: 'Close NOR-1', done: [], agents: [], opens: [], question: { options: [{ id: 'yes', label: 'Yes, start it', hint: null }], picked: null, open: true },
+  };
+  expect(newsWords(asks)).toMatchObject({ line: 'An agent in T3 would get your words and a task. Shall it start?', press: 'Answer' });
 });

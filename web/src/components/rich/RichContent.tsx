@@ -325,7 +325,7 @@ const COMPONENTS = {
 const WEB_ADDRESS = /(https?:\/\/(?:[^\s<>"'`()]|\([^\s<>"'`()]*\))*(?:[^\s<>"'`().,:;!?\]}]|\([^\s<>"'`()]*\)))/;
 
 /** A text as it was written, line by line. With `links`, its web addresses open. */
-function AsWritten({ text, links = false }: { text: string; links?: boolean }) {
+export function AsWritten({ text, links = false }: { text: string; links?: boolean }) {
   return (
     <p data-as-written className="whitespace-pre-wrap [overflow-wrap:anywhere]">
       {links ? text.split(WEB_ADDRESS).map((part, i) => (i % 2 ? <Anchor key={i} href={part}>{part}</Anchor> : part)) : text}

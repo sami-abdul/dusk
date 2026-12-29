@@ -60,6 +60,11 @@ export interface MaintenanceAnswer {
    * for it to do. Empty while it reads, and when the lines below say it all.
    */
   text: string;
+  /**
+   * What an agent in T3 would get, letter by letter, while `question` asks for a yes to it. These are plain words and no
+   * Markdown, in a field of their own: nothing that the plan wrote in `text` can hide them.
+   */
+  task?: string;
   /** In the order it happened. */
   done: MaintenanceChange[];
   question: MaintenanceQuestion | null;
@@ -170,6 +175,8 @@ export interface MaintenanceSay {
   about: MaintenanceThing | null;
   /** The option that was pressed, and the answer it stands in. */
   picks?: { answer: string; option: string };
+  /** The answer whose `task` stood on the page when the person said this. A yes to a task counts only with it, also a typed one. */
+  saw?: string;
   /** The time zone of the device, such as `Europe/Berlin`. "Tomorrow at nine" is meant there. */
   timeZone: string;
 }

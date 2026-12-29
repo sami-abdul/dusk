@@ -16,7 +16,7 @@ export function CenterState({ icon: Icon, tone, title, line, children, ...props 
   children?: ReactNode;
 } & { [key: `data-${string}`]: string | undefined }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-10 text-center" {...props}>
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center-safe overflow-y-auto px-6 py-10 text-center" {...props}>
       <div className={`mb-4 flex size-11 shrink-0 items-center justify-center rounded-2xl ${PLATE[tone]}`}>
         <Icon className="size-5" aria-hidden />
       </div>

@@ -64,6 +64,7 @@ export const maintenanceAnswerSchema = z.object({
   at: z.string(),
   state: z.enum(MAINTENANCE_ANSWER_STATES),
   text: z.string(),
+  task: z.string().min(1).optional(),
   done: z.array(maintenanceChangeSchema),
   question: maintenanceQuestionSchema.nullable(),
   agents: z.array(maintenanceAgentSchema),
@@ -120,6 +121,7 @@ export const maintenanceSaySchema = z.object({
     .max(MAINTENANCE_WORDS_MAX, `Keep it to ${MAINTENANCE_WORDS_MAX.toLocaleString('en')} characters.`),
   about: maintenanceThingSchema.strict().nullable(),
   picks: z.object({ answer: givenId, option: givenId }).strict().optional(),
+  saw: givenId.optional(),
   timeZone: z.string().max(100).refine(isZone, 'This time zone is not known here.'),
 }).strict() satisfies z.ZodType<MaintenanceSay>;
 

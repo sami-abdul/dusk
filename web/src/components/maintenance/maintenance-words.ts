@@ -24,10 +24,10 @@ export const changeWords = ({ text, until, name }: MaintenanceChange): string =>
   `${text}${until ? ` ${plannedWords(until, Date.now()).replace('today at ', '')}` : ''}${name ? `: ${plainName(name)}` : ''}`;
 
 /** The notice for an answer that came while the chat was closed. */
-export function newsWords({ state, text, done, question, opens }: MaintenanceAnswer): { title: string; line?: string; press: string; type: 'info' | 'success' | 'warning' } {
+export function newsWords({ state, text, task, done, question, opens }: MaintenanceAnswer): { title: string; line?: string; press: string; type: 'info' | 'success' | 'warning' } {
   const words = plainName(text).trim() || undefined;
   if (state === 'failed') return { title: 'No answer from the maintenance agent', line: words, press: 'Open', type: 'warning' };
-  if (question?.open) return { title: 'The maintenance agent asks you something', line: words, press: 'Answer', type: 'info' };
+  if (question?.open) return { title: 'The maintenance agent asks you something', line: task ? words?.replace('the task below', 'a task') : words, press: 'Answer', type: 'info' };
   const changed = done.filter((one) => one.state !== 'refused');
   if (changed.length > 0) {
     const [first, ...others] = changed.map(changeWords);
