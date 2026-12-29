@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 const REPO = path.resolve(import.meta.dirname, '../../..');
 const lib = (name: string) => import(path.join(REPO, 'scripts/t3-builds/lib', name));
-const { afterRun, candidates, EMPTY, issueText, leftOver, LINES, listing, nameOf, newestFirst, plain, readList, readName, readRun, versionsIn, whatToBuild } = await lib('rules.mjs');
+const { afterRun, candidates, EMPTY, issueText, leftOver, LINES, listing, nameOf, noMachine, newestFirst, plain, readList, readName, readRun, versionsIn, whatToBuild } = await lib('rules.mjs');
 const { naming, pack, PAPERS, problemOf, sha256 } = await lib('archive.mjs');
 const { isInOrder, listOf, publish } = await lib('publishing.mjs');
 const { addressOf, WORDS } = await lib('names.mjs');
@@ -466,6 +466,66 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     hub.state.stopAt = '';
     rewrite(() => JSON.parse(older))(hub);
     await heal(hub, STABLE);
+  });
+
+  it.each([['build', []], ['linux', ['built']]] as const)('counts nothing when GitHub has no machine for the step %s, however often, and the next look starts the version again', async (job, done) => {
+    const { gh, state, builds, held } = madeUpGitHub();
+    passed('0.1.17');
+    await publish(gh, folder, planOf(planned('0.1.17')), NOW);
+    const bytes = archive();
+    if (done.length) leave('built-0.1.18', { ok: true, commit: COMMIT }, { [nameOf('0.1.18', 1)]: bytes });
+    // Without a build the machines after it say that there is none.
+    if (!done.length) for (const on of ['linux', 'mac']) leave(`tried-0.1.18-${on}`, { ok: false, why: 'There is no build to try.' });
+    // What GitHub says of a run where a machine never came.
+    const jobs = ['build', 'linux', 'mac'].map((name) => (name === job ? { name, status: 'completed', conclusion: 'cancelled', runner_name: '', steps: [] } : { name, status: 'completed', conclusion: 'success', runner_name: 'GitHub Actions 5', steps: [{ name: 'Set up job' }] }));
+    const idle = noMachine([...jobs, { name: 'publish', status: 'in_progress', runner_name: '', steps: [] }]);
+    expect(idle).toEqual([job]);
+    for (let i = 0; i < 5; i++) {
+      const { missed } = await publish(gh, folder, { ...planOf(planned('0.1.18')), idle }, NOW);
+      expect(missed).toEqual([{ t3: '0.1.18', job }]);
+      expect([builds().builds.map((one: { t3: string }) => one.t3), builds().tried, builds().unfit, state.issues]).toEqual([['0.1.17'], [], [], []]);
+      expect(whatToBuild({ list: await listOf(gh, state.release), released: ['0.1.18', '0.1.17'], parts: 'now', now: NOW, files: held() }).builds).toEqual([{ t3: '0.1.18', n: 1, line: 1 }]);
+    }
+    // One that began and gave no answer counts as before.
+    await publish(gh, folder, planOf(planned('0.1.18')), NOW);
+    expect(builds().tried).toMatchObject([{ t3: '0.1.18', count: 1 }]);
+  });
+
+  it('publishes a stable version that worked on Linux when GitHub has no Mac, and none that failed on a Mac', async () => {
+    const { gh, state, builds, held } = madeUpGitHub();
+    passed('0.1.18', 1, archive(), ['linux']);
+    const { added, missed } = await publish(gh, folder, { ...planOf(planned('0.1.18')), idle: ['mac'] }, NOW);
+    expect([added.map((one: { file: string }) => one.file), missed, held()]).toEqual([[nameOf('0.1.18', 1)], [], expect.arrayContaining([nameOf('0.1.18', 1)])]);
+    expect([await listOf(gh, state.release), state.issues]).toEqual([{ ...EMPTY, builds: added }, []]);
+
+    // The Mac came and failed, came and gave no answer, or it was Linux that failed.
+    passed('0.1.17');
+    leave('tried-0.1.17-mac', { ok: false, why: 'The entry is not there.' });
+    passed('0.1.16', 1, archive(), ['linux']);
+    await publish(gh, folder, planOf(planned('0.1.17'), planned('0.1.16')), NOW);
+    passed('0.1.19', 1, archive(), []);
+    leave('tried-0.1.19-linux', { ok: false, why: 'T3 opened no window.' });
+    await publish(gh, folder, { ...planOf(planned('0.1.19')), idle: ['mac'] }, NOW);
+    expect(builds().builds.map((one: { t3: string }) => one.t3)).toEqual(['0.1.18']);
+    expect(builds().tried.map((one: { t3: string; why: string }) => [one.t3, one.why])).toEqual([['0.1.19', 'T3 opened no window.'], ['0.1.17', 'The entry is not there.'], ['0.1.16', 'The machine gave no answer.']]);
+
+    // What failed on a Mac waits for one, also after a failure on Linux, until what we add changes.
+    const again = async (idle: string[], parts = 'now') => (await publish(gh, folder, { ...planOf(planned('0.1.17')), idle, parts }, NOW));
+    passed('0.1.17', 1, archive(), ['linux']);
+    fs.rmSync(path.join(folder, 'tried-0.1.17-mac'), { recursive: true });
+    expect(await again(['mac'])).toMatchObject({ added: [], failed: [], missed: [{ t3: '0.1.17', job: 'mac' }] });
+    leave('tried-0.1.17-linux', { ok: false, why: 'T3 opened no window.' });
+    await again(['mac']);
+    passed('0.1.17', 1, archive(), ['linux']);
+    expect((await again(['mac'])).missed).toHaveLength(1);
+    expect((await again(['mac'], 'later')).added).toMatchObject([{ t3: '0.1.17' }]);
+  });
+
+  it('makes no release for a version that got no machine, and takes no skipped job for one', async () => {
+    const { gh, state } = madeUpGitHub();
+    const { missed } = await publish(gh, folder, { ...planOf(planned('0.1.18')), idle: ['build'] }, NOW);
+    expect([missed, state.release, state.did]).toEqual([[{ t3: '0.1.18', job: 'build' }], null, []]);
+    expect(noMachine([{ name: 'mac', status: 'completed', conclusion: 'skipped', runner_name: null, steps: [] }])).toEqual([]);
   });
 
   it('changes nothing and opens no issue while GitHub does not answer', async () => {

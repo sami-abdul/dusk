@@ -90,11 +90,11 @@ export async function isInOrder(gh, release, plan) {
 export async function publish(gh, folder, plan, now) {
   let release = await gh.release();
   const before = await listOf(gh, release);
+  const { made, failed, missed } = collect(folder, plan, before.tried, now);
   if (release) await settle(gh, release);
-  // Also for a version that failed: what went wrong is counted in the list.
-  else if (plan.builds.length) release = await gh.makeRelease(`${APP} in T3's window: the builds`, NOTES);
+  // Also for a version that failed: what went wrong is counted in the list. One that got no machine leaves nothing.
+  else if (made.length || failed.length) release = await gh.makeRelease(`${APP} in T3's window: the builds`, NOTES);
   const there = release ? await gh.files(release.id) : [];
-  const { made, failed } = collect(folder, plan, now);
 
   /** Where the archive of a build lies, by the name that it gets. */
   const from = new Map();
@@ -117,5 +117,5 @@ export async function publish(gh, folder, plan, now) {
     for (const one of leftOver(await gh.files(release.id), list, plan.stay, now)) await gh.remove(one);
   }
   await tell(gh, issueText(list));
-  return { list, added, failed };
+  return { list, added, failed, missed };
 }

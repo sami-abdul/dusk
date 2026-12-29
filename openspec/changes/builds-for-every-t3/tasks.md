@@ -4,7 +4,7 @@
 ## 2. The workflow
 - [x] 2.1 Look: which versions need a build, the newest first, and nothing to do ends in seconds.
 - [x] 2.2 Build and pack without any right, secret or cache.
-- [x] 2.3 Try the packed archive in T3's real desktop app, on Linux, and a stable version also on a Mac.
+- [x] 2.3 Try the packed archive in T3's real desktop app, on Linux, and a stable version also on a Mac when GitHub has one.
 - [x] 2.4 Publish: checks, archives first and the lists last, no build lost, old nightlies taken away.
 - [x] 2.5 What does not fit: the list, one issue, three tries.
 - [x] 2.6 Tests with made-up answers of GitHub.
@@ -23,3 +23,8 @@
 - [x] 5.4 The list heals by itself: only true entries count, and the next looks build what is missing.
 - [x] 5.5 An archive goes only when it was replaced over an hour ago or is a nightly beyond the newest 20.
 - [x] 5.6 Three tries count before the first release, a person's file is never deleted, no address in the issue leads anywhere, and the text of the GPL is in each archive.
+
+## 6. The first runs
+- [x] 6.1 A build or a try on Linux that GitHub had no machine for does not count, and the next look starts the version again.
+- [x] 6.2 A Mac that GitHub does not give holds no build back.
+- [ ] 6.3 The release holds every stable version and the newest nightlies, and a stranger's install works.

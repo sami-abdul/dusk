@@ -9,6 +9,7 @@ import { listOf, publish } from './lib/publishing.mjs';
 
 const gh = ours();
 const plan = await planNow(await listOf(gh, await gh.release()), process.env);
-const { added, failed } = await publish(gh, process.argv[2], plan, new Date().toISOString().replace(/\.\d+Z$/, 'Z'));
+const { added, failed, missed } = await publish(gh, process.argv[2], plan, new Date().toISOString().replace(/\.\d+Z$/, 'Z'));
 for (const { file } of added) console.log(`published  ${file}`);
 for (const { t3 } of failed) console.log(`failed     ${t3}`);
+for (const { t3, job } of missed) console.log(`left       ${t3}: GitHub had no machine for the step ${job}, so the next look starts it again`);
