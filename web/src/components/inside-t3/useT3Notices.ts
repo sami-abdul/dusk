@@ -3,8 +3,8 @@ import { asking, dueOf, newCardWords, rowOfDay } from '@/components/new-card-wor
 import { chosenAlerts } from '@/lib/alert-choice';
 import { linkedCard } from '@/lib/card-request';
 import { groupNamer } from '@/lib/groups';
-import { isInsideT3, sendNotice } from '@/lib/inside-t3';
-import { noteShown, recallShown, shownInT3, takeBackWhere, type Asked } from '@/lib/t3-notices';
+import { isInsideT3, onNoticeBack, sendNotice } from '@/lib/inside-t3';
+import { askedIn, noteShown, recallShown, shownInT3, takeBackWhere, type Asked } from '@/lib/t3-notices';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 import { openPlacesOf, rowKey, type CardRow } from '@/lib/urgency';
 
@@ -24,10 +24,10 @@ function stillAsks(cards: InboxCard[], { card: id, day, ask }: Asked): InboxCard
 }
 
 /**
- * Has T3's window tell of cards while this page is out of sight there. One notice for all that come together, with the words
- * of the page's own notice, and none for what was told already. It goes once its cards are dealt with, on whatever device.
- * `told` holds what the page itself showed of each card, and gets what T3's window shows. `show` is the page's own notice, for a
- * card that comes when the person is back on the page.
+ * Has T3's window tell of cards. One notice for all that come together, with the words of the page's own notice, and none for
+ * what was told already. It goes once its cards are dealt with, on whatever device. `told` holds what the page itself showed of
+ * each card, and gets what T3's window hears. `show` is the page's own notice, for one that T3 gives back since the person has
+ * this page in front of them.
  */
 export function useT3Notices(snapshot: DashboardSnapshot | null, told: Map<string, string>, show: Tell): Tell {
   const latest = useRef(snapshot);
@@ -36,19 +36,23 @@ export function useT3Notices(snapshot: DashboardSnapshot | null, told: Map<strin
 
   const late = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => {
-    if (isInsideT3()) recallShown();
-    return () => clearTimeout(late.current);
-  }, []);
+    if (!isInsideT3()) return;
+    recallShown();
+    const stop = onNoticeBack((id) => {
+      const asked = askedIn(id);
+      for (const { card } of asked) told.delete(card);
+      if (asked.length > 0) show(asked.map(({ card }) => card), Object.fromEntries(asked.flatMap(({ card, day }) => (day ? [[card, day]] : []))));
+    });
+    return () => {
+      stop();
+      clearTimeout(late.current);
+    };
+  }, [told, show]);
 
   const send = useCallback(() => {
     const now = latest.current;
     if (!now) return;
-    if (!document.hidden || chosenAlerts() === 'off') {
-      const kept = waiting.current;
-      waiting.current = [];
-      if (chosenAlerts() !== 'off') for (const { cardIds, days } of kept) show(cardIds, days);
-      return;
-    }
+    if (chosenAlerts() === 'off') waiting.current = [];
     waiting.current = waiting.current.flatMap((alert) => {
       const { at, cardIds, days } = alert;
       const found = cardIds.map((id) => linkedCard(now.cards, id));
@@ -82,7 +86,7 @@ export function useT3Notices(snapshot: DashboardSnapshot | null, told: Map<strin
       sendNotice({ id, title, text: from, card: rows[0].id, question });
       return rest;
     });
-  }, [told, show]);
+  }, [told]);
 
   useEffect(() => {
     if (!snapshot) return;

@@ -68,6 +68,9 @@ export function noteShown(id: string, asked: Asked[]): void {
   keepShown({ ...shownInT3(), [id]: asked });
 }
 
+/** What a notice of this window tells of. */
+export const askedIn = (id: string): Asked[] => mine[id] ?? [];
+
 /** Takes back each notice that is over. */
 export function takeBackWhere(isOver: (asked: Asked[]) => boolean): void {
   const kept = shownInT3();

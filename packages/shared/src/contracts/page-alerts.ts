@@ -42,4 +42,16 @@ export interface PageAlertVerdict {
    * window: something else on the same computer tells the person.
    */
   notified: boolean;
+  /**
+   * For a page in T3's window: only a browser's notification tells the person, and that browser can be closed. So the page asks
+   * with `POST /api/alerts/page/unshown` what none of them showed.
+   */
+  unsure?: boolean;
+}
+
+/** `POST /api/alerts/page/unshown`: the alert and the browser of the page's answer to it. The answer comes after a few seconds at most. */
+export type UnshownRequest = Pick<PageAlertAnswer, 'id' | 'browser'>;
+/** The cards that no notification on that computer was shown for. */
+export interface Unshown {
+  due: string[];
 }

@@ -72,6 +72,7 @@ const NOTHING: T3Window = { there: null, settled: false, dark: null, shown: true
 let now = NOTHING;
 const readers = new Set<() => void>();
 const pressed = new Set<(press: T3Press) => void>();
+const gotBack = new Set<(id: string) => void>();
 /** What the page said last of each, for a window that asks anew. */
 let count = 0;
 let places: readonly T3Place[] = [];
@@ -128,6 +129,10 @@ const HEARS: Record<string, (data: Record<string, unknown>) => void> = {
     const id = text(place);
     if (id) press({ go: id });
   },
+  yours: ({ id: named }) => {
+    const id = text(named, ID_AT_MOST);
+    if (id) for (const hear of [...gotBack]) hear(id);
+  },
   open: ({ card, question }) => {
     const id = text(card, ID_AT_MOST);
     if (id) press({ open: id, ...(Number.isInteger(question) && (question as number) >= 0 ? { question: question as number } : {}) });
@@ -140,6 +145,12 @@ const press = (what: T3Press) => { for (const hear of [...pressed]) hear(what); 
 export function onT3Press(hear: (press: T3Press) => void): () => void {
   pressed.add(hear);
   return () => void pressed.delete(hear);
+}
+
+/** Hears which notice T3's window gives back, because the person has this page in front of them. */
+export function onNoticeBack(hear: (id: string) => void): () => void {
+  gotBack.add(hear);
+  return () => void gotBack.delete(hear);
 }
 
 /** How many requests wait. */

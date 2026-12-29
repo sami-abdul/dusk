@@ -16,12 +16,13 @@ vi.mock('@/lib/alert-sound', () => ({
 }));
 vi.mock('@/lib/browser-push', () => ({ thisBrowser: async () => 'in-t3' }));
 /** What T3's window draws, and what it was told. */
-const t3 = vi.hoisted(() => ({ draws: ['notices'], sent: [] as Record<string, unknown>[], gone: [] as string[] }));
+const t3 = vi.hoisted(() => ({ draws: ['notices'], sent: [] as Record<string, unknown>[], gone: [] as string[], givesBack: (_id: string) => {} }));
 vi.mock('@/lib/inside-t3', () => ({
   isInsideT3: () => true,
   t3Draws: (what: string) => t3.draws.includes(what),
   sendNotice: (notice: Record<string, unknown>) => void t3.sent.push(notice),
   takeNoticeBack: (id: string) => void t3.gone.push(id),
+  onNoticeBack: (hear: (id: string) => void) => { t3.givesBack = hear; return () => {}; },
 }));
 
 const { NewCardNotices } = await import('@/components/NewCardNotices');
@@ -38,6 +39,10 @@ const card = (id: string, patch: Partial<InboxCard> = {}) => ({
 let cards: InboxCard[];
 let hidden: boolean;
 let notified: boolean;
+/** The cards that no browser on this computer showed, or null where a browser's notification is no question. */
+let unshown: string[] | null;
+let focused: boolean;
+let openCardId: string | null;
 let answers: PageAlertAnswer[];
 let again: () => void;
 const snapshotOf = () => ({
@@ -49,14 +54,16 @@ async function open() {
   await mount(() => {
     const [, set] = useState(0);
     again = () => set((n) => n + 1);
-    return <NewCardNotices snapshot={snapshotOf()} phone covered={false} openCardId={null} tallHead={false} chatOpen={false} onOpen={() => {}} />;
+    return <NewCardNotices snapshot={snapshotOf()} phone covered={false} openCardId={openCardId} tallHead={false} chatOpen={false} onOpen={() => {}} />;
   }, (view) => view);
 }
 const turn = (next: InboxCard[]) => act(async () => { cards = next; again(); });
+const givesBack = () => act(async () => t3.givesBack(String(t3.sent.at(-1)!.id)));
 const comes = (...ids: string[]) => act(async () => { notifyPageAlert(JSON.stringify({ id: `alert-${ids}-${Math.random()}`, cardIds: ids })); });
 
 beforeEach(() => {
   [cards, hidden, notified, answers] = [[], true, false, []];
+  [unshown, focused, openCardId] = [null, false, null];
   own.shown.clear();
   Object.assign(t3, { draws: ['notices'], sent: [], gone: [] });
   const kept = new Map<string, string>();
@@ -67,10 +74,11 @@ beforeEach(() => {
   vi.stubGlobal('window', Object.assign(new EventTarget(), { HTMLIFrameElement: class {}, location: { hostname: '127.0.0.1' } }));
   vi.stubGlobal('navigator', { userAgent: 'Electron', maxTouchPoints: 0 });
   vi.stubGlobal('document', Object.defineProperties(new EventTarget(), { hidden: { get: () => hidden } }));
-  Object.assign(document, { hasFocus: () => false });
-  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+  Object.assign(document, { hasFocus: () => focused });
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    if (url === '/api/alerts/page/unshown') return new Response(JSON.stringify({ due: unshown }), { headers: { 'content-type': 'application/json' } });
     answers.push(JSON.parse(String(init.body)));
-    const verdict: PageAlertVerdict = { due: ['a', 'b', 'c'].filter((id) => cards.some((one) => one.id === id)), sound: null, notified };
+    const verdict: PageAlertVerdict = { due: ['a', 'b', 'c'].filter((id) => cards.some((one) => one.id === id)), sound: null, notified, ...(unshown && { unsure: true }) };
     return new Response(JSON.stringify(verdict), { headers: { 'content-type': 'application/json' } });
   }));
 });
@@ -161,14 +169,16 @@ describe('A card that needs the person while T3 shows something else', () => {
     expect(t3.gone).toEqual(['before']);
   });
 
-  it('of a card that comes late is the page\'s own when the person is back on it', async () => {
+  it('of a card that comes late is the page\'s own when T3 gives it back', async () => {
     cards = [card('a')];
     await open();
     vi.mocked(fetch).mockImplementation(async () => new Response(JSON.stringify({ due: ['b'], sound: null, notified: false }), { headers: { 'content-type': 'application/json' } }));
     await comes('b');
     hidden = false;
     await turn([card('a'), card('b')]);
-    expect([t3.sent, own.shown.size]).toEqual([[], 1]);
+    expect(t3.sent).toMatchObject([{ card: 'b' }]);
+    await givesBack();
+    expect(own.shown.size).toBe(1);
   });
 
   it('leads to the card that still waits also when the alert named a part of the other', async () => {
@@ -177,34 +187,72 @@ describe('A card that needs the person while T3 shows something else', () => {
     expect(cardOfNotice(snapshot, 'a')).toBe('b');
   });
 
-  it('stands on the page when the person came back to it while the server was asked', async () => {
-    cards = [card('a')];
-    await open();
-    const answer = vi.mocked(fetch).getMockImplementation()!;
-    vi.mocked(fetch).mockImplementation(async (...asked) => { hidden = false; return answer(...asked); });
-    await comes('a');
-    expect([t3.sent, own.shown.size]).toEqual([[], 1]);
-  });
-
-  it('is left to a browser on this computer that gets the notification, also while the page is in view', async () => {
+  it('is left to a page or a browser on this computer that shows it, also while the page is in view', async () => {
     cards = [card('a')];
     notified = true;
     await open();
-    await comes('a');
-    hidden = false;
-    await comes('a');
-    expect([t3.sent, own.shown.size]).toEqual([[], 0]);
+    for (unshown of [null, []]) {
+      hidden = true;
+      await comes('a');
+      hidden = false;
+      await comes('a');
+      expect([t3.sent, own.shown.size]).toEqual([[], 0]);
+    }
   });
 
-  it('stands on the page itself while that is in view, and waits for it where T3 shows no notices', async () => {
-    cards = [card('a')];
+  it('comes from T3 when the browser that gets the notification is closed, or nobody can say', async () => {
+    cards = [card('a'), card('b')];
+    [notified, unshown] = [true, ['b']];
+    await open();
+    await comes('a', 'b');
+    expect(t3.sent).toMatchObject([{ title: 'Pick b', card: 'b' }]);
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (...asked) => (asked[0] === '/api/alerts/page/unshown' ? new Response('{}', { status: 502 }) : answer(...asked)));
+    await comes('a');
+    expect(t3.sent.map(({ card: one }) => one)).toEqual(['b', 'a']);
+    // Where T3 shows no notices the page keeps it for the next look.
+    t3.draws = [];
+    cards = [card('c')];
+    await turn(cards);
+    await comes('c');
+    expect([t3.sent.length, own.shown.size]).toEqual([2, 1]);
+  });
+
+  it('goes to T3 also while the page is in view there, and stands on the page once T3 gives it back', async () => {
     hidden = false;
     await open();
+    for (focused of [false, true]) {
+      own.shown.clear();
+      const one = focused ? 'b' : 'a';
+      await turn([card(one)]);
+      await comes(one);
+      expect(t3.sent.at(-1)).toMatchObject({ title: `Pick ${one}`, card: one });
+      expect(own.shown.size).toBe(0);
+      act(() => t3.givesBack('of-another-window'));
+      expect(own.shown.size).toBe(0);
+      await givesBack();
+      expect(own.shown.size).toBe(1);
+    }
+    // It is not told again.
+    await comes('b');
+    expect(t3.sent).toHaveLength(2);
+  });
+
+  it('goes nowhere while the person has the card itself before their eyes, and to T3 when another program is in front', async () => {
+    cards = [card('a')];
+    [hidden, focused, openCardId] = [false, true, 'a'];
+    await open();
     await comes('a');
-    expect([t3.sent, own.shown.size]).toEqual([[], 1]);
+    expect([t3.sent, own.shown.size]).toEqual([[], 0]);
     await unmountAll();
-    own.shown.clear();
-    hidden = true;
+    [cards, focused, openCardId] = [[card('b')], false, 'b'];
+    await open();
+    await comes('b');
+    expect(t3.sent).toMatchObject([{ card: 'b' }]);
+  });
+
+  it('waits on the page for the next look where T3 shows no notices', async () => {
+    cards = [card('a')];
     t3.draws = [];
     await open();
     await comes('a');

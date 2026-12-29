@@ -78,6 +78,19 @@ describe('The page in the window of T3', () => {
     expect(open).toHaveBeenCalledTimes(1);
   });
 
+  it('hears which notice that window gives back', () => {
+    const { hears } = pageIn(T3);
+    const back = vi.fn();
+    talk.speakToT3();
+    const stop = talk.onNoticeBack(back);
+    hears({ type: 'command-inbox:yours', id: 'one' });
+    for (const id of [undefined, '', 7, 'x'.repeat(501)]) hears({ type: 'command-inbox:yours', id });
+    hears({ type: 'command-inbox:yours', id: 'two' }, 'https://t3code.example');
+    stop();
+    hears({ type: 'command-inbox:yours', id: 'three' });
+    expect(back.mock.calls).toEqual([['one']]);
+  });
+
   it('leaves a press on a name that nobody can read to the browser', () => {
     const { said, listeners } = pageIn(T3);
     talk.speakToT3();

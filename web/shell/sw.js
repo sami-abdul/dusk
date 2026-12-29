@@ -82,9 +82,19 @@ self.addEventListener('push', (event) => {
           requireInteraction: false,
         })
       )
-      .then(() => tellPages({ type: 'ALERT_SHOWN', tag }))
+      .then(() => Promise.all([tellPages({ type: 'ALERT_SHOWN', tag }), tellServer(data.shown)]))
   );
 });
+
+// The page in T3's window waits for this and tells the person itself where it does not come.
+async function tellServer(word) {
+  if (typeof word !== 'string') return;
+  try {
+    await fetch('/api/push/shown', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ word }) });
+  } catch {
+    // Then the person hears of it twice.
+  }
+}
 
 // A page that sent a test says when it came.
 async function tellPages(message) {

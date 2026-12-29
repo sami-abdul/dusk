@@ -34,15 +34,27 @@ Dusk's page SHALL tell T3's window how many requests need the person by today, a
 - **THEN** T3's window hears the new number without a press
 
 ### Requirement: Notices in T3's window
-While the person looks at something else, and nothing else on this computer tells them, Dusk's page SHALL hand T3's window one notice for a request that newly needs them, in the words of its own notice. It SHALL take the notice back once the request is dealt with, on whatever device. Where a browser on the same computer gets Dusk's notifications, or the person works in Dusk there, T3's window SHALL show none. Dusk knows the computer that it runs on, and another one by its address in Tailscale. Where it cannot tell, both MAY tell the person. While Dusk's page is in use in T3's window, no browser on that computer SHALL get a notification of it. Settings SHALL let the person turn the notices of this window off. They SHALL be on from the start.
+Where nothing else on this computer tells the person, Dusk's page SHALL hand T3's window one notice for a request that newly needs them, in the words of its own notice and whatever is in view. Only while the person has the request itself before their eyes SHALL it send none. T3 decides where the notice shows. Dusk's page SHALL show its own only when T3's window gives the notice back with `yours`. It SHALL take the notice back once the request is dealt with, on whatever device. Where a browser on the same computer showed Dusk's notification, or the person works in Dusk there, T3's window SHALL show none. A browser says so to the server itself, by a word that came with the notification and that opens nothing. Where that word does not come within four seconds, T3's window SHALL tell the person: twice is better than never. Dusk knows the computer that it runs on, and another one by its address in Tailscale. Where it cannot tell, both MAY tell the person. While Dusk's page is in use in T3's window, no browser on that computer SHALL get a notification of it. Settings SHALL let the person turn the notices of this window off. They SHALL be on from the start.
 
 #### Scenario: Another page of T3
 - **WHEN** a request comes while a thread is open in T3
 - **THEN** T3's window gets one notice, and "Open" leads to the request
 
+#### Scenario: T3 behind another program
+- **WHEN** a request comes while Dusk's page is open in T3 and another program is in front
+- **THEN** T3's window hears of it and can have the system tell the person
+
+#### Scenario: Dusk's page in front
+- **WHEN** a request comes while the person has Dusk's page in front of them
+- **THEN** T3's window gives the notice back, and the page shows its own
+
 #### Scenario: A browser on the same computer
-- **WHEN** Chrome on this computer gets Dusk's notifications
+- **WHEN** Chrome on this computer shows Dusk's notification
 - **THEN** T3's window shows no notice of the same request
+
+#### Scenario: That browser is closed
+- **WHEN** Chrome on this computer gets Dusk's notifications and is closed
+- **THEN** T3's window tells the person a few seconds later
 
 #### Scenario: Dealt with on the phone
 - **WHEN** the person answers the request on their phone
