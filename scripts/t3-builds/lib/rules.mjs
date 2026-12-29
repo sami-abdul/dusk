@@ -7,14 +7,18 @@
 export const FIRST = '0.1.16';
 /** This many of the newest nightlies have a build. */
 export const NIGHTLIES = 20;
-/** One run makes no more than this. The next one goes on, so a new version never waits behind all the others. */
-export const PER_RUN = 6;
+/** No more than this are under way when a look ends. The next one goes on, so a new version never waits behind all the others. */
+export const PER_LOOK = 6;
+/** So many are built at once. Each run stands in one of these lines, and GitHub lets one of a line go at a time. */
+export const LINES = 4;
 /** A version that went wrong this often waits until what we add changes, or until somebody asks for it. */
 export const TRIES = 3;
 /** From then on it is tried again after so long, since GitHub or npm can have been at fault. One where the entry has no place waits for a change. */
 const REST_MS = 24 * 3_600_000;
 /** What the public directory takes in one listing. */
 const LISTED = 32;
+/** An archive that was replaced stays this long, for whoever read the list a moment ago. */
+const HOLD_MS = 3_600_000;
 
 const VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-nightly\.(\d{8})\.(\d+))?$/;
 export const isVersion = (text) => typeof text === 'string' && VERSION.test(text);
@@ -27,6 +31,15 @@ export function readName(name) {
   const [, t3, n] = new RegExp(`^${SLUG}-for-t3-(.+)-(\\d{1,6})\\.tar\\.gz$`).exec(name) ?? [];
   return isVersion(t3) ? { t3, n: Number(n) } : null;
 }
+
+/** The run of one version is called this at GitHub, and the look finds there what is under way. `t3-build.yml` writes the same. */
+export function readRun(title) {
+  const [, t3, n, line] = /^T3 (\S+), number (\d{1,6}), line ([1-9])$/.exec(title) ?? [];
+  return isVersion(t3) ? { t3, n: Number(n), line: Number(line) } : null;
+}
+
+/** Whether the workflow made a file. Any other is a person's, and none of those is ever taken away. */
+export const isOurs = ({ uploader }) => uploader?.login === 'github-actions[bot]';
 
 /** Sorts the newest first. A stable version is newer than its own nightlies. */
 export function newestFirst(a, b) {
@@ -61,26 +74,35 @@ export function readList(text) {
 const givenUp = (list, version, parts, now) => list.tried.some((one) => one.t3 === version && one.parts === parts && one.count >= TRIES && !(Date.parse(one.again) <= Date.parse(now)));
 
 /**
- * What a run has to do, the most urgent first: the two newest stable versions and the four newest nightlies,
+ * What a look starts, the most urgent first: the two newest stable versions and the four newest nightlies,
  * then the others. `released` are the versions that T3 has published, the newest first. `asked` are those that
- * a person named: they are built in any case.
+ * a person named: they are built in any case. `active` are the runs under way, and no version is built twice at
+ * once. `files` are the names in the release: a number that one of them has is not given again.
  */
-export function whatToBuild({ list, released, parts, now, asked = null }) {
+export function whatToBuild({ list, released, parts, now, asked = null, active = [], files = [] }) {
   const stable = released.filter((version) => !isNightly(version));
   const nightlies = released.filter(isNightly).slice(0, NIGHTLIES);
   const isFirst = new Set([...stable.slice(0, 2), ...nightlies.slice(0, 4)]);
-  const wanted = asked ?? [...stable, ...nightlies]
+  const isActive = (version) => active.some((one) => one.t3 === version);
+  const wanted = asked?.filter((version) => !isActive(version)) ?? [...stable, ...nightlies].filter((version) => !isActive(version))
     .filter((version) => !list.builds.some((one) => one.t3 === version && one.parts === parts) && !givenUp(list, version, parts, now))
-    .sort((a, b) => isFirst.has(b) - isFirst.has(a) || newestFirst(a, b)).slice(0, PER_RUN);
+    .sort((a, b) => isFirst.has(b) - isFirst.has(a) || newestFirst(a, b)).slice(0, Math.max(0, PER_LOOK - active.length));
+  const numbers = (version) => [...list.builds, ...files.map(readName).filter(Boolean)].filter((one) => one.t3 === version).map((one) => one.n);
+  const lines = Array.from({ length: LINES }, (_, i) => active.filter((one) => one.line === i + 1).length);
+  const nextLine = () => {
+    const line = lines.indexOf(Math.min(...lines));
+    lines[line]++;
+    return line + 1;
+  };
   return {
     stay: nightlies,
-    builds: wanted.map((t3) => ({ t3, n: 1 + Math.max(0, ...list.builds.filter((one) => one.t3 === t3).map((one) => one.n)), mac: !isNightly(t3) })),
+    builds: wanted.map((t3) => ({ t3, n: 1 + Math.max(0, ...numbers(t3)), line: nextLine() })),
   };
 }
 
 /** One line of plain text. What a build or T3's window said is a stranger's text, and it goes into an issue. */
 export function plain(text) {
-  const line = String(text ?? '').replace(/\s+/g, ' ').replace(/[^\w .,:;()'"/+-]/g, '').replace(/(https?:\/\/|www\.)\S+/gi, 'an address').replace(/\bGH-(?=\d)/gi, 'GH ').trim();
+  const line = String(text ?? '').replace(/\s+/g, ' ').replace(/[^\w .,:;()'"/+-]/g, '').replace(/\b(?:[a-z][\w+.-]*:\/\/|www\.|(?:mailto|xmpp|tel):)\S+/gi, 'an address').replace(/\bGH-(?=\d)/gi, 'GH ').trim();
   return line.length > 200 ? `${line.slice(0, 197)}...` : line || 'It ended without a word.';
 }
 
@@ -89,7 +111,7 @@ export function plain(text) {
  * the versions that did not, with `why`, and with `misfit` when the entry has no place there.
  */
 export function afterRun(list, { made, failed, stay, parts, now }) {
-  // `stay` is from the start of the run. A nightly that came out since is newer than all of them.
+  // A nightly that came out since `stay` was read is newer than all of them.
   const stays = (version) => !isNightly(version) || stay.includes(version) || !stay.length || newestFirst(version, stay[0]) < 0;
   const isNew = (one) => !list.builds.some((old) => old.t3 === one.t3 && old.n >= one.n);
   const added = made.filter((one) => stays(one.t3) && isNew(one));
@@ -108,19 +130,30 @@ export function afterRun(list, { made, failed, stay, parts, now }) {
   return { format: 1, builds, unfit, tried };
 }
 
-/** The files of the release that may go: archives of ours that neither the list before this run nor the one after it names. */
-export function leftOver(assets, before, after) {
+/** The files of the release that may go: archives of ours that neither the list before this run nor the one after it names, and none whose version got another one just now. */
+export function leftOver(assets, before, after, now = '9999-12-31') {
   const named = new Set([...before.builds, ...after.builds].map((one) => one.file));
-  return assets.filter(({ name, uploader }) => readName(name) && uploader?.login === 'github-actions[bot]' && !named.has(name));
+  const isRecent = (version) => before.builds.some((one) => one.t3 === version && Date.parse(now) - Date.parse(one.made) < HOLD_MS);
+  return assets.filter((one) => isOurs(one) && readName(one.name) && !named.has(one.name) && !isRecent(readName(one.name).t3));
 }
 
-/** What the one issue says, or null when every version has its build. How often each was tried stays out, so the text changes only with the facts. */
+/** What the one issue says, or null when every version has its build. What a stranger's code said stands there as code, so GitHub makes nothing of it. How often each was tried stays out, so the text changes only with the facts. */
 export function issueText(list) {
   const stuck = list.tried.filter((one) => one.count >= TRIES);
   if (!stuck.length) return null;
-  const line = ({ t3, why, since }) => `- **${t3}**, since ${since.slice(0, 10)}${list.builds.some((one) => one.t3 === t3) ? ', the build before stays' : ', no build'}: ${why}`;
+  const line = ({ t3, why, since }) => `- **${t3}**, since ${since.slice(0, 10)}${list.builds.some((one) => one.t3 === t3) ? ', the build before stays' : ', no build'}: \`${why}\``;
   return `The workflow \`t3 builds\` makes no build for these versions of T3 Code now:\n\n${stuck.map(line).join('\n')}\n\nIt tries them again when what we add to T3's interface changes and, unless the entry has no place there, once a day. Or on request:\n\n\`\`\`\ngh workflow run t3-builds.yml -f versions=${stuck[0].t3}\n\`\`\`\n\nThis page is written by the workflow, and it closes it when none is left.`;
 }
+
+/** What the issue says when the list itself is lost. Then nobody knows which archive belongs to which version, so nothing is changed. */
+export const lostText = (why, tag) => `The workflow \`t3 builds\` has stopped and changed nothing in the release \`${tag}\`: ${why}.
+
+That list says which archive is for which version of T3 Code, with its checksum. One of these puts it right, and the next look then goes on by itself:
+
+- Put \`builds.json\` back. The newest run of \`t3 build\` that published has it, in its file \`published\`.
+- Or delete all archives, \`builds.json\` and \`${SLUG}.json\` from the release. Then every version is built again.
+
+This page is written by the workflow, and it closes it when all is well.`;
 
 /** The description for the public directory, by https://t3extensions.com/schema/frontend.json. */
 export function listing(list, { words, repository, owner, addressOf }) {

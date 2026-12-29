@@ -1,14 +1,10 @@
-# Builds T3's interface with Dusk in it for every version of T3, tries each build in T3's real desktop app and
-# puts it into one release of this repository. What it does is in scripts/t3-builds/, with a page of its own.
+# Looks which versions of T3 have no build of T3's interface with Dusk in it, and starts a run of t3-build.yml for
+# each: that one builds, tries and publishes a single version. What both do is in scripts/t3-builds/, with a page
+# of its own.
 #
 # It runs by itself only while the repository variable T3_BUILDS is `on`. Without that somebody can still start
-# it: the builds then stay with the run, as its files, and nothing is published. Off main nothing is published
+# it: the builds then stay with their runs, as files, and nothing is published. Off main nothing is published
 # either way.
-#
-# Building and trying run other people's code, so those jobs have no right, no secret and no cache. Only the
-# last job may write, and it runs nothing of what they made. Logs and files are public.
-#
-# A version that fails does not make the run red: it is in the list, and in one issue.
 name: t3 builds
 run-name: ${{ inputs.versions && format('t3 builds of {0}', inputs.versions) || 't3 builds' }}
 
@@ -19,10 +15,12 @@ on:
     branches: [main]
     # What goes into T3's interface, and how it is built.
     paths:
+      - .github/workflows/t3-build.yml
       - .github/workflows/t3-builds.yml
       - packages/shared/src/brand.ts
       - scripts/inside-t3/**
       - scripts/lib/inside-t3-build.mjs
+      - scripts/lib/inside-t3-models.mjs
       - scripts/lib/inside-t3-pieces.mjs
       - scripts/t3-builds/**
       - web/public/icon-*.png
@@ -35,24 +33,22 @@ on:
 
 permissions: {}
 
-# A run that waits gives way to a newer one, which finds the same work. What a person asked for waits for nobody.
+# A look that waits gives way to a newer one, which finds the same work. What a person asked for waits for nobody.
 concurrency:
   group: t3-builds-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'by-itself' }}
   cancel-in-progress: false
 
 jobs:
+  # It may start other runs, so it runs nothing but our own code and installs nothing.
   look:
     if: github.event.repository.visibility == 'public' && (vars.T3_BUILDS == 'on' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
     permissions:
+      actions: write
       contents: read
-    outputs:
-      plan: ${{ steps.look.outputs.plan }}
-      builds: ${{ steps.look.outputs.builds }}
-      macs: ${{ steps.look.outputs.macs }}
-      mend: ${{ steps.look.outputs.mend }}
+      issues: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,157 +57,9 @@ jobs:
             packages/shared/src
             scripts
             web/public
-      - id: look
+      - name: Look
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          PUBLISHES: ${{ vars.T3_BUILDS == 'on' && github.ref == 'refs/heads/main' }}
           VERSIONS: ${{ inputs.versions }}
         run: node scripts/t3-builds/look.mjs
-
-  build:
-    name: build ${{ matrix.one.t3 }}
-    needs: look
-    if: needs.look.outputs.builds != ''
-    runs-on: ubuntu-26.04
-    timeout-minutes: 25
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      # The tests of each push need machines too.
-      max-parallel: 4
-      matrix:
-        one: ${{ fromJSON(needs.look.outputs.builds) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - name: Build
-        env:
-          VERSION: ${{ matrix.one.t3 }}
-          NUMBER: ${{ matrix.one.n }}
-          COMMIT: ${{ matrix.one.commit }}
-        run: node scripts/t3-builds/build.mjs "$VERSION" "$NUMBER" results "$COMMIT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ always() }}
-        with:
-          name: built-${{ matrix.one.t3 }}
-          path: results
-          compression-level: 0
-          retention-days: 7
-          overwrite: true
-
-  linux:
-    name: try ${{ matrix.one.t3 }} on Linux
-    needs: [look, build]
-    if: ${{ !cancelled() && needs.look.outputs.builds != '' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      max-parallel: 3
-      matrix:
-        one: ${{ fromJSON(needs.look.outputs.builds) }}
-    steps: &try
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        continue-on-error: true
-        with:
-          name: built-${{ matrix.one.t3 }}
-          path: built
-      - name: Try it in T3's app
-        env:
-          VERSION: ${{ matrix.one.t3 }}
-          NUMBER: ${{ matrix.one.n }}
-        run: |
-          npm install --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/tools" playwright-core@1.66.1
-          TOOLS="$RUNNER_TEMP/tools" node scripts/t3-builds/try.mjs "$VERSION" "$NUMBER" built results
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ always() }}
-        with:
-          name: tried-${{ matrix.one.t3 }}-${{ runner.os == 'macOS' && 'mac' || 'linux' }}
-          path: results
-          retention-days: 7
-          overwrite: true
-
-  mac:
-    name: try ${{ matrix.one.t3 }} on a Mac
-    needs: [look, build]
-    if: ${{ !cancelled() && needs.look.outputs.macs != '' }}
-    runs-on: macos-26
-    timeout-minutes: 30
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        one: ${{ fromJSON(needs.look.outputs.macs) }}
-    steps: *try
-
-  # What came of it, on the page of the run, and whether the public directory's own tool takes it.
-  gather:
-    needs: [look, build, linux, mac]
-    if: ${{ !cancelled() && needs.look.outputs.builds != '' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: '{built,tried}-*'
-          path: results
-      - name: Gather
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PLAN: ${{ needs.look.outputs.plan }}
-        run: |
-          npm install --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/tools" t3extensions@0.6.2
-          TOOLS="$RUNNER_TEMP/tools" node scripts/t3-builds/gather.mjs results lists
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ always() }}
-        with:
-          name: lists
-          path: lists
-          retention-days: 7
-          overwrite: true
-
-  publish:
-    needs: [look, build, linux, mac]
-    if: ${{ !cancelled() && (needs.look.outputs.builds != '' || needs.look.outputs.mend != '') && vars.T3_BUILDS == 'on' && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
-    # Two runs that write at once would lose a build of one of them. All that wait get their turn.
-    concurrency:
-      group: t3-builds-publish
-      queue: max
-    permissions:
-      contents: write
-      issues: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: '{built,tried}-*'
-          path: results
-      - name: Publish
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PLAN: ${{ needs.look.outputs.plan }}
-        run: node scripts/t3-builds/publish.mjs results

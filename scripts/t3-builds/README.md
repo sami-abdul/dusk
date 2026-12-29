@@ -1,6 +1,6 @@
 # A ready build for every version of T3 Code
 
-T3's desktop app takes an interface that somebody else built, and it has to be made for exactly the version that runs. T3 brings out up to four versions a day. The workflow `t3 builds` makes the interface with Dusk in it for each of them, tries it in T3's real app and puts it into one release of this repository, so that nobody has to build anything.
+T3's desktop app takes an interface that somebody else built, and it has to be made for exactly the version that runs. T3 brings out up to four versions a day. The workflow `t3 builds` looks which of them lack an interface with Dusk in it, and starts a run of `t3 build` for each. That run makes it for this one version, tries it in T3's real app and puts it into one release of this repository, so that nobody has to build anything.
 
 ```sh
 gh variable set T3_BUILDS --body on                          # switch it on: from now on it runs and publishes by itself
@@ -12,19 +12,21 @@ gh workflow run t3-builds.yml -f versions="stable:3 nightly:10" --ref <branch>  
 
 GitHub stops a workflow that runs by the clock when nobody pushed to the repository for 60 days. `gh workflow enable t3-builds.yml` starts it again.
 
-## What a run does
+## What the runs do
 
 | Step | What | Rights |
 |---|---|---|
-| look | Which versions have no build, or one from before the last change to what we add. Stable ones from 0.1.16 on and the 20 newest nightlies, at most six a run, the newest first. It also sees whether a run broke off while it wrote the lists, which the last step then mends. With nothing to do the run ends here, in seconds. | reads |
-| build | T3's source at the tag, our pieces, T3's own build, and the archive | none |
-| try | T3's real app of that version starts twice, first as it comes and then with the archive. The entry is there, a made-up page answers in it, a thread opens, the window reports no error that T3 alone does not, and the number of requests shows. Stable versions also on a Mac. | none |
+| look, in `t3 builds` | Which versions have no build, or one from before the last change to what we add. Stable ones from 0.1.16 on and the 20 newest nightlies, the newest first. It starts a run for each, never a second one for the same version, and no more once six are under way. It also sees whether a run broke off while it wrote the lists, and starts one that mends them. With nothing to do it ends in seconds. | reads, starts runs |
+| build, in `t3 build` | T3's source at the tag, our pieces, T3's own build, and the archive | none |
+| try | T3's real app of that version starts twice, first as it comes and then with the archive. The entry is there, a made-up page answers in it, a thread opens, the window reports no error that T3 alone does not, and the number of requests shows. After that, stable versions also on a Mac. | none |
 | gather | Both lists as they would be, and an installation with the public directory's own tool | reads |
-| publish | Checks names, sizes and checksums again, then uploads the archives, and after them the lists. Only on `main`, and only while `T3_BUILDS` is `on`. | writes |
+| publish | Asks T3's repository which commit the version is, checks names, sizes and checksums again, then uploads the archive, and after it the lists. Only on `main`, and only while `T3_BUILDS` is `on`. | writes |
 
-Building and trying run other people's code: T3's, and that of a thousand packages. So those machines can change nothing, keep no cache, and what they say about themselves is not believed. The last step runs nothing out of an archive.
+At most four versions are built at once. Each run stands in one of four lines, and GitHub lets one of a line go at a time.
 
-A failure does not make a run red. `gh run view` shows the page of the run with every version, and pictures of T3's window lie with its files.
+Building and trying run other people's code: T3's, and that of a thousand packages. Those machines have no right and no secret. But GitHub gives every machine a token for the files and the caches of its run, and code on it can get at that. So a run makes one version and takes no file of another run: a version can spoil or fake its own build and its own try, and never those of another. No workflow of this repository takes anything out of a cache, which a test checks. The last step runs nothing out of an archive.
+
+A failure does not make a run red. `gh run view` shows the page of the run, and pictures of T3's window lie with its files.
 
 ## What is published
 
@@ -34,9 +36,13 @@ The release has the tag `t3-interface`. It is marked as a trial, so GitHub never
 - `builds.json`: `builds` names each archive with its checksum. `unfit` has the versions without a build, each with one line that says why. `tried` counts what went wrong, for the workflow itself.
 - `dusk.json`: the description for the public directory.
 
-Stable versions stay. Nightlies beyond the newest 20 go, and so does an archive that was replaced, one change of the list later. Files that the workflow did not make are left alone.
+T3's device view has 3D models of iPhones and an iPad, which Apple made. T3's list of their sources says that no license to hand them on has been established. So no build has them, also not one that a person makes on their own computer: `scripts/lib/inside-t3-models.mjs` takes them out, and an archive with a model in it is refused. T3 shows those devices as it shows every other one, flat or in the plain shape that it draws itself.
 
-A version where the entry has no place is given up at once, any other failure after the third time. From then on it gets one more try a day, since GitHub or npm can have been at fault. One issue names them. It is the same one each time, and it closes when none is left. Both are tried again when what we add changes, or on request.
+Stable versions stay. Nightlies beyond the newest 20 go, and so does an archive that was replaced, with the first change of the lists that comes an hour later. A file that a person put there is never deleted. When one stands where a list belongs, it gets another name.
+
+When `builds.json` is gone or cannot be read while archives are there, nothing is built or changed, and the issue says how to put it right. The newest run of `t3 build` that published has the list in its file `published`.
+
+A version where the entry has no place is given up at once, any other failure after the third time. From then on it gets one more try a day, since GitHub or npm can have been at fault. One issue names them, also before anything was ever published. It is the same one each time, and it closes when none is left. Both are tried again when what we add changes, or on request.
 
 ## The public directory
 

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { problemOf, sha256 } from './archive.mjs';
 import { addressOf, OWNER, pictures, REPOSITORY, WORDS } from './names.mjs';
-import { afterRun, listing, nameOf, SLUG } from './rules.mjs';
+import { afterRun, isNightly, listing, nameOf, SLUG } from './rules.mjs';
 
 function answerIn(folder) {
   try {
@@ -14,14 +14,14 @@ function answerIn(folder) {
   }
 }
 
-/** Sorts the versions of the plan into builds that passed everything and those that did not. Whatever is not in the plan is not looked at. */
+/** Sorts the versions of the plan, which is one in a run, into builds that passed everything and those that did not. Whatever is not in the plan is not looked at. */
 export function collect(folder, { builds, parts, dusk }, now) {
   const made = [];
   const failed = [];
-  for (const { t3, n, commit, mac } of builds) {
-    const steps = [`built-${t3}`, `tried-${t3}-linux`, ...(mac ? [`tried-${t3}-mac`] : [])];
+  for (const { t3, n, commit } of builds) {
+    const steps = [`built-${t3}`, `tried-${t3}-linux`, ...(isNightly(t3) ? [] : [`tried-${t3}-mac`])];
     const answers = steps.map((name) => answerIn(path.join(folder, name)));
-    const wrong = answers.find((one) => !one.ok) ?? (answers[0].commit === commit ? undefined : { why: 'It was built from another commit than the one that was planned.' });
+    const wrong = answers.find((one) => !one.ok) ?? (commit && answers[0].commit === commit ? undefined : { why: "It was built from another commit than the one that T3's tag names now." });
     const file = nameOf(t3, n);
     const at = path.join(folder, steps[0], file);
     const isFile = !wrong && fs.lstatSync(at, { throwIfNoEntry: false })?.isFile();

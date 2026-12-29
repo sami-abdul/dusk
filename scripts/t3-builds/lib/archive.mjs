@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { isModel } from '../../lib/inside-t3-models.mjs';
 import { SLUG } from './rules.mjs';
 
 /** The public directory's own tool takes no more than this. */
@@ -11,7 +12,7 @@ const MOST_BYTES = 128 * 1024 * 1024;
 const MOST_UNPACKED = 512 * 1024 * 1024;
 export const OUR_LICENSE = `LICENSE-${SLUG.toUpperCase()}.txt`;
 /** What each archive holds next to the interface. T3's own build writes the first one, with the text of every license. */
-export const PAPERS = ['third-party-licenses.json', 'LICENSE-T3-CODE.txt', OUR_LICENSE, 'ABOUT-THIS-BUILD.txt'];
+export const PAPERS = ['third-party-licenses.json', 'LICENSE-T3-CODE.txt', 'LICENSE-GNU-3.0.txt', OUR_LICENSE, 'ABOUT-THIS-BUILD.txt'];
 
 export const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
@@ -58,7 +59,8 @@ export function problemOf(packed) {
     const name = full.replace(/^\.\//, '').replace(/\/$/, '');
     if (name.startsWith('/') || /[\\\0-\x1f:]/.test(name) || name.split('/').includes('..')) return `${JSON.stringify(full)} is no name for a file`;
     if (names.has(name.toLowerCase())) return `${name} is there twice`;
-    if (/\.map$|(^|\/)\.env/.test(name)) return `${name} has no place in it`;
+    // `companion.json` would tell the entry which address to open. Only the setup on a person's own computer writes it.
+    if (/\.map$|(^|\/)\.env|^companion\.json$/i.test(name) || isModel(name)) return `${name} has no place in it`;
     if (kind === '0') names.add(name.toLowerCase());
     at += 512 + Math.ceil(size / 512) * 512;
   }

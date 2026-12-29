@@ -15,3 +15,10 @@
 
 ## 4. Proof
 - [x] 4.1 Runs on this branch built, tried and packed every stable version since 0.1.16 and the ten newest nightlies.
+
+## 5. After the outside reading
+- [x] 5.1 One version of T3 for each run, started by the look, at most four at once.
+- [x] 5.2 No 3D model in any build, and T3's device view works without them.
+- [x] 5.3 No cache in any workflow.
+- [x] 5.4 A lost list stops everything, and the issue says so.
+- [x] 5.5 Three tries count before the first release, a person's file is never deleted, no address in the issue leads anywhere, and the text of the GPL is in each archive.

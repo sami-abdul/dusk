@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 const REPO = path.resolve(import.meta.dirname, '../../..');
 const lib = (name: string) => import(path.join(REPO, 'scripts/t3-builds/lib', name));
-const { afterRun, candidates, EMPTY, issueText, leftOver, listing, nameOf, newestFirst, plain, readList, readName, versionsIn, whatToBuild } = await lib('rules.mjs');
+const { afterRun, candidates, EMPTY, issueText, leftOver, LINES, listing, nameOf, newestFirst, plain, readList, readName, readRun, versionsIn, whatToBuild } = await lib('rules.mjs');
 const { naming, pack, PAPERS, problemOf, sha256 } = await lib('archive.mjs');
 const { isInOrder, publish } = await lib('publishing.mjs');
 const { addressOf, WORDS } = await lib('names.mjs');
@@ -38,12 +38,12 @@ describe('the versions of T3', () => {
   });
 });
 
-describe('what a run builds', () => {
+describe('what a look starts', () => {
   const nightlies = Array.from({ length: 24 }, (_, i) => nightly(24 - i));
   const released = ['0.1.18', '0.1.17', '0.1.16', ...nightlies];
   const names = (more: object) => whatToBuild({ list: list(), released, parts: 'now', ...more }).builds.map((one: { t3: string }) => one.t3);
 
-  it('begins with two stable versions and four nightlies, and the next run goes on', () => {
+  it('is first two stable versions and four nightlies, and the next look goes on', () => {
     expect(names({})).toEqual([...nightlies.slice(0, 4), '0.1.18', '0.1.17']);
     const there = list({ builds: [...nightlies.slice(0, 4), '0.1.18', '0.1.17'].map((t3) => build(t3)) });
     expect(names({ list: there })).toEqual([...nightlies.slice(4, 10)]);
@@ -58,7 +58,34 @@ describe('what a run builds', () => {
   it('is all of it again when what we add changed, under the next number', () => {
     const old = list({ builds: [build('0.1.18', { parts: 'before', n: 3 }), build(nightlies[0]!)] });
     const { builds } = whatToBuild({ list: old, released: ['0.1.18', nightlies[0]], parts: 'now' });
-    expect(builds).toEqual([{ t3: '0.1.18', n: 4, mac: true }]);
+    expect(builds).toEqual([{ t3: '0.1.18', n: 4, line: 1 }]);
+  });
+
+  it('never has a number that a file in the release has, whoever put it there', () => {
+    const files = ['builds.json', nameOf('0.1.18', 6), nameOf('0.1.17', 9)];
+    expect(whatToBuild({ list: list({ builds: [build('0.1.18', { parts: 'before', n: 3 })] }), released: ['0.1.18'], parts: 'now', files }).builds).toMatchObject([{ n: 7 }]);
+  });
+
+  it('is no version that is under way, not even when a person asks, and no more than six at a time', () => {
+    const active = [{ t3: '0.1.18', n: 1, line: 1 }, { t3: nightlies[0], n: 1, line: 2 }];
+    expect(names({ active })).toEqual([...nightlies.slice(1, 4), '0.1.17']);
+    expect(names({ active, asked: ['0.1.18', '0.1.16'] })).toEqual(['0.1.16']);
+    expect(names({ active: nightlies.slice(0, 9).map((t3) => ({ t3, n: 1, line: 1 })) })).toEqual([]);
+  });
+
+  it('is spread over four lines, the emptiest first, however many a person asks for', () => {
+    const linesOf = (more: object) => whatToBuild({ list: list(), released, parts: 'now', ...more }).builds.map((one: { line: number }) => one.line);
+    expect(linesOf({ asked: released.slice(0, 13) })).toEqual([1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4, 1]);
+    expect(linesOf({ asked: ['0.1.16', '0.1.17'], active: [{ t3: '0.1.18', n: 1, line: 1 }, { t3: nightlies[0], n: 1, line: 3 }] })).toEqual([2, 4]);
+  });
+
+  it('is found again by the name that the workflow gives its run', () => {
+    const workflow = fs.readFileSync(path.join(REPO, '.github/workflows/t3-build.yml'), 'utf8');
+    const [, form, ...inputs] = /format\('([^']+)', inputs\.(\w+), inputs\.(\w+), inputs\.(\w+)\)/.exec(workflow)!;
+    const values: Record<string, string> = { version: nightly(1), number: '12', line: '3' };
+    expect(readRun(form!.replace(/\{(\d)\}/g, (_, i) => values[inputs[i]!]!))).toEqual({ t3: nightly(1), n: 12, line: 3 });
+    expect(readRun('the lists of the t3 builds')).toBeNull();
+    expect(workflow).toContain(`options: [${Array.from({ length: LINES }, (_, i) => `'${i + 1}'`).join(', ')}]`);
   });
 
   it('leaves out a version that went wrong three times, until what we add changes or a person asks', () => {
@@ -144,6 +171,11 @@ describe('the lists after a run', () => {
   it('put no name to call, link or markup of a stranger into the issue', () => {
     expect(plain('Error: `x` <img> @someone [a](https://evil.example/x)\n#12')).toBe('Error: x img someone a(an address 12');
     expect(plain('see www.evil.example/x and GH-12')).toBe('see an address and GH 12');
+    for (const address of ['ftp://evil.example/x', 'mailto:a@b.example', 'xmpp:a@b.example/x', 'ht@tps://evil.example', 'HTTPS://evil.example', 'x+y://evil.example']) expect(plain(`see ${address} now`)).toBe('see an address now');
+    expect(plain('TypeError: x is no function at src/a.ts:12:3')).toBe('TypeError: x is no function at src/a.ts:12:3');
+    // And GitHub makes nothing of what stands there as code.
+    const tried = [{ t3: '0.1.18', parts: 'now', count: 3, why: plain('`_x_ **b** evil.example/x closes #1`'), since: NOW }];
+    expect(issueText(list({ tried }))).toMatch(/^- \*\*0\.1\.18\*\*, since 2026-12-29, no build: `[^`\n]+`$/m);
     expect(plain('')).toBe('It ended without a word.');
     expect(plain('y'.repeat(900)).length).toBe(200);
   });
@@ -198,6 +230,8 @@ describe.skipIf(process.platform !== 'linux')('an archive', () => {
     expect(problemOf(archive({}, { 'assets/out': '/etc/passwd' }))).toContain('neither a file nor a folder');
     expect(problemOf(archive({ 'assets/app-1.js.map': '{}' }))).toContain('has no place in it');
     expect(problemOf(archive({ '.env.local': 'x' }))).toContain('has no place in it');
+    // Models that nobody may hand on, and the address of a person's own computer, which would lead everybody there.
+    for (const name of ['assets/iphone-duo-1.glb', 'assets/a.USDZ', 'assets/a.gltf', 'companion.json']) expect(problemOf(archive({ [name]: '{}' }))).toBe(`${name} has no place in it`);
     const without = (name: string) => {
       const folder = fs.mkdtempSync(path.join(dir, 'less-'));
       for (const one of ['index.html', ...PAPERS]) if (one !== name) fs.writeFileSync(path.join(folder, one), 'x');
@@ -205,6 +239,7 @@ describe.skipIf(process.platform !== 'linux')('an archive', () => {
       return problemOf(fs.readFileSync(path.join(dir, 'less.tar.gz')));
     };
     expect(without('LICENSE-T3-CODE.txt')).toBe('LICENSE-T3-CODE.txt is missing');
+    expect(without('LICENSE-GNU-3.0.txt')).toBe('LICENSE-GNU-3.0.txt is missing');
     expect(without('index.html')).toBe('index.html is missing');
     expect(problemOf(Buffer.from('no archive'))).toBe('it cannot be unpacked');
   });
@@ -256,14 +291,14 @@ describe.skipIf(process.platform !== 'linux')('an archive', () => {
 function madeUpGitHub() {
   type File = { id: number; name: string; bytes: Buffer; state: string; uploader: { login: string } };
   let next = 1;
-  const state = { release: null as null | { id: number }, files: [] as File[], issues: [] as { number: number; state: string; body: string }[], did: [] as string[], stopAt: '' };
+  const state = { release: null as null | { id: number }, files: [] as File[], issues: [] as { number: number; state: string; body: string }[], did: [] as string[], stopAt: '', cutAfter: Infinity };
   const note = (what: string) => {
-    if (state.stopAt && what.startsWith(state.stopAt)) throw new Error('cut off');
+    if ((state.stopAt && what.startsWith(state.stopAt)) || state.did.length === state.cutAfter) throw new Error('cut off');
     state.did.push(what);
   };
   const gh = {
     release: async () => state.release,
-    makeRelease: async () => (state.release = { id: 1 }),
+    makeRelease: async () => { note('release'); return (state.release = { id: 1 }); },
     files: async () => [...state.files],
     read: async ({ id }: File) => state.files.find((one) => one.id === id)!.bytes.toString(),
     upload: async (_: object, name: string, bytes: Buffer) => {
@@ -285,7 +320,7 @@ function madeUpGitHub() {
 }
 
 describe.skipIf(process.platform !== 'linux')('publishing', () => {
-  const planned = (t3: string, n = 1, mac = false) => ({ t3, n, mac, commit: COMMIT });
+  const planned = (t3: string, n = 1) => ({ t3, n, commit: COMMIT });
   const planOf = (...builds: object[]) => ({ parts: 'now', dusk: COMMIT, stay: [nightly(1), nightly(2)], builds });
   let folder = '';
   const leave = (name: string, result: object, files: Record<string, Buffer> = {}) => {
@@ -294,18 +329,18 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     for (const [file, bytes] of Object.entries(files)) fs.writeFileSync(path.join(folder, name, file), bytes);
   };
   const tried = (t3: string, bytes: Buffer, on = 'linux') => leave(`tried-${t3}-${on}`, { ok: true, sha256: sha256(bytes) });
-  const passed = (t3: string, n = 1, bytes = archive(), on = ['linux']) => {
+  const passed = (t3: string, n = 1, bytes = archive(), on = t3.includes('-') ? ['linux'] : ['linux', 'mac']) => {
     leave(`built-${t3}`, { ok: true, commit: COMMIT }, { [nameOf(t3, n)]: bytes });
     for (const one of on) tried(t3, bytes, one);
   };
   beforeEach(() => { folder = fs.mkdtempSync(path.join(dir, 'results-')); });
 
-  it('uploads the archives first and the lists last, and each list is whole before the old one goes', async () => {
+  it('uploads the archives before the lists that name them, and each list is whole before the old one goes', async () => {
     const { gh, state, held, builds } = madeUpGitHub();
-    passed('0.1.18', 1, archive(), ['linux', 'mac']);
-    await publish(gh, folder, planOf(planned('0.1.18', 1, true)), NOW);
+    passed('0.1.18');
+    await publish(gh, folder, planOf(planned('0.1.18')), NOW);
     const file = nameOf('0.1.18', 1);
-    expect(state.did).toEqual([`upload ${file}`, 'upload builds.json.new', 'name builds.json', 'upload dusk.json.new', 'name dusk.json']);
+    expect(state.did).toEqual(['release', 'upload builds.json.new', 'name builds.json', `upload ${file}`, 'upload builds.json.new', 'remove builds.json', 'name builds.json', 'upload dusk.json.new', 'name dusk.json']);
     expect(held()).toEqual(['builds.json', file, 'dusk.json'].sort());
     const [one] = builds().builds;
     const { bytes } = state.files.find(({ name }) => name === file)!;
@@ -313,27 +348,81 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
   });
 
   it('publishes nothing that was not tried, that failed, or that lies about itself', async () => {
-    const { gh, state } = madeUpGitHub();
-    passed('0.1.18');
+    const { gh, state, held, builds } = madeUpGitHub();
+    passed('0.1.18', 1, archive(), ['linux']);
     passed(nightly(1));
     fs.rmSync(path.join(folder, `tried-${nightly(1)}-linux`), { recursive: true });
     passed('0.1.16', 1, Buffer.from('no archive'));
     passed(nightly(2));
     leave(`built-${nightly(2)}`, { ok: true, commit: 'd'.repeat(40) });
     passed('0.2.0');
-    tried('0.2.0', archive({ 'another.js': '' }));
+    tried('0.2.0', archive({ 'another.js': '' }), 'mac');
     // Nobody asked for this one.
     passed('9.9.9');
     leave('built-0.1.17', { ok: false, misfit: true, why: 'The entry has no place: x.' });
-    const { failed } = await publish(gh, folder, planOf(planned('0.1.18', 1, true), planned(nightly(1)), planned('0.1.16'), planned('0.1.17'), planned(nightly(2)), planned('0.2.0')), NOW);
+    const { failed } = await publish(gh, folder, planOf(planned('0.1.18'), planned(nightly(1)), planned('0.1.16'), planned('0.1.17'), planned(nightly(2)), planned('0.2.0')), NOW);
     expect(failed.map((one: { t3: string; why: string }) => [one.t3, one.why])).toEqual([
       ['0.1.18', 'The machine gave no answer.'], [nightly(1), 'The machine gave no answer.'],
       ['0.1.16', 'The archive is not right: it cannot be unpacked.'], ['0.1.17', 'The entry has no place: x.'],
-      [nightly(2), 'It was built from another commit than the one that was planned.'],
+      [nightly(2), "It was built from another commit than the one that T3's tag names now."],
       ['0.2.0', 'The archive is not right: it is not the one that was tried.'],
     ]);
-    expect(state.files).toEqual([]);
+    expect(held()).toEqual(['builds.json']);
+    expect(builds().builds).toEqual([]);
     expect(state.issues).toMatchObject([{ state: 'open', body: expect.stringContaining('**0.1.17**') }]);
+    // T3 took the tag away, and the build names no commit either.
+    leave('built-9.9.9', { ok: true });
+    expect((await publish(gh, folder, planOf({ t3: '9.9.9', n: 1 }), NOW)).failed).toMatchObject([{ t3: '9.9.9', why: expect.stringContaining('another commit') }]);
+  });
+
+  it('counts three tries before anything was ever published, and says it in the issue', async () => {
+    const { gh, state, builds } = madeUpGitHub();
+    leave('built-0.1.18', { ok: false, why: 'It broke.' });
+    const starts = () => whatToBuild({ list: builds(), released: ['0.1.18'], parts: 'now', now: NOW }).builds.length;
+    const left = [];
+    for (let i = 0; i < 3; i++) {
+      await publish(gh, folder, planOf(planned('0.1.18')), NOW);
+      left.push([starts(), state.issues.length]);
+    }
+    expect(left).toEqual([[1, 0], [1, 0], [0, 1]]);
+  });
+
+  it.each([
+    ['is gone', (files: { name: string }[]) => files.filter((one) => one.name !== 'builds.json')],
+    ['cannot be read', (files: { name: string }[]) => files.map((one) => (one.name === 'builds.json' ? { ...one, bytes: Buffer.from('{"format":1,"bui') } : one))],
+  ])('stops when the list %s, changes nothing, says so in the issue, and goes on once it is back', async (why, lose) => {
+    const { gh, state } = madeUpGitHub();
+    passed('0.1.18');
+    await publish(gh, folder, planOf(planned('0.1.18')), NOW);
+    const good = state.files;
+    state.files = lose(good) as typeof good;
+    const lost = [...state.files];
+    state.did.length = 0;
+    passed('0.1.17');
+    expect(await publish(gh, folder, planOf(planned('0.1.17')), NOW)).toMatchObject({ added: [], lost: expect.stringContaining(why) });
+    expect([state.did, state.files]).toEqual([[], lost]);
+    expect(state.issues).toMatchObject([{ state: 'open', body: expect.stringContaining(`\`builds.json\` ${why}`) }]);
+    state.files = good;
+    expect(await isInOrder(gh, state.release, planOf())).toBe(false);
+    await publish(gh, folder, planOf(), NOW);
+    expect(state.issues).toMatchObject([{ state: 'closed' }]);
+    expect(await isInOrder(gh, state.release, planOf())).toBe(true);
+  });
+
+  it('never deletes a file that a person put there', async () => {
+    const { gh, state, held } = madeUpGitHub();
+    passed('0.1.18');
+    await publish(gh, folder, planOf(planned('0.1.18')), NOW);
+    // Somebody put the list back by hand, and a file with the name of the next archive.
+    const person = { login: 'someone' };
+    state.files.find((one) => one.name === 'builds.json')!.uploader = person;
+    for (const [id, name] of [[900, nameOf('0.1.17', 1)], [901, 'dusk.json.new'], [902, nameOf('0.1.16', 1)]] as const) state.files.push({ id, name, bytes: Buffer.from('theirs'), state: 'uploaded', uploader: person });
+    passed('0.1.17');
+    const { failed } = await publish(gh, folder, planOf(planned('0.1.17')), NOW);
+    expect(failed).toMatchObject([{ t3: '0.1.17', why: expect.stringContaining('A person put a file') }]);
+    expect(state.files.filter((one) => one.uploader === person)).toHaveLength(4);
+    expect(held().filter((name) => name.includes('.kept-'))).toEqual([expect.stringMatching(/^builds\.json\.kept-\d+$/), 'dusk.json.new.kept-901']);
+    expect(await isInOrder(gh, state.release, planOf())).toBe(true);
   });
 
   it('keeps the build of another run that ended while this one was at work', async () => {
@@ -368,6 +457,21 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
     for (const { file } of builds().builds) expect(state.files.some((one) => one.name === file)).toBe(true);
   });
 
+  it('goes on after the very first run was cut off, wherever that was, and never takes the list for lost', async () => {
+    passed('0.1.18');
+    const whole = madeUpGitHub();
+    await publish(whole.gh, folder, planOf(planned('0.1.18')), NOW);
+    for (const [at] of whole.state.did.entries()) {
+      const { gh, state, held } = madeUpGitHub();
+      state.cutAfter = at;
+      await expect(publish(gh, folder, planOf(planned('0.1.18')), NOW)).rejects.toThrow('cut off');
+      state.cutAfter = Infinity;
+      expect(await publish(gh, folder, planOf(planned('0.1.18')), '2026-12-29T13:00:00Z')).not.toHaveProperty('lost');
+      expect(held()).toEqual(whole.held());
+      expect(await isInOrder(gh, state.release, planOf())).toBe(true);
+    }
+  });
+
   it('goes on after an upload that broke off and left an empty file', async () => {
     const { gh, state, held } = madeUpGitHub();
     state.release = { id: 1 };
@@ -384,6 +488,13 @@ describe.skipIf(process.platform !== 'linux')('publishing', () => {
       await publish(gh, folder, planOf(planned('0.1.18', n)), `2026-12-29T1${n}:00:00Z`);
     }
     expect(held().filter((name) => readName(name))).toEqual([nameOf('0.1.18', 2), nameOf('0.1.18', 3)]);
+    // Other versions are published minutes later, each by a run of its own.
+    passed('0.1.17');
+    await publish(gh, folder, planOf(planned('0.1.17')), '2026-12-29T13:05:00Z');
+    expect(held()).toContain(nameOf('0.1.18', 2));
+    passed('0.1.16');
+    await publish(gh, folder, planOf(planned('0.1.16')), '2026-12-29T14:05:00Z');
+    expect(held()).not.toContain(nameOf('0.1.18', 2));
   });
 
   it('writes one issue, opens the same one again, and closes it when all is well', async () => {

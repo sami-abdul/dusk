@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Shows what a run built and tried, writes both lists as they would be, and lets the public directory's own tool
+ * Shows what this run built and tried, writes both lists as they would be, and lets the public directory's own tool
  * take the result. It publishes nothing and needs no right:
  *
  *   node scripts/t3-builds/gather.mjs <folder with the results> <folder for the lists>
@@ -11,26 +11,32 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { listNow, ours } from './lib/github.mjs';
+import { ours } from './lib/github.mjs';
 import { addressOf, OWNER, REPOSITORY, WORDS } from './lib/names.mjs';
+import { planNow } from './lib/plan.mjs';
+import { listOf, Lost } from './lib/publishing.mjs';
 import { collect, listsAfter } from './lib/results.mjs';
-import { plain, readList, SLUG } from './lib/rules.mjs';
+import { EMPTY, plain, SLUG } from './lib/rules.mjs';
 
 const [folder, out] = process.argv.slice(2);
-const plan = JSON.parse(process.env.PLAN);
 const LISTING = `${SLUG}.json`;
 const now = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 const gh = ours();
+const before = await listOf(gh, await gh.release()).catch((err) => {
+  if (err instanceof Lost) return EMPTY;
+  throw err;
+});
+const plan = await planNow(before, process.env);
 const results = collect(folder, plan, now);
-const { files } = listsAfter(readList(await listNow(gh, await gh.release())), results, plan, now);
+const { files } = listsAfter(before, results, plan, now);
 fs.mkdirSync(out, { recursive: true });
 for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(out, name), text);
 
 const rows = [
   ...results.made.map((one) => `| ${one.t3} | built, tried, packed | ${(one.bytes / 1e6).toFixed(1)} MB, \`${one.sha256.slice(0, 12)}\` |`),
-  ...results.failed.map((one) => `| ${one.t3} | ${one.misfit ? 'does not fit' : 'failed'} | ${plain(one.why)} |`),
+  ...results.failed.map((one) => `| ${one.t3} | ${one.misfit ? 'does not fit' : 'failed'} | \`${plain(one.why)}\` |`),
 ];
-const lines = [`${results.made.length} of ${plan.builds.length} versions of T3 Code have a tried build.`, '', '| T3 Code | | |', '| --- | --- | --- |', ...rows];
+const lines = ['| T3 Code | | |', '| --- | --- | --- |', ...rows];
 console.log(lines.join('\n'));
 if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join('\n')}\n`);
 

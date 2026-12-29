@@ -59,6 +59,10 @@ How it was built   ${REPOSITORY}/tree/${dusk}/scripts/t3-builds
 
 It needs ${APP} itself, which runs on your computer: ${REPOSITORY}
 
+Not in it: T3 Code's 3D models of iPhones and an iPad, for its view of a device. Apple made them, and
+T3 Code's list of their sources says that no license to hand them on has been established. T3 Code
+shows those devices as every other one: flat, or in the plain shape that it draws itself.
+
 To use it, open View > Use Custom Frontend in T3 Code, give it this folder and press "Trust and Use".
 View > Restore Bundled Frontend brings T3 Code's own interface back at any time.
 
@@ -66,4 +70,6 @@ Licenses
   LICENSE-T3-CODE.txt        T3 Code
   ${OUR_LICENSE}           what was added
   third-party-licenses.json  the packages in this interface, with the text of each license
+  LICENSE-GNU-3.0.txt        what the license of heic-to (LGPL-3.0) refers to. Its source is in
+                             https://www.npmjs.com/package/heic-to
 `;

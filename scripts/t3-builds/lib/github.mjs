@@ -1,5 +1,6 @@
 /** What the workflow asks of GitHub and tells it, for the repository it runs in. */
 import { T3, TAG } from './names.mjs';
+import { isOurs, readRun } from './rules.mjs';
 
 const { GITHUB_API_URL = 'https://api.github.com', GITHUB_REPOSITORY, GITHUB_TOKEN } = process.env;
 
@@ -24,7 +25,8 @@ async function ask(url, { method = 'GET', body, type = 'application/json', accep
 
 const api = async (path, { body, ...more } = {}) => {
   const answer = await ask(`${GITHUB_API_URL}/repos/${path}`, { ...more, body: body && JSON.stringify(body) });
-  return answer && answer.status !== 204 ? answer.json() : null;
+  const text = await answer?.text();
+  return text ? JSON.parse(text) : null;
 };
 
 /** The files of T3's release of a version, or null while there is none. */
@@ -53,13 +55,19 @@ export function ours(repository = GITHUB_REPOSITORY) {
   };
 }
 
+/** The runs that build one version each. */
+const RUNS = `${GITHUB_REPOSITORY}/actions/workflows/t3-build.yml`;
+export const underWay = async (branch) => (await api(`${RUNS}/runs?branch=${encodeURIComponent(branch)}&per_page=100`)).workflow_runs
+  .filter((one) => one.status !== 'completed').map((one) => readRun(one.display_title)).filter(Boolean);
+export const startRun = (branch, inputs) => api(`${RUNS}/dispatches`, { method: 'POST', body: { ref: branch, inputs } });
+
 /** The list in the release as it is now, or null while there is none. */
 export async function listNow(gh, release) {
   if (!release) return null;
   for (let tries = 3; ; tries--) {
     const all = (await gh.files(release.id)).filter((one) => one.state === 'uploaded');
     // A run that ended between taking the old list away and naming the new one leaves only the new one.
-    const file = all.find((one) => one.name === 'builds.json') ?? all.find((one) => one.name === 'builds.json.new');
+    const file = all.find((one) => one.name === 'builds.json') ?? all.find((one) => one.name === 'builds.json.new' && isOurs(one));
     try {
       return file ? await gh.read(file) : null;
     } catch (err) {

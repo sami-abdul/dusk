@@ -2,7 +2,7 @@
 /**
  * Builds T3's interface with ours in it for one version, and packs it:
  *
- *   node scripts/t3-builds/build.mjs <version> <number> <folder for the result> [commit]
+ *   node scripts/t3-builds/build.mjs <version> <number> <folder for the result>
  *
  * This runs T3's build and its packages, so the machine has no right and no secret. What went wrong is in
  * `result.json`, and the program ends well all the same: a version that does not fit is an answer.
@@ -20,7 +20,7 @@ import { naming, OUR_LICENSE, pack, PAPERS, problemOf } from './lib/archive.mjs'
 import { about } from './lib/names.mjs';
 import { isVersion, nameOf, plain } from './lib/rules.mjs';
 
-const [t3, n, out, planned] = process.argv.slice(2);
+const [t3, n, out] = process.argv.slice(2);
 if (!isVersion(t3) || !/^\d+$/.test(n) || !out) throw new Error('Name a version, a number and a folder.');
 fs.mkdirSync(out, { recursive: true });
 const ended = (result) => fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify(result));
@@ -36,14 +36,14 @@ try {
   const git = gitIn(p, env);
   fs.mkdirSync(p.source);
   const commit = await step(`Fetching T3 Code ${t3}`, () => fetchSource(p, `v${t3}`, git));
-  if (planned && planned !== commit) throw new Error('T3 moved the tag of this version while the run was on its way.');
   const seconds = (await git('log', '-1', '--format=%ct')).trim();
   if (!fs.existsSync(path.join(p.source, 'apps/desktop/src/app/DesktopCustomFrontend.ts'))) throw new Misfit('This version takes no interface of your own yet.');
   const misfit = putIn(p.source, wordsFor({ version: t3, commit }));
   if (misfit) throw new Misfit(`The entry has no place: ${misfit}.`);
   const made = await build(p.source, t3, env);
 
-  for (const [from, to] of [[path.join(p.source, 'LICENSE'), 'LICENSE-T3-CODE.txt'], [path.join(CODE, 'LICENSE'), OUR_LICENSE]]) fs.copyFileSync(from, path.join(made, to));
+  const gnu = path.join(import.meta.dirname, 'GNU-3.0.txt');
+  for (const [from, to] of [[path.join(p.source, 'LICENSE'), 'LICENSE-T3-CODE.txt'], [path.join(CODE, 'LICENSE'), OUR_LICENSE], [gnu, 'LICENSE-GNU-3.0.txt']]) fs.copyFileSync(from, path.join(made, to));
   fs.writeFileSync(path.join(made, 'ABOUT-THIS-BUILD.txt'), about({ t3, commit, dusk: process.env.GITHUB_SHA ?? 'main' }));
   const { entries } = JSON.parse(fs.readFileSync(path.join(made, PAPERS[0]), 'utf8'));
   const bare = entries.filter((one) => !one.noticeText?.trim());

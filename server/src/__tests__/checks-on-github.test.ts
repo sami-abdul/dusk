@@ -349,8 +349,8 @@ describe.skipIf(!fs.existsSync(workflowFolder))('the workflows of a public repos
     for (const job of jobsOf(text)) {
       expect(job).toMatch(/^ {4}timeout-minutes: \d+$/m);
       const granted = job.match(/^ {4}permissions:\n((?: {6}.*\n)*)/m)?.[1].trim().split(/\s*\n\s*/) ?? [];
-      // The one job that puts the builds of T3's interface into a release.
-      const publishes = name === 't3-builds.yml' && job.startsWith('publish:') ? ['contents: write', 'issues: write'] : [];
+      // The one job that puts a build of T3's interface into a release, and the one that sees which are missing.
+      const publishes = name === 't3-build.yml' && job.startsWith('publish:') ? ['contents: write', 'issues: write'] : name === 't3-builds.yml' ? ['issues: read'] : [];
       expect(['actions: read', 'contents: read', 'statuses: read', 'statuses: write', 'actions: write', ...publishes]).toEqual(expect.arrayContaining(granted));
       expect(job).not.toMatch(/permissions: \S/);
       // Only a job that installs nothing may write.
@@ -358,14 +358,34 @@ describe.skipIf(!fs.existsSync(workflowFolder))('the workflows of a public repos
     }
   });
 
-  it('t3-builds.yml publishes only on main and only when it was switched on, and gives other people\'s code no rights', () => {
-    const jobs = new Map(jobsOf(workflows.find(([name]) => name === 't3-builds.yml')?.[1] ?? '').map((job) => [job.slice(0, job.indexOf(':')), job]));
+  // Every job can write one, also a job without rights that runs other people's code. Whoever reads it later runs that.
+  it.each(workflows)('%s keeps and takes no cache', (_name, text) => {
+    expect(text).not.toMatch(/actions\/cache|^\s*(?:cache|cache-dependency-path|restore-keys):|package-manager-cache: (?!false$)/m);
+    expect(text.match(/actions\/setup-node@/g)?.length ?? 0).toBe(text.match(/package-manager-cache: false$/gm)?.length ?? 0);
+  });
+
+  const jobsIn = (name: string) => new Map(jobsOf(workflows.find(([file]) => file === name)?.[1] ?? '').map((job) => [job.slice(0, job.indexOf(':')), job]));
+
+  it('t3-builds.yml only looks and starts runs, by itself only when it was switched on', () => {
+    const jobs = jobsIn('t3-builds.yml');
+    expect([...jobs.keys()]).toEqual(['look']);
+    expect(jobs.get('look')).toContain("(vars.T3_BUILDS == 'on' || github.event_name == 'workflow_dispatch')");
+    expect(jobs.get('look')!.match(/^ +(?:- )?run: .*$/gm)?.map((line) => line.trim())).toEqual(['run: node scripts/t3-builds/look.mjs']);
+  });
+
+  it('t3-build.yml makes one version, gives other people\'s code no rights, and publishes only on main and only when it was switched on', () => {
+    const text = workflows.find(([name]) => name === 't3-build.yml')?.[1] ?? '';
+    const jobs = jobsIn('t3-build.yml');
     for (const name of ['build', 'linux', 'mac']) {
       expect(jobs.get(name)).toMatch(/steps:/);
-      expect(jobs.get(name)).not.toMatch(/permissions:|github\.token|actions\/cache/);
+      expect(jobs.get(name)).not.toMatch(/permissions:|github\.token/);
     }
+    // The files of a run can be written by the code it built, so a second version in it, or a file of another run, would be at its mercy.
+    expect(text).not.toMatch(/matrix|run-id:|github-token:/);
     expect(jobs.get('publish')).toContain("vars.T3_BUILDS == 'on' && github.ref == 'refs/heads/main'");
-    expect(jobs.get('look')).toContain("(vars.T3_BUILDS == 'on' || github.event_name == 'workflow_dispatch')");
+    expect(jobs.get('publish')!.match(/^ +(?:- )?run: .*$/gm)?.map((line) => line.trim())).toEqual(['run: node scripts/t3-builds/publish.mjs results published']);
+    expect(text).toMatch(/^ {2}group: t3-build-\$\{\{ inputs\.version && inputs\.line \|\| 'lists' \}\}\n {2}queue: max$/m);
+    expect(text).toContain("options: ['1', '2', '3', '4']");
   });
 
   it.each(workflows.filter(([name]) => ['tests.yml', 'commands.yml'].includes(name)))('%s runs everything unless its look says that nothing is needed', (name, text) => {
