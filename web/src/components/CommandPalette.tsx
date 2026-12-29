@@ -85,6 +85,7 @@ const SCREENS: (Place<'inbox' | 'workstreams' | 'comms' | 'health'> & { icon: ty
 const SETTINGS_PLACES: Place<SettingsPlace>[] = [
   { to: 'alerts', label: 'Alerts', line: 'Where and when you are alerted, and the quiet hours', names: ['notifications', 'quiet hours'], about: 'push' },
   { to: 'signed-in', label: 'Phones and browsers', line: 'Add a phone, or sign one out', names: ['browsers', 'devices'], about: 'signed in out' },
+  { to: 'inside-t3', label: `${BRAND.name} in T3`, line: "Have it in the sidebar of T3's own window", names: [], about: 'extension frontend desktop app' },
   { to: 'groups', label: 'Groups', line: 'Which ones you see', names: ['workspaces', 'contexts'], about: 'show hide' },
   {
     to: 'tidying', label: 'Tidying', line: 'What clears your inbox by itself, how often and with which plan', names: ['automation'],

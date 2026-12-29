@@ -1,0 +1,278 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { InsideT3Here } from '@dusk/shared/types';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp } from '../index.js';
+import type { Look, Said } from '../inside-t3/command.js';
+import { BETTER_MS, FRESH_MS, InsideT3 } from '../inside-t3/index.js';
+
+/* "Dusk in T3" in Settings: what it says, who may press, and when a build goes in place. The command itself is made up here. */
+
+const KEY = 'word';
+let dir = '';
+let now = 0;
+let look: Look;
+/** What the made-up command was asked, without the looks. */
+let asked: string[] = [];
+let fail: Said['stop'] | null = null;
+/** Builds that GitHub has. */
+let offered: { version: string; n: number }[] = [];
+let meta: Map<string, string>;
+let hold: Promise<void> | null = null;
+
+const run = async (args: readonly string[]): Promise<Said> => {
+  if (args[0] === '--look') return { look: structuredClone(look) };
+  asked.push(args.join(' '));
+  await hold;
+  if (fail) return { stop: fail };
+  if (args[0] === '--take-away') Object.assign(look, { ours: false, inPlace: null, fetched: [], newest: [] });
+  else if (args[0] === '--ahead') {
+    look.newest = [...offered];
+    look.fetched = offered.filter((one) => args[1].split(',').includes(one.version));
+  } else {
+    if (!args.includes('--saved')) look.newest = [...offered];
+    const version = args.includes('--version') ? args[args.indexOf('--version') + 1] : look.runs!;
+    const one = look.newest.filter((build) => build.version === version).at(-1);
+    if (!one) return { stop: { why: 'none', words: 'There is none.' } };
+    look.inPlace = { ...one, key: KEY, address: 'http://127.0.0.1:8470' };
+  }
+  return { done: true };
+};
+const store = {
+  getMeta: (key: string) => meta.get(key) ?? null, setMeta: (key: string, value: string) => void meta.set(key, value),
+  deleteMeta: (key: string) => void meta.delete(key), recordAudit: () => ({}) as never,
+};
+const make = (hasApp = true) => new InsideT3({ run, hasApp: () => hasApp, t3DataDir: dir, store, timers: false, now: () => now, busyWaitMs: 5, home: dir });
+const t3Uses = (directory: string | null) => fs.writeFileSync(path.join(dir, 'desktop-settings.json'), JSON.stringify(directory ? { customFrontend: { directory } } : {}));
+const says = (more: object = {}) => ({ app: '0.1.18', next: null, interface: '0.1.18', key: KEY, opened: 1_000, ...more });
+
+beforeEach(() => {
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'inside-')));
+  fs.mkdirSync(path.join(dir, '.dusk-inside-t3/interface'), { recursive: true });
+  now = Date.parse('2026-12-29T12:00:00Z');
+  look = { listing: 'https://example.test/dusk.json', path: path.join(dir, '.dusk-inside-t3/interface'), ours: false, openApps: 1, apps: [], runs: '0.1.18', inPlace: null, fetched: [], newest: [], unfit: [] };
+  asked = [];
+  fail = null;
+  hold = null;
+  offered = [{ version: '0.1.18', n: 1 }];
+  meta = new Map();
+});
+afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+describe('What Settings says', () => {
+  it('goes from nothing over the path to in use, and away again', async () => {
+    t3Uses(null);
+    const inside = make();
+    expect(await inside.state()).toMatchObject({ phase: 'none', path: null, t3: '0.1.18' });
+    let go = () => {};
+    hold = new Promise((resolve) => { go = resolve; });
+    const [first, second] = [inside.setUp(), inside.setUp()];
+    expect((await inside.state()).phase).toBe('getting');
+    go();
+    await Promise.all([first, second]);
+    expect(asked).toEqual(['']);
+    expect(await inside.state()).toMatchObject({ phase: 'ready', path: look.path, version: '0.1.18', problem: null });
+
+    t3Uses(look.path);
+    expect((await inside.state()).phase).toBe('used');
+    await inside.leave(true);
+    expect((await inside.state()).phase).toBe('leaving');
+    expect(asked).not.toContain('--take-away');
+    t3Uses(null);
+    expect(await inside.state()).toMatchObject({ phase: 'none', path: null });
+    expect(asked.filter((one) => one === '--take-away')).toHaveLength(1);
+    expect(meta.size).toBe(0);
+  });
+
+  it('waits for another run of the command, such as one from before Dusk ended without a warning', async () => {
+    const inside = make();
+    fail = { why: 'busy', words: 'Another run works there.' };
+    const press = inside.setUp();
+    await vi.waitFor(() => expect(asked.length).toBeGreaterThan(2));
+    expect(await inside.state()).toMatchObject({ phase: 'getting', problem: null });
+    fail = null;
+    await press;
+    expect(await inside.state()).toMatchObject({ phase: 'ready', problem: null });
+  });
+
+  it('knows an app that nothing but its open window shows', async () => {
+    expect((await make(false).state()).app).toBe(true);
+    look.openApps = 0;
+    expect((await make(false).state()).app).toBe(false);
+  });
+
+  it('believes the window where T3 does not say which interface it uses, and then waits for a second press', async () => {
+    const inside = make();
+    await inside.setUp();
+    expect(await inside.state()).toMatchObject({ phase: 'ready', tells: false });
+    await inside.heard(says());
+    expect((await inside.state()).phase).toBe('used');
+    await inside.leave(true);
+    expect((await inside.state()).phase).toBe('leaving');
+    await inside.takeAway();
+    expect((await inside.state()).phase).toBe('none');
+  });
+
+  it('takes it away at once when T3 never used it, and keeps it when the person changes their mind', async () => {
+    t3Uses(null);
+    const inside = make();
+    await inside.setUp();
+    await inside.leave(true);
+    expect((await inside.state()).phase).toBe('none');
+    await inside.setUp();
+    t3Uses(look.path);
+    await inside.leave(true);
+    await inside.leave(false);
+    expect((await inside.state()).phase).toBe('used');
+  });
+
+  it('says why it did not work, and tries again on a press', async () => {
+    t3Uses(null);
+    const inside = make();
+    fail = { why: 'offline', words: 'This computer does not reach GitHub.' };
+    await inside.setUp();
+    expect(await inside.state()).toMatchObject({ phase: 'none', problem: 'This computer does not reach GitHub.' });
+    fail = null;
+    await inside.setUp();
+    expect(await inside.state()).toMatchObject({ phase: 'ready', problem: null });
+  });
+
+  it('waits for a build that is not there yet, also over a restart, and gets it by itself', async () => {
+    t3Uses(null);
+    offered = [];
+    await make().setUp();
+    const inside = make();
+    expect(await inside.state()).toMatchObject({ phase: 'waiting', problem: null });
+    offered = [{ version: '0.1.18', n: 1 }];
+    await inside.lookAgain();
+    expect((await inside.state()).phase).toBe('ready');
+  });
+
+  it('offers to take over a build of the trial, which nothing keeps in step', async () => {
+    look.ours = true;
+    look.inPlace = { version: '0.1.18', n: null, key: null, address: null };
+    t3Uses(look.path);
+    const inside = make();
+    expect((await inside.state()).phase).toBe('none');
+    await inside.setUp();
+    expect((await inside.state()).phase).toBe('used');
+  });
+});
+
+describe('In step with T3', () => {
+  const inUse = async () => {
+    t3Uses(look.path);
+    const inside = make();
+    await inside.setUp();
+    await inside.heard(says());
+    asked = [];
+    return inside;
+  };
+
+  it('fetches the next one ahead and puts it in place right after T3 opened in it', async () => {
+    const inside = await inUse();
+    offered.push({ version: '0.1.19', n: 1 });
+    await inside.heard(says({ next: '0.1.19', opened: 3_600_000 }));
+    expect(asked).toEqual(['--ahead 0.1.18,0.1.19']);
+    expect(look.inPlace!.version).toBe('0.1.18');
+    asked = [];
+    await inside.heard(says({ app: '0.1.19' }));
+    expect(asked[0]).toBe('--saved --version 0.1.19');
+    expect(look.inPlace!.version).toBe('0.1.19');
+    expect(await inside.state()).toMatchObject({ phase: 'used', t3: '0.1.19', better: null });
+    // The window that T3 loads again for it says so once more, and nothing happens.
+    asked = [];
+    await inside.heard(says({ app: '0.1.19', interface: '0.1.19' }));
+    expect(asked.filter((one) => one.startsWith('--saved'))).toEqual([]);
+  });
+
+  it('changes nothing while somebody works in T3, and then only on a press', async () => {
+    const inside = await inUse();
+    offered.push({ version: '0.1.19', n: 1 });
+    for (const opened of [FRESH_MS + 1, null]) {
+      await inside.heard(says({ app: '0.1.19', opened }));
+      expect(look.inPlace!.version).toBe('0.1.18');
+    }
+    expect(await inside.state()).toMatchObject({ phase: 'used', version: '0.1.18', better: { version: '0.1.19', is: 'here' } });
+    await inside.setUp();
+    expect(await inside.state()).toMatchObject({ version: '0.1.19', better: null });
+  });
+
+  it('puts a newer build for the same version in at the next start of T3', async () => {
+    const inside = await inUse();
+    offered = [{ version: '0.1.18', n: 2 }];
+    now += BETTER_MS;
+    await inside.lookAgain();
+    expect(look.inPlace!.n).toBe(1);
+    expect((await inside.state()).better).toMatchObject({ is: 'here' });
+    await inside.heard(says());
+    expect(look.inPlace!.n).toBe(2);
+  });
+
+  it('says that the next one is still to come, or why it does not fit, and looks again by itself', async () => {
+    const inside = await inUse();
+    await inside.heard(says({ app: '0.1.20' }));
+    expect((await inside.state()).better).toEqual({ version: '0.1.20', is: 'coming', why: null });
+    look.unfit = [{ version: '0.1.20', why: 'The side bar moved.' }];
+    now += 60_000;
+    expect((await inside.state()).better).toEqual({ version: '0.1.20', is: 'unfit', why: 'The side bar moved.' });
+    offered.push({ version: '0.1.20', n: 1 });
+    await inside.lookAgain();
+    expect((await inside.state()).better).toMatchObject({ is: 'here' });
+  });
+
+  it('believes no window that does not know the word, and none while the person wants it gone', async () => {
+    const inside = await inUse();
+    offered.push({ version: '0.1.19', n: 1 });
+    await inside.heard(says({ app: '0.1.19', key: 'another' }));
+    await inside.leave(true);
+    await inside.heard(says({ app: '0.1.19' }));
+    expect(asked).toEqual([]);
+  });
+
+  it('asks GitHub nothing where nobody set it up, or where T3 went back to its own', async () => {
+    const inside = make();
+    await inside.lookAgain();
+    await inside.setUp();
+    asked = [];
+    t3Uses(null);
+    now += BETTER_MS;
+    await inside.lookAgain();
+    expect(asked).toEqual([]);
+  });
+});
+
+describe('Who may press', () => {
+  it('only this computer, and never learns the word', async () => {
+    t3Uses(null);
+    const { app } = await createApp({ dbPath: ':memory:', disableTimer: true, configOverride: { apiToken: 'made-up-token', t3DataDir: dir }, insideT3: { run, hasApp: () => true, t3DataDir: dir } });
+    try {
+      const headers = { host: '127.0.0.1', authorization: 'Bearer made-up-token' };
+      const presses = [
+        ['POST', '/api/inside-t3', undefined], ['POST', '/api/inside-t3/leaving', { leaving: true }], ['DELETE', '/api/inside-t3', undefined], ['POST', '/api/inside-t3/window', says()],
+      ] as const;
+      for (const [method, url, payload] of presses) {
+        // Through a proxy on this computer, as from a phone.
+        const phone = await app.inject({ method, url, payload, headers: { ...headers, 'x-forwarded-for': '100.64.0.9' } });
+        expect([phone.statusCode, url]).toEqual([403, url]);
+        const lan = await app.inject({ method, url, payload, headers, remoteAddress: '192.0.2.9' });
+        expect([lan.statusCode, url]).toEqual([403, url]);
+        const other = await app.inject({ method, url, payload, headers: { ...headers, origin: 'https://example.test' } });
+        expect([other.statusCode, url]).toEqual([403, url]);
+        expect((await app.inject({ method, url, payload, headers: { host: '127.0.0.1' } })).statusCode).toBe(401);
+      }
+      expect(asked).toEqual([]);
+      const far = await app.inject({ url: '/api/inside-t3', headers, remoteAddress: '192.0.2.9' });
+      expect(far.json()).toEqual({ here: false, listing: look.listing });
+
+      expect((await app.inject({ method: 'POST', url: '/api/inside-t3', headers })).statusCode).toBe(202);
+      await expect.poll(async () => (await app.inject({ url: '/api/inside-t3', headers })).json<InsideT3Here>().phase).toBe('ready');
+      expect((await app.inject({ url: '/api/inside-t3', headers })).body).not.toContain(KEY);
+      const window = await app.inject({ method: 'POST', url: '/api/inside-t3/window', headers, payload: says({ app: 'x'.repeat(200), opened: 'soon' }) });
+      expect([window.statusCode, window.body]).toEqual([204, '']);
+    } finally {
+      await app.close();
+    }
+  });
+});

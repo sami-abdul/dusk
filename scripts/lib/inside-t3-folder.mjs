@@ -6,6 +6,8 @@ import { Stop } from './talk.mjs';
 import { readJson } from './versions.mjs';
 
 const ELSEWHERE = 'Name an empty or a new folder with --folder.';
+/** A line that ends with that advice. `short` is for a screen, where nobody can type an option. */
+const elsewhere = (line, instead) => Object.assign(new Stop(`${line} ${ELSEWHERE}`), { short: `${line} ${instead}` });
 /** Finder leaves this in a folder that a person only looked at. */
 const NOBODYS = '.DS_Store';
 const there = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
@@ -16,6 +18,8 @@ export function placesIn(folder) {
   return {
     folder, mark: at('.made-by-inside-t3'), lock: at('.running'), source: at('source'), ready: at('interface'), old: at('interface.old'),
     packages: at('packages'), receipt: at('made.json'), next: at('made.json.new'), log: at('last-build.log'),
+    // Ready builds as they were fetched, and one that is being unpacked. What a run that was cut off left in there goes.
+    archives: at('archives'), unpacked: at('interface.new'),
   };
 }
 
@@ -33,10 +37,10 @@ export function claim(p) {
   try {
     fs.mkdirSync(p.folder, { recursive: true });
   } catch (err) {
-    throw new Stop(`${p.folder} cannot be made: ${err.message}. ${ELSEWHERE}`);
+    throw elsewhere(`${p.folder} cannot be made: ${err.message}.`, 'Put that right, then try again.');
   }
   checkRights(p);
-  if (fs.readdirSync(p.folder).some((name) => name !== NOBODYS)) throw new Stop(`${p.folder} has other files in it. ${ELSEWHERE}`);
+  if (fs.readdirSync(p.folder).some((name) => name !== NOBODYS)) throw elsewhere(`${p.folder} has other files in it.`, 'Move them away, then try again.');
   fs.writeFileSync(p.mark, '');
 }
 
@@ -44,7 +48,7 @@ function checkRights({ folder }) {
   try {
     fs.accessSync(folder, fs.constants.W_OK);
   } catch {
-    throw new Stop(`You cannot write to ${folder}. ${ELSEWHERE}`);
+    throw elsewhere(`You cannot write to ${folder}.`, 'Put that right, then try again.');
   }
 }
 
@@ -63,10 +67,12 @@ export async function alone(p, work) {
   const lock = new DatabaseSync(p.lock);
   try {
     try {
+      // A short run, such as one that only looks, is waited for.
+      lock.exec('PRAGMA busy_timeout = 1500');
       lock.exec('BEGIN EXCLUSIVE');
     } catch (err) {
       if (!/locked/.test(err.message)) throw err;
-      throw new Stop(`Another run of this command builds in ${p.folder}. Nothing was changed. Wait until it is done.`);
+      throw Object.assign(new Stop(`Another run of this command works in ${p.folder}. Nothing was changed. Wait until it is done.`), { why: 'busy' });
     }
     return await work();
   } finally {
@@ -88,7 +94,7 @@ export const buildIn = (p) => (fs.existsSync(path.join(p.ready, 'index.html')) ?
 const filesIn = (folder) => (there(folder) ? fs.readdirSync(folder, { recursive: true, withFileTypes: true }) : [])
   .filter((one) => !one.isDirectory() && one.name !== NOBODYS).map((one) => path.relative(folder, path.join(one.parentPath, one.name)));
 
-const stopFor = (file) => new Stop(`${file} is not from this command, and a new build would remove it. Nothing was built. Move it away, or name another folder with --folder.`);
+const stopFor = (file) => new Stop(`${file} is not from this command, and this would remove it. Nothing was changed. Move it away, or name another folder with --folder.`);
 
 /** Stops when a file of someone else is among the builds. The receipt names what came with this one and with the one before. */
 export function checkBuilds(p) {
@@ -157,5 +163,23 @@ export function publish(p, made, about) {
     fs.rmSync(p.old, { recursive: true, force: true });
   } catch {
     // The new build is in place. The next run removes the rest.
+  }
+}
+
+/** Removes all that the command made, and the folder when nothing else is in it. A file of someone else stops it before. Gives back whether the folder is gone. */
+export async function takeAway(p, checkTheSource) {
+  await alone(p, async () => {
+    settle(p);
+    checkBuilds(p);
+    if (there(p.source)) await checkTheSource();
+    // The receipt last: until then another run knows whose files these are.
+    for (const file of [p.old, p.unpacked, p.ready, p.archives, p.source, p.packages, p.log, p.next, p.receipt]) fs.rmSync(file, { recursive: true, force: true });
+  });
+  for (const file of [p.lock, `${p.lock}-journal`, p.mark, path.join(p.folder, NOBODYS)]) fs.rmSync(file, { force: true });
+  try {
+    fs.rmdirSync(p.folder);
+    return true;
+  } catch {
+    return false;
   }
 }

@@ -33,6 +33,9 @@ import type { LookDeps } from './look/looker.js';
 import { stepSchema, stepValidator } from './look/question.js';
 import { threadPlace, type ThreadSource } from './look/thread.js';
 import { PlanAtOnce, type NotAsked } from './services/ask-at-once.js';
+import { InsideT3, type InsideT3Deps } from './inside-t3/index.js';
+import { commandOf as insideT3Command } from './inside-t3/command.js';
+import { registerInsideT3Routes } from './inside-t3/routes.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import { SIGN_IN_ANSWERS } from './t3-host/sign-ins.js';
 import type { ThreadRead } from './t3-host/thread-read.js';
@@ -97,7 +100,7 @@ import { CLOSE_LIMIT_MS, createRestarter, registerRestartRoutes, type RestartPro
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
 import { localHistoryState, stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
-import { t3InstallState, t3StartLine, withoutT3 } from './adapters/t3-install.js';
+import { t3AppInstalled, t3InstallState, t3StartLine, withoutT3 } from './adapters/t3-install.js';
 import {
   DISPATCH_MATCH_MS,
   checkLiveT3ThreadAskState,
@@ -861,6 +864,8 @@ export async function createApp(opts?: {
   whatsapp?: WhatsAppMacOptions & { macos?: MacOs };
   /** The process a restart from the page starts again. Tests replace parts of it. */
   restart?: { root?: string; process?: Partial<RestartProcess> };
+  /** Stands in for the command that puts Dusk into T3's window, and for T3's app. */
+  insideT3?: Partial<InsideT3Deps>;
   linkedAccounts?: LinkedAccountsOptions;
   /** Reads what the person writes to an agent, in place of the picked plan. */
   readAnswer?: ReadAnswer;
@@ -2755,6 +2760,13 @@ export async function createApp(opts?: {
   });
 
   registerRestartRoutes(app, createRestarter({ close: () => app.close(), root: REPO_ROOT, ...opts?.restart }));
+
+  const insideCommand = insideT3Command(REPO_ROOT, config);
+  const insideT3 = new InsideT3({
+    run: insideCommand.run, hasApp: () => t3AppInstalled(), t3DataDir: config.t3DataDir, store, timers: !opts?.disableTimer, ...opts?.insideT3,
+  });
+  registerInsideT3Routes(app, insideT3);
+  app.addHook('onReady', async () => insideT3.start());
 
   const trackerWorkstreams = registerTrackerWorkstreamsRoutes(app, {
     config, contexts, workspaceForRepo: repo => matchWorkspace(config, repo),
@@ -7260,6 +7272,8 @@ export async function createApp(opts?: {
     pages.close({ updating: isBeingUpdated(folderOf(REPO_ROOT)) });
     // A press that waits for Tailscale holds its connection open.
     ownAddress.close();
+    insideT3.close();
+    await insideCommand.close();
     if (syncInterval) clearInterval(syncInterval);
     if (fastWatchInterval) {
       clearInterval(fastWatchInterval);

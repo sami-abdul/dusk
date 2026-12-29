@@ -1,0 +1,240 @@
+/** The ready builds of T3's interface: the list of them, the download, and unpacking one safely. */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import zlib from 'node:zlib';
+import { megabytes } from './make.mjs';
+import { APP, REPOSITORY } from './product.mjs';
+import { Stop, stopped } from './talk.mjs';
+import { readJson, writeWhole } from './versions.mjs';
+
+/** Where they are. A test and a trial serve their own. */
+const FROM = process.env.COMMAND_INBOX_T3_BUILDS || `${REPOSITORY}/releases/download/t3-interface`;
+const LIST = 'builds.json';
+/** The listing for the public directory, for a computer that this app does not run on. */
+export const LISTING = `${FROM}/dusk.json`;
+/** An answer that brings nothing new for this long is dead. */
+const SILENT_MS = 30_000;
+/** While a new list takes the place of the one before, GitHub has none for a moment. */
+const LIST_AGAIN_MS = 4_000;
+/** Far more than a build needs. What is larger is none. */
+const MOST = { list: 5e6, packed: 200e6, unpacked: 1e9, files: 20_000 };
+/** What a build needs on the disk for each byte of its archive, at most. */
+const GROWS = 8;
+
+export const isVersion = (word) => typeof word === 'string' && word.length < 80 && /^\d+\.\d+\.\d+(-[\w.]+)?$/.test(word);
+
+/** Ends the command with a reason that Settings knows: `none`, `unfit`, `offline`, `disk` or `bad`. */
+export const stopFor = (why, line) => Object.assign(new Stop(line), { why });
+
+const isBuild = (one) => isVersion(one?.t3) && Number.isSafeInteger(one.n) && one.n > 0 && one.file === `dusk-for-t3-${one.t3}-${one.n}.tar.gz`
+  && /^[a-f0-9]{64}$/.test(one.sha256) && Number.isSafeInteger(one.bytes) && one.bytes > 0 && one.bytes <= MOST.packed;
+
+/** Only what is written as agreed. The rest is left alone, also what a later format adds to a build. */
+function readList(list) {
+  if (list?.format !== 1 || !Array.isArray(list.builds)) return null;
+  const unfit = Array.isArray(list.unfit) ? list.unfit.filter((one) => isVersion(one?.t3) && typeof one.why === 'string') : [];
+  return { builds: list.builds.filter(isBuild), unfit };
+}
+
+/** The list as it was fetched last, or null. */
+export const savedList = (p) => readList(readJson(path.join(p.archives, LIST)));
+
+/** The newest build for exactly this version, or undefined. */
+export const newestFor = (list, version) => list?.builds.filter((one) => one.t3 === version).sort((a, b) => b.n - a.n)[0];
+
+const reasonOf = (err) => {
+  const code = err.cause?.code ?? err.code;
+  if (/ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH/.test(code)) return 'This computer does not reach GitHub. Check the internet connection.';
+  if (/CERT|SELF_SIGNED|ISSUER/.test(code)) return 'Something between this computer and GitHub shows a certificate that Node.js does not trust.';
+  return `The download from GitHub broke off${code ? ` (${code})` : ''}.`;
+};
+
+/** Asks for one file and hands over its parts as they come. */
+async function fetchFile(name, most, take) {
+  const quiet = new AbortController();
+  let clock;
+  const alive = () => {
+    clearTimeout(clock);
+    clock = setTimeout(() => quiet.abort(Object.assign(new Error('silent'), { code: 'no answer' })), SILENT_MS);
+  };
+  try {
+    alive();
+    const answer = await fetch(`${FROM}/${name}`, { signal: AbortSignal.any([stopped, quiet.signal]), headers: { 'cache-control': 'no-cache' } });
+    if (answer.status === 404) throw stopFor('none', `There are no ready builds of T3 Code's interface at ${FROM} now.`);
+    if (!answer.ok) throw stopFor('offline', `GitHub does not hand it out now (${answer.status}).`);
+    let had = 0;
+    for await (const part of answer.body) {
+      alive();
+      had += part.length;
+      if (had > most) throw stopFor('bad', `${name} is larger than it says. It was not used.`);
+      take(part, had);
+    }
+    return had;
+  } catch (err) {
+    if (stopped.aborted) throw stopped.reason;
+    if (err instanceof Stop || err.code === 'ENOSPC') throw err;
+    throw stopFor('offline', reasonOf(quiet.signal.aborted ? quiet.signal.reason : err));
+  } finally {
+    clearTimeout(clock);
+  }
+}
+
+/** The list as it is now. It is kept, so that a fetched build can go in place without the network. */
+export async function fetchList(p) {
+  let parts = [];
+  const take = (part) => parts.push(part);
+  await fetchFile(LIST, MOST.list, take).catch(async (err) => {
+    if (err.why !== 'none') throw err;
+    parts = [];
+    await delay(LIST_AGAIN_MS, undefined, { signal: stopped }).catch(() => { throw stopped.reason; });
+    await fetchFile(LIST, MOST.list, take);
+  });
+  let list = null;
+  try {
+    list = JSON.parse(Buffer.concat(parts).toString('utf8'));
+  } catch {
+    // A page of some proxy, for example. The line below says so.
+  }
+  const read = readList(list);
+  if (!read) throw stopFor('bad', list?.format > 1 ? `This ${APP} is too old for the list of builds. Update it first.` : 'GitHub sent something else than the list of builds.');
+  writeWhole(path.join(p.archives, LIST), JSON.stringify(list));
+  return read;
+}
+
+/** Why there is no build for a version, in the words of whoever tried to make it when there are some. */
+export function noneFor(list, version) {
+  const why = list.unfit.find((one) => one.t3 === version)?.why.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 200);
+  return why ? stopFor('unfit', `${APP} does not fit T3 Code ${version} yet: ${why}`) : stopFor('none', `There is no ready build for T3 Code ${version} yet.`);
+}
+
+const sumOf = (file) => {
+  const sum = crypto.createHash('sha256');
+  const open = fs.openSync(file, 'r');
+  try {
+    const part = Buffer.allocUnsafe(1 << 20);
+    for (let count; (count = fs.readSync(open, part)) > 0;) sum.update(part.subarray(0, count));
+  } finally {
+    fs.closeSync(open);
+  }
+  return sum.digest('hex');
+};
+
+const archiveOf = (p, one) => path.join(p.archives, one.file);
+
+/** Whether the archive is here, whole. */
+export function isHere(p, one) {
+  const file = archiveOf(p, one);
+  return fs.statSync(file, { throwIfNoEntry: false })?.size === one.bytes && sumOf(file) === one.sha256;
+}
+
+/** Fetches an archive unless it is here. `tell` hears how far it is. */
+export async function fetchBuild(p, one, tell) {
+  if (isHere(p, one)) return;
+  const { bavail, bsize } = fs.statfsSync(p.folder);
+  const needed = one.bytes * GROWS;
+  if (bavail * bsize < needed) throw stopFor('disk', `The disk is almost full: ${megabytes(bavail * bsize)} free, and this needs ${megabytes(needed)}.`);
+  const part = `${archiveOf(p, one)}.part`;
+  const open = fs.openSync(part, 'w');
+  const sum = crypto.createHash('sha256');
+  try {
+    const had = await fetchFile(one.file, one.bytes, (bytes, done) => {
+      fs.writeSync(open, bytes);
+      sum.update(bytes);
+      tell(done, one.bytes);
+    });
+    if (had !== one.bytes || sum.digest('hex') !== one.sha256) throw stopFor('bad', 'The download is not what the list of builds says. It was not used.');
+    fs.fsyncSync(open);
+    fs.closeSync(open);
+    fs.renameSync(part, archiveOf(p, one));
+  } catch (err) {
+    try {
+      fs.closeSync(open);
+    } catch {
+      // It was closed above.
+    }
+    fs.rmSync(part, { force: true });
+    throw err;
+  }
+}
+
+/** Removes every archive but the ones named. */
+export function keepOnly(p, builds) {
+  const stay = new Set([LIST, ...builds.filter(Boolean).map((one) => one.file)]);
+  for (const name of fs.readdirSync(p.archives)) if (/^dusk-for-t3-.*\.tar\.gz(\.part)?$/.test(name) && !stay.has(name)) fs.rmSync(path.join(p.archives, name), { force: true });
+}
+
+// ---- Unpacking ----
+
+const BLOCK = 512;
+const text = (bytes) => bytes.subarray(0, bytes.indexOf(0) < 0 ? bytes.length : bytes.indexOf(0)).toString('utf8');
+
+/** The `path` of a pax header: lines of "length name=value". */
+function paxPath(bytes) {
+  for (let at = 0; at < bytes.length;) {
+    const space = bytes.indexOf(0x20, at);
+    const length = Number(bytes.subarray(at, space).toString());
+    if (space < 0 || !Number.isSafeInteger(length) || length <= space - at + 1) break;
+    const line = bytes.subarray(space + 1, at + length - 1).toString('utf8');
+    if (line.startsWith('path=')) return line.slice(5);
+    at += length;
+  }
+  return null;
+}
+
+/** The files of an archive, each with its name and its bytes. Anything but plain files and folders ends it. */
+export function* filesOf(archive) {
+  const bad = (why) => stopFor('bad', `The archive holds ${why}. It was not used.`);
+  let bytes;
+  try {
+    bytes = zlib.gunzipSync(archive, { maxOutputLength: MOST.unpacked });
+  } catch {
+    throw stopFor('bad', 'The archive cannot be unpacked. It was not used.');
+  }
+  let long = null;
+  let count = 0;
+  for (let at = 0; at + BLOCK <= bytes.length;) {
+    const head = bytes.subarray(at, at + BLOCK);
+    if (head.every((byte) => byte === 0)) return;
+    const sum = head.reduce((all, byte, index) => all + (index >= 148 && index < 156 ? 0x20 : byte), 0);
+    if (parseInt(text(head.subarray(148, 156)), 8) !== sum) throw bad('a damaged entry');
+    const size = Number.parseInt(text(head.subarray(124, 136)).trim() || '0', 8);
+    const body = bytes.subarray(at + BLOCK, at + BLOCK + size);
+    if (!(size >= 0) || body.length !== size) throw bad('a file that is cut off');
+    at += BLOCK + Math.ceil(size / BLOCK) * BLOCK;
+    const kind = String.fromCharCode(head[156] || 0x30);
+    if (kind === 'g') continue;
+    if (kind === 'x') {
+      long = paxPath(body) ?? long;
+      continue;
+    }
+    if (kind === 'L') {
+      long = text(body);
+      continue;
+    }
+    const before = text(head.subarray(257, 263)) === 'ustar' ? text(head.subarray(345, 500)) : '';
+    const name = (long ?? [before, text(head.subarray(0, 100))].filter(Boolean).join('/')).replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+    long = null;
+    if (kind !== '0' && kind !== '5') throw bad(`something that is no plain file or folder: ${JSON.stringify(name.slice(0, 80))}`);
+    if (kind === '5' && ['', '.'].includes(name)) continue;
+    if (/[\u0000-\u001f\\]/.test(name) || name.split('/').some((part) => ['', '.', '..'].includes(part))) throw bad(`a path that leads outside: ${JSON.stringify(name.slice(0, 80))}`);
+    if (++count > MOST.files) throw bad('too many files');
+    if (kind === '0') yield { name, body };
+  }
+  throw bad('no end');
+}
+
+/** Unpacks an archive that was checked into a new folder. Nothing of an earlier try is in it. */
+export function unpack(p, one) {
+  fs.rmSync(p.unpacked, { recursive: true, force: true });
+  fs.mkdirSync(p.unpacked);
+  for (const { name, body } of filesOf(fs.readFileSync(archiveOf(p, one)))) {
+    const file = path.join(p.unpacked, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    // Never over a file that is there: two names can be one where the disk does not tell large letters from small ones.
+    fs.writeFileSync(file, body, { flag: 'wx' });
+  }
+  if (!fs.existsSync(path.join(p.unpacked, 'index.html'))) throw stopFor('bad', 'The archive holds no index.html. It was not used.');
+  return p.unpacked;
+}

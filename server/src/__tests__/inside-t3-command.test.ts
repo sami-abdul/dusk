@@ -29,7 +29,7 @@ const env = () => ({
 });
 /** Runs the command to its end. One that takes too long is told to stop, as a person stops it, and ends its helpers. */
 const start = (args: string[], more: Record<string, string> = {}, timeout = limit) => {
-  const ended = spawnSync('sh', [path.join(REPO, 'scripts/inside-t3.sh'), ...args], { encoding: 'utf8', env: { ...env(), ...more }, timeout });
+  const ended = spawnSync('sh', [path.join(REPO, 'scripts/inside-t3.sh'), '--build', ...args], { encoding: 'utf8', env: { ...env(), ...more }, timeout });
   if (ended.error) throw ended.error;
   return ended;
 };
@@ -173,8 +173,7 @@ if [ -e ${dir}/hold ]; then touch ${dir}/held; while [ -e ${dir}/hold ]; do slee
   it('puts the address of the inbox beside the interface', () => {
     setUp();
     expect(build('0.1.18', { COMMAND_INBOX_PORT: '8471' }).stderr).toBe('');
-    expect(JSON.parse(read('made/interface/companion.json'))).toEqual({ address: 'http://127.0.0.1:8471' });
-    expect(build('0.1.18', { COMMAND_INBOX_HOST: '100.101.102.103', COMMAND_INBOX_PORT: '8470' }).stdout).toContain('listens at http://100.101.102.103:8470 alone');
+    expect(JSON.parse(read('made/interface/companion.json'))).toEqual({ address: 'http://127.0.0.1:8471', key: expect.stringMatching(/^[0-9a-f]{32}$/) });
   }, 30_000);
 
   const built = () => [read('made/interface/index.html'), JSON.parse(read('made/made.json')).version];
@@ -218,10 +217,10 @@ if [ -e ${dir}/hold ]; then touch ${dir}/held; while [ -e ${dir}/hold ]; do slee
   it('builds once at a time, and says so to a second run', async () => {
     setUp();
     put('hold', '');
-    const first = spawn('sh', [path.join(REPO, 'scripts/inside-t3.sh'), ...wanted('0.1.18')], { env: env(), stdio: 'ignore', timeout: limit });
+    const first = spawn('sh', [path.join(REPO, 'scripts/inside-t3.sh'), '--build', ...wanted('0.1.18')], { env: env(), stdio: 'ignore', timeout: limit });
     const ended = new Promise((resolve) => first.on('close', resolve));
     await vi.waitFor(() => expect(fs.existsSync(path.join(dir, 'held'))).toBe(true), 10_000);
-    expect(build('0.1.19').stderr).toContain('Another run of this command builds in');
+    expect(build('0.1.19').stderr).toContain('Another run of this command works in');
     fs.rmSync(path.join(dir, 'hold'));
     expect(await ended).toBe(0);
     expect(built()).toEqual(['0.1.18', '0.1.18']);
