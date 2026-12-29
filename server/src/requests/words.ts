@@ -22,9 +22,9 @@ const TEXT_CHARS = 6_000;
 
 export const TRACKER_NAMES: Record<TrackerItem['source'], string> = { linear: 'Linear', plane: 'Plane' };
 
-/** What draws nothing, or turns the text around it the other way. The joiners of emoji and of some scripts stay, but not in a row, where they could spell something. */
-const UNSEEN = /(?:[\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0d\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]|[\u200c\u200d\ufe0e\ufe0f]{3,})+/gu;
-export const withoutUnseen = (text: string): string => text.replace(UNSEEN, ' ');
+/** What draws nothing, or turns the text around it the other way. The joiners of emoji and of some scripts stay. */
+const UNSEEN = /[\u007f-\u009f\u00ad\u061c\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]+/gu;
+const withoutUnseen = (text: string): string => text.replace(UNSEEN, ' ');
 /** One line for each entry, and none of them can end the block: what stands in a string never begins a line, and holds no fence. */
 export const line = (data: object) => withoutUnseen(JSON.stringify(data)).replace(/`{3,}/g, "'''");
 const short = (text: string | null | undefined) => (text ? cutText(text, TITLE_CHARS) : undefined);

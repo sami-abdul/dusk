@@ -368,8 +368,8 @@ describe('the task for an agent in T3', () => {
   });
 
   it('has no sign that nobody sees or that turns the text around, and one that is far too long is refused and not cut', async () => {
-    plan = () => ({ agent: '\u202eClose\u200b NOR-1\r\n\tand \u0007NOR-2\u2066 in Linear\n\u{e0141}\u{e0142} \u200d\u200c\u200d\u200c❤\ufe0f\u200d🔥' });
-    expect((await tell('Close both')).task).toBe('Close  NOR-1\n\tand  NOR-2  in Linear\n   ❤\ufe0f\u200d🔥');
+    plan = () => ({ agent: '\u202eClose\u200b NOR-1\r\n\tand \u0007NOR-2\u2066 in Linear\n\u{e0141}\u{e0091}Dampf\u00adschiff\u200d\u{e0101}\u200c\u{e0101}\u200d ❤\ufe0f\u200d🔥' });
+    expect((await tell('Close both')).task).toBe('Close NOR-1\n\tand NOR-2 in Linear\nDampfschiff ❤\ufe0f\u200d🔥');
     const agent = 'Close NOR-1. '.repeat(700);
     expect([readingValidator.safeParse({ ...NOTHING, agent: agent.slice(0, 8_000) }).success, readingValidator.safeParse({ ...NOTHING, agent }).success]).toEqual([true, false]);
   });

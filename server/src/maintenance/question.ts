@@ -1,7 +1,6 @@
 import { MAINTENANCE_THINGS, MAINTENANCE_WORDS_MAX } from '@dusk/shared';
 import { z } from 'zod';
 import { clockAt, momentAhead, standsIn, wallClock } from '../person-words.js';
-import { withoutUnseen } from '../requests/words.js';
 import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema } from '../services/automation-llm.js';
 import type { MaintenanceDoor, MaintenanceThing } from '../types.js';
 import type { Named, Wanted } from './hand.js';
@@ -168,8 +167,10 @@ function doorTo({ kind, id, within }: Named): MaintenanceDoor | null {
   return within ? { kind: 'workstream', id: within } : null;
 }
 
-/** A task with all its lines and letters. Only what nobody sees on the page is taken out, so nothing goes along unread. */
-const taskOf = (text: string) => withoutUnseen(text.replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/[\0-\x08\v-\x1f]/g, ' ')).trim();
+/** What draws nothing on a page. The joiners and the selectors of emoji are needed by some scripts, but in a row they could spell something. */
+const DRAWS_NOTHING = /[\0-\x08\v-\x1f\x7f-\x9f\ufff9-\ufffb]|(?![\u200c\u200d\ufe0e\ufe0f])\p{Default_Ignorable_Code_Point}/gu;
+/** A task with all its lines and letters. Only what nobody sees is taken out, so nothing goes along unread. */
+const taskOf = (text: string) => text.replace(/\r\n?|[\x85\u2028\u2029]/g, '\n').replace(DRAWS_NOTHING, '').replace(/[\u200c\u200d\ufe0e\ufe0f]{3,}/g, '').trim();
 
 /**
  * What a plan's answer comes to. This holds for every answer, whichever plan gave it: a change needs a name that the app

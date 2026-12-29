@@ -55,15 +55,16 @@ function AboutTag({ about }: { about: MaintenanceAbout }) {
 }
 
 /** Whoever sends wants to see it go, wherever they were reading, and whoever scrolls back to the end stays there. */
-function GoesToEnd({ newest }: { newest: string | null }) {
+function GoesToEnd({ unsent }: { unsent: readonly Unsent[] }) {
   const { atEnd, scrollToEnd } = useMessageScroller();
   const mark = useRef<HTMLSpanElement>(null);
-  // What stands there when the page opens is at the end already
-  const seen = useRef<string | null>(null);
+  const seen = useRef<readonly Unsent['id'][]>([]);
   useIsoLayoutEffect(() => {
-    if (newest && newest !== seen.current) scrollToEnd();
-    seen.current = newest;
-  }, [newest, scrollToEnd]);
+    const ids = unsent.map(({ id }) => id);
+    // One that got through or was taken away leaves an older one as the last
+    if (ids.length > 0 && !seen.current.includes(ids.at(-1)!)) scrollToEnd();
+    seen.current = ids;
+  }, [unsent, scrollToEnd]);
   // The scroller takes a way back that ends where it stood itself for its own, and would not follow the talk any more
   useEffect(() => {
     const view = mark.current?.closest('[role="region"]');
@@ -186,7 +187,7 @@ export function Conversation({ messages, unsent, examples, planReady = true, onO
           />
         ) : <Talk messages={messages} unsent={unsent} planReady={planReady} onOpen={onOpen} onWrite={onWrite} onGone={onGone} />}
       </MessageScrollerContent>
-      <GoesToEnd newest={unsent.at(-1)?.id ?? null} />
+      <GoesToEnd unsent={unsent} />
       <JumpToLatest />
     </MessageScroller>
   );
