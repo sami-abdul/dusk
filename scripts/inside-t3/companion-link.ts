@@ -379,7 +379,7 @@ function watchKeyboard(page: HTMLIFrameElement) {
   const look = () => {
     if (!pageHasKeyboard()) return;
     // T3 hears of no press in the page. There is none in the middle of a word, nor behind a dialog.
-    const behind = !!hadIt?.isConnected && !!hadIt.closest("[role=dialog], [role=alertdialog]");
+    const behind = !!page.closest("[inert]") || (!!hadIt?.isConnected && !!hadIt.closest("[role=dialog], [role=alertdialog]"));
     given ||= inSight() && (over || touched) && (aimed || performance.now() - typedAt > 700) && !behind;
     if (!given || !inSight()) takeKeyboard();
   };

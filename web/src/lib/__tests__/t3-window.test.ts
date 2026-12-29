@@ -35,6 +35,7 @@ class FakeElement extends EventTarget {
   focused = 0;
   style: Record<string, string> = {};
   isConnected = true;
+  inert = false;
   constructor(readonly name: string) { super(); if (name === 'iframe') frames.push(this); }
   append(child: FakeElement) { this.children.push(child); }
   appendChild(child: FakeElement) { this.append(child); return child; }
@@ -46,7 +47,7 @@ class FakeElement extends EventTarget {
     page.dispatchEvent(this.name === 'iframe' ? new Event('blur') : about(new Event('focusin'), this));
   }
   blur() { if (active === this) active = null; }
-  closest(names: string) { return names.split(', ').includes(this.name) ? this : null; }
+  closest(names: string) { return names.split(', ').includes(this.name) || (names === '[inert]' && this.inert) ? this : null; }
 }
 /** What has the keyboard. Nothing of its own means the body. */
 let active: FakeElement | null = null;
@@ -475,6 +476,21 @@ describe('The keyboard', () => {
     frame().focus();
     expect(active).toBe(field);
     move(4);
+    frame().focus();
+    expect(active).toBe(frame());
+  });
+
+  it('is taken back from a page that lies behind the open palette, wherever the mouse was', async () => {
+    await start();
+    here();
+    await show();
+    frame().dispatchEvent(new Event('pointerenter'));
+    const search = new FakeElement('button');
+    search.focus();
+    frame().inert = true;
+    frame().focus();
+    expect(active).toBe(search);
+    frame().inert = false;
     frame().focus();
     expect(active).toBe(frame());
   });

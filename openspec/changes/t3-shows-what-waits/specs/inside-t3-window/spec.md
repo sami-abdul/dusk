@@ -39,7 +39,7 @@ A request that Dusk's page names SHALL show one notice: T3's own kind when T3's 
 - **THEN** the notices stay until the page says that their requests are dealt with
 
 ### Requirement: The keyboard goes to Dusk by a press alone
-What a person types for T3 acts on cards in Dusk's page. T3's window SHALL give the keyboard to that page only after a press for it, a press in it or the Tab key, and after a press for it only when the person did nothing else in T3 since. It SHALL take the keyboard back from a page that takes it by itself.
+What a person types for T3 acts on cards in Dusk's page. T3's window SHALL give the keyboard to that page only after a press for it, a press in it or the Tab key, and after a press for it only when the person did nothing else in T3 since. It SHALL take the keyboard back from a page that takes it by itself. One key can reach that page in the instant before. On Dusk's open page with the mouse on it, and no key pressed for a moment, T3's window cannot tell this from a press.
 
 #### Scenario: Dusk comes back while a person types its address
 - **WHEN** Dusk answers again while the address field has the keyboard or a word in it
