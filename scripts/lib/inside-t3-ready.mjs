@@ -12,8 +12,10 @@ import { readJson, writeWhole } from './versions.mjs';
 /** Where they are. A test and a trial serve their own. */
 const FROM = process.env.COMMAND_INBOX_T3_BUILDS || `${REPOSITORY}/releases/download/t3-interface`;
 const LIST = 'builds.json';
+const NAME = APP.toLowerCase();
+const PREFIX = `${NAME}-for-t3-`;
 /** The listing for the public directory, for a computer that this app does not run on. */
-export const LISTING = `${FROM}/dusk.json`;
+export const LISTING = `${FROM}/${NAME}.json`;
 /** An answer that brings nothing new for this long is dead. */
 const SILENT_MS = 30_000;
 /** While a new list takes the place of the one before, GitHub has none for a moment. */
@@ -28,7 +30,7 @@ export const isVersion = (word) => typeof word === 'string' && word.length < 80 
 /** Ends the command with a reason that Settings knows: `none`, `unfit`, `offline`, `disk` or `bad`. */
 export const stopFor = (why, line) => Object.assign(new Stop(line), { why });
 
-const isBuild = (one) => isVersion(one?.t3) && Number.isSafeInteger(one.n) && one.n > 0 && one.file === `dusk-for-t3-${one.t3}-${one.n}.tar.gz`
+const isBuild = (one) => isVersion(one?.t3) && Number.isSafeInteger(one.n) && one.n > 0 && one.file === `${PREFIX}${one.t3}-${one.n}.tar.gz`
   && /^[a-f0-9]{64}$/.test(one.sha256) && Number.isSafeInteger(one.bytes) && one.bytes > 0 && one.bytes <= MOST.packed;
 
 /** Only what is written as agreed. The rest is left alone, also what a later format adds to a build. */
@@ -159,10 +161,12 @@ export async function fetchBuild(p, one, tell) {
   }
 }
 
-/** Removes every archive but the ones named. */
-export function keepOnly(p, builds) {
-  const stay = new Set([LIST, ...builds.filter(Boolean).map((one) => one.file)]);
-  for (const name of fs.readdirSync(p.archives)) if (/^dusk-for-t3-.*\.tar\.gz(\.part)?$/.test(name) && !stay.has(name)) fs.rmSync(path.join(p.archives, name), { force: true });
+/** Removes every archive but the ones named, and the `others` that were fetched last. */
+export function keepOnly(p, builds, others = 0) {
+  const named = new Set(builds.filter(Boolean).map((one) => one.file));
+  const rest = fs.readdirSync(p.archives).filter((name) => name.startsWith(PREFIX) && /\.tar\.gz(\.part)?$/.test(name) && !named.has(name))
+    .map((name) => ({ name, at: name.endsWith('.part') ? 0 : fs.statSync(path.join(p.archives, name)).mtimeMs })).sort((a, b) => b.at - a.at);
+  for (const { name } of rest.filter(({ at }, index) => !at || index >= others)) fs.rmSync(path.join(p.archives, name), { force: true });
 }
 
 // ---- Unpacking ----

@@ -22,7 +22,7 @@ const BUSY_MS = 20 * 60_000;
 const META = 'inside_t3';
 
 interface Kept {
-  /** The person pressed "Set it up". It counts until something is in place. */
+  /** The person pressed "Set it up" and nothing is in place yet. Only then may a build go in without a press or a window that just opened. */
   wanted?: boolean;
   leaving?: boolean;
   window?: Pick<InsideT3Window, 'app' | 'next' | 'interface'>;
@@ -55,6 +55,8 @@ export class InsideT3 {
   private timers: NodeJS.Timeout[] = [];
   private leavingTimer: NodeJS.Timeout | null = null;
   private closed = false;
+  /** The folder that T3 is given, once the command named it. */
+  private folder: string | null = null;
   private readonly now: () => number;
 
   constructor(private readonly deps: InsideT3Deps) {
@@ -78,7 +80,10 @@ export class InsideT3 {
   private look(): Promise<Look> {
     if (this.seen && this.now() - this.seen.at < LOOK_MS) return this.seen.look;
     const look = this.deps.run(['--look']).then((said) => {
-      if (said.look) return said.look;
+      if (said.look) {
+        this.folder = said.look.path;
+        return said.look;
+      }
       throw new Error(said.stop?.words ?? 'It did not say what is here.');
     });
     const seen = { at: this.now(), look };
@@ -113,8 +118,8 @@ export class InsideT3 {
     let look = await this.look();
     let kept = this.kept();
     let used = this.uses(look, kept);
-    // T3 went back to its own interface, as this waits for.
-    if (kept.leaving && used.tells && !used.is && !this.problem) {
+    // T3 went back to its own interface, as this waits for, or never had this one.
+    if (kept.leaving && (!look.inPlace || (used.tells && !used.is)) && !this.problem) {
       await this.takeAway();
       look = await this.look();
       kept = this.kept();
@@ -164,8 +169,9 @@ export class InsideT3 {
   setUp(): Promise<void> {
     this.setting ??= (async () => {
       this.problem = null;
-      this.keep({ wanted: true, leaving: false });
+      this.keep({ leaving: false });
       const look = await this.look();
+      if (!look.inPlace) this.keep({ wanted: true });
       const kept = this.kept();
       const used = this.uses(look, kept).is;
       const version = used ? this.versionNow(look, kept, true) : null;
@@ -175,7 +181,7 @@ export class InsideT3 {
       if (!stop) {
         this.keep({ wanted: false });
         if (!look.inPlace?.key) this.audit('inside_t3_set_up', `${BRAND.name} was set up for T3's window`);
-      } else if (stop.why !== 'none' && stop.why !== 'unfit') this.problem = stop.words;
+      } else if (!['none', 'unfit'].includes(stop.why) || (look.inPlace && !look.inPlace.key)) this.problem = stop.words;
     })().catch((err: Error) => { this.problem = err.message; }).finally(() => { this.setting = null; });
     return this.setting;
   }
@@ -210,8 +216,9 @@ export class InsideT3 {
   /** Fetches the builds for the version that runs and the next one. Says nothing when that fails: it tries again. */
   private async fetchMissing(always = false): Promise<void> {
     const look = await this.look();
-    const { window } = this.kept();
-    const versions = [...new Set([window?.app, window?.next].filter((one) => one != null))];
+    const kept = this.kept();
+    // A window that cannot tell Dusk, such as one without a sign-in, leaves the version that this computer names.
+    const versions = [...new Set([this.versionNow(look, kept, true), kept.window?.next].filter((one) => one != null))];
     const has = (builds: readonly Build[], version: string) => (newest(builds, version) ?? 0) >= (newest(look.newest, version) ?? 1);
     const isMissing = versions.some((version) => !has(look.fetched, version)
       && !(look.inPlace?.version === version && (look.inPlace.n === null || has([{ version, n: look.inPlace.n }], version))));
@@ -233,16 +240,27 @@ export class InsideT3 {
     this.timers.push(setInterval(() => void this.lookAgain().catch(() => {}), MISSING_MS).unref());
     if (this.kept().leaving) this.waitForLeaving();
     // One that was cut off by a restart goes on.
-    if (this.kept().wanted) void this.setUp();
+    void (this.kept().wanted ? this.lookAgain() : this.nameAddress()).catch(() => {});
+  }
+
+  private hasFolder = () => fs.existsSync(path.join(this.deps.home ?? os.homedir(), `.${BRAND.name.toLowerCase()}-inside-t3`));
+
+  /** This Dusk can listen at another address since it last ran, and T3's window would ask at the old one. */
+  async nameAddress(): Promise<void> {
+    if (this.hasFolder() && (await this.look()).inPlace?.key) await this.do(['--address']);
   }
 
   /** Asks GitHub only while a person has set this up and T3 uses it, or waits for the first build. */
   async lookAgain(): Promise<void> {
     const kept = this.kept();
     if (kept.leaving || this.setting) return;
-    if (kept.wanted) return this.setUp();
-    if (!fs.existsSync(path.join(this.deps.home ?? os.homedir(), `.${BRAND.name.toLowerCase()}-inside-t3`))) return;
+    if (!kept.wanted && !this.hasFolder()) return;
     const look = await this.look();
+    if (kept.wanted) {
+      if (!look.inPlace) return this.setUp();
+      // Somebody ran the command in a terminal meanwhile.
+      this.keep({ wanted: false });
+    }
     if (!look.inPlace?.key || !this.uses(look, kept).is) return;
     await this.fetchMissing(this.now() - (kept.askedAt ?? 0) >= BETTER_MS);
   }
@@ -256,15 +274,16 @@ export class InsideT3 {
     const look = await this.look();
     if (!leaving) return;
     const { is, tells } = this.uses(look, this.kept());
-    if (tells && !is) await this.takeAway();
-    else this.waitForLeaving();
+    if (!look.inPlace || (tells && !is)) await this.takeAway();
+    else if (tells) this.waitForLeaving();
   }
 
   private waitForLeaving(): void {
     if (!this.deps.timers || this.leavingTimer) return;
     this.leavingTimer = setInterval(() => {
-      if (this.kept().leaving && !this.problem) void this.state().catch(() => {});
-      else this.stopWaiting();
+      if (!this.kept().leaving || this.problem) this.stopWaiting();
+      // T3's own file says it. The command is only asked once there is something to do.
+      else if (!this.folder || usesFrontend(this.deps.t3DataDir, this.folder) === false) void this.state().catch(() => {});
     }, LEAVING_MS).unref();
   }
   private stopWaiting(): void {

@@ -141,6 +141,28 @@ describe('A ready build', () => {
     }
   });
 
+  it('keeps the one that was fetched ahead when another goes in place', async () => {
+    offer([{ t3: '0.1.18' }, { t3: '0.1.19' }]);
+    await run(['--version', '0.1.18']);
+    await run(['--for-page', '--ahead', '0.1.18,0.1.19']);
+    offer([{ t3: '0.1.18', n: 2 }, { t3: '0.1.19' }]);
+    await run(['--version', '0.1.18']);
+    expect(receipt().n).toBe(2);
+    asked = [];
+    expect(await last('--saved', '--version', '0.1.19')).toEqual({ done: true });
+    expect(asked).toEqual([]);
+  });
+
+  it('names another address of this Dusk without a new build', async () => {
+    offer([{ t3: '0.1.18' }]);
+    await run(['--version', '0.1.18']);
+    const { key } = JSON.parse(read('interface/companion.json'));
+    const made = fs.statSync(at('interface/index.html')).ino;
+    expect((await run(['--for-page', '--address'], { COMMAND_INBOX_PORT: '8471' })).out.trim()).toBe('{"done":true}');
+    expect(JSON.parse(read('interface/companion.json'))).toEqual({ address: 'http://127.0.0.1:8471', key });
+    expect(fs.statSync(at('interface/index.html')).ino).toBe(made);
+  });
+
   it('takes over a folder of the trial, at the same path', async () => {
     offer([{ t3: '0.1.18' }]);
     fs.mkdirSync(at('interface'), { recursive: true });

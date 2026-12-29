@@ -4,6 +4,7 @@
  *   --for-page          says each thing as a line of JSON
  *   --look              only says what is here
  *   --ahead <versions>  only fetches the builds for these versions, and removes the archives of others
+ *   --address           names the address of this copy in the build that is in place, and nothing else
  *   --saved             takes a build that was fetched ahead, and asks the network nothing
  *   --t3 <folder>       T3's data folder
  */
@@ -192,7 +193,8 @@ async function takeReady(p, version, url, { again: anyway, saved }) {
   // It can have taken minutes, and the other app may be open by now.
   await mayChange(p);
   putInPlace(p, made, { version, n: one.n, commit: one.commit, added: one.parts }, url);
-  keepOnly(p, [one]);
+  // One that was fetched ahead stays, and so does the one for T3's other app.
+  keepOnly(p, [one], 2);
 }
 
 /** Fetches the builds for these versions, for when T3 runs in one of them. */
@@ -279,7 +281,10 @@ async function buildFor(p, version, url, anyway) {
 async function wantsToBuild(none, version) {
   if (forPage || !['none', 'unfit'].includes(none.why)) return false;
   say(none.message);
-  if (process.stdin.isTTY) return agree(`Build one here? That fetches T3 Code's source and needs ${ROOM / 1e9} GB and some minutes.`, false, 'no');
+  if (process.stdin.isTTY) {
+    if (await agree(`Build one here? That fetches T3 Code's source and needs ${ROOM / 1e9} GB and some minutes.`, false, 'no')) return true;
+    throw new Stop('Nothing was changed.');
+  }
   throw new Stop(`Nothing was changed. To build one here, run:\n  ${command(ROOT, `inside-t3.sh --version ${version} --build`)}`);
 }
 
@@ -327,7 +332,7 @@ async function remove(p) {
 
 const KNOWN = {
   '--app': 'value', '--version': 'value', '--folder': 'value', '--again': true, '--build': true, '--take-away': true,
-  '--for-page': true, '--look': true, '--ahead': 'value', '--saved': true, '--t3': 'value',
+  '--for-page': true, '--look': true, '--address': true, '--ahead': 'value', '--saved': true, '--t3': 'value',
 };
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === import.meta.filename) await main(async () => {
@@ -339,7 +344,9 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === import.meta.filename
     const p = placesIn(path.resolve(given.folder ?? path.join(os.homedir(), `.${APP.toLowerCase()}-inside-t3`)));
     if (given.look) return await look(p, given);
     if (given['take-away']) await remove(p);
-    else if (given.ahead) await alone(p, () => fetchAhead(p, given.ahead.split(',').filter(isVersion)));
+    else if (given.address) {
+      if (isOurs(p) && buildIn(p)?.key) await alone(p, async () => { settle(p); nameAddress(p, addressFor(address())); });
+    } else if (given.ahead) await alone(p, () => fetchAhead(p, given.ahead.split(',').filter(isVersion)));
     else await make(p, given);
     if (forPage) tell({ done: true });
   } catch (err) {

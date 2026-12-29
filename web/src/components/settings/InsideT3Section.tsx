@@ -145,7 +145,7 @@ export function InsideT3Section() {
   }, [pressed]);
   // T3's desktop app runs on no phone.
   const { device } = thisDevice();
-  if ((!state && !failed) || (state && !state.here && isPhone(device))) return null;
+  if (!state?.here && isPhone(device)) return null;
   const here = state?.here && (state.app || state.phase !== 'none') ? state : null;
   const problem = failed ?? here?.problem ?? null;
   const working = Boolean(here && (here.phase === 'getting' || here.getting));
@@ -172,18 +172,19 @@ export function InsideT3Section() {
             </h2>
             {here?.phase === 'used' && <ToneBadge tone="ok">In use</ToneBadge>}
           </div>
+          {!state && !failed && <p className="mt-0.5">One moment.</p>}
           {here && <p data-inside-t3-now className="mt-0.5 max-w-[68ch]" aria-live="polite"><Now state={here} /></p>}
           {here && (here.phase === 'none' || here.phase === 'ready') && (
             <p className="mt-1 max-w-[68ch]">Unofficial: not affiliated with, endorsed by or maintained by T3 Tools, Inc.</p>
           )}
         </div>
-        {here && !problem && (
+        {here && !failed && (
           <div className="flex shrink-0 items-center gap-2">
-            {here.phase === 'none' && button('Set it up', setUp, 'primary')}
-            {here.phase === 'used' && here.better?.is === 'here' && button('Load it now', setUp)}
+            {here.phase === 'none' && !problem && button('Set it up', setUp, 'primary')}
+            {here.phase === 'used' && here.better?.is === 'here' && !problem && button('Load it now', setUp)}
             {here.phase === 'leaving' && button('Keep it', () => void press('POST', '/api/inside-t3/leaving', { leaving: false }), 'tertiary')}
-            {here.phase === 'leaving' && !here.tells && button('Remove the files', () => void press('DELETE'))}
-            {(here.phase === 'ready' || here.phase === 'waiting' || (here.phase === 'used' && here.better?.is !== 'here'))
+            {here.phase === 'leaving' && !here.tells && !problem && button('Remove the files', () => void press('DELETE'))}
+            {(here.phase === 'ready' || here.phase === 'waiting' || (here.phase === 'used' && (problem || here.better?.is !== 'here')))
               && button('Take it away', () => void press('POST', '/api/inside-t3/leaving', { leaving: true }), 'tertiary')}
           </div>
         )}

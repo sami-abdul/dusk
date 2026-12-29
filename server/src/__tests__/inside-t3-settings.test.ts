@@ -30,7 +30,7 @@ const run = async (args: readonly string[]): Promise<Said> => {
   else if (args[0] === '--ahead') {
     look.newest = [...offered];
     look.fetched = offered.filter((one) => args[1].split(',').includes(one.version));
-  } else {
+  } else if (args[0] !== '--address') {
     if (!args.includes('--saved')) look.newest = [...offered];
     const version = args.includes('--version') ? args[args.indexOf('--version') + 1] : look.runs!;
     const one = look.newest.filter((build) => build.version === version).at(-1);
@@ -149,6 +149,29 @@ describe('What Settings says', () => {
     expect((await inside.state()).phase).toBe('ready');
   });
 
+  it('goes away at once while nothing is in place, also where T3 says nothing', async () => {
+    offered = [];
+    const inside = make();
+    await inside.setUp();
+    expect((await inside.state()).phase).toBe('waiting');
+    await inside.leave(true);
+    expect((await inside.state()).phase).toBe('none');
+    expect([asked.at(-1), meta.size]).toEqual(['--take-away', 0]);
+  });
+
+  it('says why a build of the trial stays, and does not wait for a better one by itself', async () => {
+    Object.assign(look, { ours: true, inPlace: { version: '0.1.17', n: null, key: null, address: null } });
+    t3Uses(look.path);
+    offered = [];
+    const inside = make();
+    await inside.setUp();
+    expect(await inside.state()).toMatchObject({ phase: 'none', problem: 'There is none.' });
+    offered = [{ version: '0.1.18', n: 1 }];
+    asked = [];
+    await inside.lookAgain();
+    expect(asked).toEqual([]);
+  });
+
   it('offers to take over a build of the trial, which nothing keeps in step', async () => {
     look.ours = true;
     look.inPlace = { version: '0.1.18', n: null, key: null, address: null };
@@ -197,6 +220,41 @@ describe('In step with T3', () => {
     expect(await inside.state()).toMatchObject({ phase: 'used', version: '0.1.18', better: { version: '0.1.19', is: 'here' } });
     await inside.setUp();
     expect(await inside.state()).toMatchObject({ version: '0.1.19', better: null });
+  });
+
+  it('does not load T3\'s window again by itself after a press that failed', async () => {
+    const inside = await inUse();
+    offered.push({ version: '0.1.19', n: 1 });
+    await inside.heard(says({ app: '0.1.19', opened: null }));
+    fail = { why: 'two', words: 'Two are open.' };
+    await inside.setUp();
+    expect(await inside.state()).toMatchObject({ phase: 'used', problem: 'Two are open.' });
+    fail = null;
+    now += BETTER_MS;
+    await inside.lookAgain();
+    await make().lookAgain();
+    expect(look.inPlace!.version).toBe('0.1.18');
+  });
+
+  it('fetches the next one also where T3\'s window cannot tell Dusk', async () => {
+    t3Uses(look.path);
+    const inside = make();
+    await inside.setUp();
+    look.runs = '0.1.19';
+    now += 60_000;
+    offered.push({ version: '0.1.19', n: 1 });
+    await inside.lookAgain();
+    expect(asked.at(-1)).toBe('--ahead 0.1.19');
+    expect((await inside.state()).better).toEqual({ version: '0.1.19', is: 'here', why: null });
+  });
+
+  it('names its address anew when it starts, only where it was set up', async () => {
+    const inside = make();
+    await inside.nameAddress();
+    expect(asked).toEqual([]);
+    await inside.setUp();
+    await inside.nameAddress();
+    expect(asked.at(-1)).toBe('--address');
   });
 
   it('puts a newer build for the same version in at the next start of T3', async () => {
