@@ -61,7 +61,7 @@ if (listed.length) {
     const [first] = listed;
     console.log(await tool('init', path.resolve(at[first.file]), '--title', WORDS.title, '--summary', WORDS.tagline, '--description', WORDS.description, '--t3-version', first.t3, '--screenshot', 'https://example.com/none.webp', '--github', OWNER, '--repo', REPOSITORY, '--tags', WORDS.tags.join(','), '--dry-run'));
     console.log(await tool('info', address));
-    for (const { t3 } of [listed[0], listed.at(-1)]) {
+    for (const { t3 } of listed) {
       const said = await tool('install', address, '--t3-version', t3);
       const about = fs.readFileSync(path.join(home, 'tool', 'active', 'ABOUT-THIS-BUILD.txt'), 'utf8');
       if (!said.includes('Activated') || !about.includes(`T3 Code ${t3},`)) throw new Error(`The directory's tool did not take the build for ${t3}:\n${said}`);

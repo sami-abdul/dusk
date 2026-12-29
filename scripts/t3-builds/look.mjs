@@ -39,6 +39,7 @@ const files = release ? (await gh.files(release.id)).map((one) => one.name) : []
 const parts = fingerprint();
 const { builds, stay } = whatToBuild({ list, released, parts, asked, active, files, now: new Date().toISOString() });
 say(`T3 Code has ${released.length} versions that get a build. ${list.builds.length} are there, and ${active.length} on their way.`);
+for (const { t3 } of active.filter((one) => asked?.includes(one.t3))) say(`- ${t3} is on its way already`);
 if (lost) say(`Nothing is built: ${lost}.`);
 else for (const { t3, n, line } of builds) {
   await startRun(GITHUB_REF_NAME, { version: t3, number: String(n), line: String(line) });
