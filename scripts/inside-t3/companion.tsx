@@ -100,9 +100,10 @@ function PlaceTab({ place }: { readonly place: Place }) {
     <span className="shrink-0" ref={tab}>
       <Button
         aria-current={place.here ? "page" : undefined}
+        className={place.here ? "bg-accent" : undefined}
         onClick={() => goTo(place.id)}
         size="sm"
-        variant={place.here ? "secondary" : "ghost"}
+        variant={place.here ? "ghost" : "ghost-muted"}
       >
         {place.name}
         {place.count > 0 ? (

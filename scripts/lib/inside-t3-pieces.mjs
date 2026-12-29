@@ -12,12 +12,13 @@ const BRANDING = `${SRC}branding.ts`;
 /** The pages without a side bar, such as the one that pairs a device. */
 const ALONE = `${SRC}components/ui/standalone-page.tsx`;
 const PALETTE = `${SRC}components/CommandPalette.tsx`;
+const CARD = `${SRC}components/wrapped/shareCard.ts`;
 const ABOUT = `${SRC}routes/_chat.settings.about.tsx`;
 const START = `${WEB}index.html`;
 
 /**
- * The places in T3's own files. `at` stands there once, and `put` takes its place. An `extra` one is left out
- * where it does not fit. Without any other the interface would have no entry, or T3's name on it.
+ * The places in T3's own files. `at` stands there once, and `put` takes its place. The `extra` ones of a file are
+ * left out where one of them does not fit. Without any other the interface would have no entry, or T3's name on it.
  */
 export const PIECES = [
   { what: 'the entry', file: SIDEBAR, at: 'import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";\n',
@@ -56,6 +57,7 @@ function About() {
   );
 }
 ${at}` },
+  { extra: true, file: CARD, at: 'nameBase, "Code", nameSize', put: () => 'nameBase, "@NAME@", nameSize' },
   { extra: true, file: PALETTE, at: 'import { Button } from "./ui/button";\n', put: (at) => `${at}import { CompanionMark, openCompanion } from "./companion";\n` },
   { extra: true, file: PALETTE, at: '\n  if (workflowsReachable) {\n    actionItems.push({\n', put: (at) => `
   actionItems.push({
@@ -76,10 +78,13 @@ export const NEW_FILES = {
 };
 const IN_PLACE = {
   'T3Wordmark.tsx': `${SRC}components/T3Wordmark.tsx`, 'T3AppIcon.tsx': `${SRC}components/T3AppIcon.tsx`,
+  't3WordmarkPath.ts': `${SRC}components/t3WordmarkPath.ts`,
   'manifest.webmanifest': `${WEB}public/manifest.webmanifest`,
   'favicon.ico': `${WEB}public/favicon.ico`, 'icons/16.png': `${WEB}public/favicon-16x16.png`, 'icons/32.png': `${WEB}public/favicon-32x32.png`,
   'icons/180.png': `${WEB}public/apple-touch-icon.png`, 'icons/192.png': `${WEB}public/icon-192x192.png`, 'icons/512.png': `${WEB}public/icon-512x512.png`,
 };
+/** Not in every version. An older T3 has the drawing in its wordmark alone. */
+const NEWER = IN_PLACE['t3WordmarkPath.ts'];
 /** T3's files that change. */
 export const CHANGED = [...new Set(PIECES.map(({ file }) => file)), ...Object.values(IN_PLACE)];
 /** All that differs from T3's source after a build. The last two are written by the build. */
@@ -113,6 +118,16 @@ function ownFile(name) {
   return at('scripts/inside-t3', name);
 }
 const files = { ...NEW_FILES, ...IN_PLACE };
+
+/** T3's drawn logo, and the folder with its icons. */
+const LOGO = /M33\.4509 93V47|assets\/(prod|nightly|dev)\//;
+/** The first file of T3's interface that shows its logo and is not one that we replace. */
+function logoLeft(root) {
+  return fs.readdirSync(path.join(root, SRC), { recursive: true, withFileTypes: true })
+    .filter((one) => one.isFile() && /\.(tsx?|css|svg)$/.test(one.name) && !/\.test\./.test(one.name)).map((one) => path.join(one.parentPath, one.name))
+    .find((file) => !Object.values(IN_PLACE).includes(path.relative(root, file)) && LOGO.test(fs.readFileSync(file, 'utf8')));
+}
+
 const source = readJson(path.join(CODE, 'package.json')).repository;
 
 /** Tells whether a build has what we add today. T3's version and commit are not in it. */
@@ -131,7 +146,7 @@ export function putIn(root, words) {
   const filled = (text) => text.replace(/@(NAME|VERSION|COMMIT|PARTS|SOURCE)@/g, (_, word) => words[word]);
   const texts = new Map();
   const extra = PIECES.filter((one) => one.extra);
-  const gone = CHANGED.find((file) => !fs.existsSync(at(file)) && !extra.some((one) => one.file === file));
+  const gone = CHANGED.find((file) => !fs.existsSync(at(file)) && file !== NEWER && !extra.some((one) => one.file === file));
   if (gone) return `${gone} is gone`;
   for (const { file } of PIECES) if (fs.existsSync(at(file))) texts.set(file, fs.readFileSync(at(file), 'utf8'));
   const own = Object.values(NEW_FILES).find((file) => fs.existsSync(at(file)));
@@ -139,7 +154,10 @@ export function putIn(root, words) {
   const fits = ({ file, at: place }) => texts.get(file)?.split(place).length === 2;
   const misfit = PIECES.find((one) => !one.extra && !fits(one));
   if (misfit) return `${misfit.file} no longer has the place where ${misfit.what} goes`;
-  for (const one of extra.every(fits) ? PIECES : PIECES.filter((piece) => !piece.extra)) {
+  const logo = logoLeft(root);
+  if (logo) return `T3's logo stands in ${path.relative(root, logo)} now`;
+  const without = extra.filter((one) => !fits(one)).map((one) => one.file);
+  for (const one of PIECES.filter(({ file }) => !without.includes(file))) {
     texts.set(one.file, texts.get(one.file).split(one.at).join(filled(one.put(one.at))));
   }
   for (const [file, text] of texts) fs.writeFileSync(at(file), text);
