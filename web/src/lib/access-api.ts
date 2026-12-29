@@ -1,6 +1,6 @@
 import { BRAND, type AccessState, type PhoneCodeFate, type PhoneCodeResponse, type SignInRequest } from '@dusk/shared';
 import { ApiError, apiFetch } from './api';
-import { isInsideT3 } from './inside-t3';
+import { isInsideT3, noteSignInT3 } from './inside-t3';
 import { NoAnswerError } from './reach';
 
 /** Longer than a slow network takes, so that a lost answer does not hold anybody up for good. */
@@ -51,7 +51,10 @@ export const accessApi = {
   signIn: async (body: SignInRequest) => {
     const inT3 = isInsideT3();
     await ask<{ ok: boolean }>('/api/auth/session', { method: 'POST', body: JSON.stringify(inT3 ? { ...body, browser: 't3' } : body) });
-    if (inT3) await isKept();
+    if (inT3) {
+      await isKept();
+      noteSignInT3();
+    }
     if (body.link || looksLikeCode(body.typed ?? '')) rememberCode();
   },
   state: (signal?: AbortSignal) => ask<AccessState>('/api/access', { signal }),

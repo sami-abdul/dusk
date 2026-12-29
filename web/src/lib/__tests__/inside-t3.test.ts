@@ -78,6 +78,39 @@ describe('The page in the window of T3', () => {
     expect(open).toHaveBeenCalledTimes(1);
   });
 
+  it('fetches a file of its own after a sign-in there, as the browser has none', async () => {
+    const { listeners, open } = pageIn(T3);
+    const kept = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => kept.set(key, value) });
+    const fetched = vi.fn(async () => new Response('a picture'));
+    vi.stubGlobal('fetch', fetched);
+    const saved = { href: '', download: '', click: vi.fn() };
+    vi.stubGlobal('document', { createElement: () => saved });
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:one');
+    talk.speakToT3();
+    const picture = () => pressOn('/api/media?path=%2Ftmp%2Fnotes%2Fplan.png', { target: '_blank' });
+    const before = picture();
+    listeners.click!(before);
+    expect(before.preventDefault).not.toHaveBeenCalled();
+
+    talk.noteSignInT3();
+    const after = picture();
+    listeners.click!(after);
+    await vi.waitFor(() => expect(saved.click).toHaveBeenCalledOnce());
+    expect(after.preventDefault).toHaveBeenCalled();
+    expect(saved).toMatchObject({ href: 'blob:one', download: 'plan.png' });
+    expect(open).not.toHaveBeenCalled();
+
+    for (const [href, more] of [['https://example.com/api/media', { target: '_blank' }], ['/?view=comms', { target: '_blank' }]] as const) {
+      const other = pressOn(href, more);
+      listeners.click!(other);
+      expect(other.preventDefault, href).not.toHaveBeenCalled();
+    }
+    fetched.mockResolvedValueOnce(new Response('', { status: 404 }));
+    listeners.click!(picture());
+    await vi.waitFor(() => expect(open).toHaveBeenCalledWith('http://127.0.0.1:8470/api/media?path=%2Ftmp%2Fnotes%2Fplan.png', '_blank', 'noopener,noreferrer'));
+  });
+
   it('leaves a press on a name that nobody can read to the browser', () => {
     const { said, listeners } = pageIn(T3);
     talk.speakToT3();

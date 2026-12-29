@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   byAttr, byType, call, click, comeBack, findAll, hasAttr, json, key, mount, settle, stubWindow, unmountAll, type Mounted,
 } from '../../onboarding/__tests__/harness';
+import * as inside from '@/lib/inside-t3';
 import { clearLiveEventListeners, notifyLiveSnapshot } from '@/lib/live-events';
 import { NoAnswerError, unreachable } from '@/lib/reach';
 import type { DashboardSnapshot } from '@/lib/types';
@@ -469,6 +470,20 @@ describe('connecting from a row', () => {
     expect([url, JSON.parse(String(init?.body))]).toEqual([
       '/api/connectors/linear/oauth/start', { redirectUri: 'http://localhost/api/connectors/linear/oauth/callback' },
     ]);
+  });
+
+  it("names the browser for a sign-in that cannot finish in T3's window", async () => {
+    vi.useRealTimers();
+    vi.spyOn(inside, 'isSignedInT3').mockReturnValue(true);
+    const fetched = vi.fn<typeof fetch>(async () => json(setupOf([service({ status: 'expired', authMode: 'oauth_pkce', methods: ['oauth'] })])));
+    vi.stubGlobal('fetch', fetched);
+    let tools!: Tools;
+    await mount(() => ((tools = useTools()), null));
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+    await call(tools.signIn, tools.services![0]);
+    expect(fetched.mock.calls.some(([url]) => String(url).endsWith('/oauth/start'))).toBe(false);
+    expect(tools.row('linear').error).toBe("Open Dusk in your browser to sign in to Linear. In T3's window it cannot finish.");
+    vi.mocked(inside.isSignedInT3).mockRestore();
   });
 
   it('asks for the list at once when a sign-in finished in its own window', async () => {

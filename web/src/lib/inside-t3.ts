@@ -12,6 +12,23 @@ import { T3_WINDOW } from '@dusk/shared/types';
 
 export const isInsideT3 = () => globalThis.window !== undefined && window.parent !== window && window.location?.ancestorOrigins?.[0] === T3_WINDOW;
 
+const SIGNED_IN = 'dusk-signed-in-inside-t3';
+/** Keeps that a person signed in to this page in T3's window. Their browser does not share that sign-in. */
+export function noteSignInT3(): void {
+  try {
+    localStorage.setItem(SIGNED_IN, '1');
+  } catch {
+    // Without storage, what needs the sign-in opens in the browser, which may ask for one.
+  }
+}
+export function isSignedInT3(): boolean {
+  try {
+    return isInsideT3() && localStorage.getItem(SIGNED_IN) === '1';
+  } catch {
+    return false;
+  }
+}
+
 /** The oldest interface says nothing but `there`, once the page is loaded. After this long nothing more comes. */
 const SAYS_IN_MS = 2_000;
 const NAMES_AT_MOST = 20;
@@ -203,6 +220,29 @@ const leavesThePage = (link: Element, href: string): boolean => {
   }
 };
 
+/** The address of a file of Dusk's own that a link opens in a new tab. The browser would ask there for a sign-in. */
+const ownFile = (link: Element, href: string): URL | null => {
+  if (link.getAttribute('target') !== '_blank' || !isSignedInT3() || !URL.canParse(href, window.location.origin)) return null;
+  const url = new URL(href, window.location.origin);
+  return url.origin === window.location.origin && url.pathname.startsWith('/api/') ? url : null;
+};
+
+/** Fetches a file with the sign-in of this page, and has T3 ask where to save it. */
+async function saveFile(url: URL): Promise<void> {
+  try {
+    const answer = await fetch(url);
+    if (!answer.ok) throw new Error(String(answer.status));
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(await answer.blob());
+    link.download = (url.searchParams.get('path') ?? url.pathname).split(/[\\/]/).pop() || 'file';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+  } catch {
+    // The browser says what is wrong with it.
+    window.open(url.href, '_blank', 'noopener,noreferrer');
+  }
+}
+
 /**
  * Tells T3 that this page is here, now and when asked, since a frame does not say what it holds. Hears what T3's window
  * says, and leads links to threads there and those to web pages to the browser.
@@ -222,7 +262,11 @@ export function speakToT3(): void {
     const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
     if (!link || event.defaultPrevented) return;
     const href = link.getAttribute('href')!;
-    if (openInThisWindow(href)) event.preventDefault();
+    const file = ownFile(link, href);
+    if (file) {
+      event.preventDefault();
+      void saveFile(file);
+    } else if (openInThisWindow(href)) event.preventDefault();
     else if (leavesThePage(link, href)) {
       event.preventDefault();
       window.open(href, '_blank', 'noopener,noreferrer');
