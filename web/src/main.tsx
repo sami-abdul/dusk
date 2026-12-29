@@ -16,7 +16,6 @@ import './touch.css';
 
 installChunkPreloadRecovery();
 trackFocusSource();
-followT3Window();
 speakToT3();
 
 // Keeps the page that says that the program does not answer: see web/shell/sw.js.
@@ -35,6 +34,8 @@ function Root() {
   const code = useLinkCode();
   return code ? <LinkPage key={code} code={code} /> : <App />;
 }
+
+followT3Window();
 
 const start = () => createRoot(document.getElementById('root')!).render(
   <StrictMode>

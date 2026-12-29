@@ -135,16 +135,15 @@ async function whichT3(given) {
 /** Whether the copy that runs lets T3 show it, as one line when it does not. */
 async function frameProblem(url) {
   // Without the proxy that this shell may name, which cannot reach this computer.
-  const ask = (route) => new Promise((resolve) => {
-    http.get(url + route, { agent: false, signal: AbortSignal.any([stopped, AbortSignal.timeout(5_000)]) }, (response) => {
+  const page = await new Promise((resolve) => {
+    http.get(url, { agent: false, signal: AbortSignal.any([stopped, AbortSignal.timeout(5_000)]) }, (response) => {
       response.on('error', () => {}).resume();
       resolve(response);
     }).on('error', () => resolve(null));
   });
-  const page = await ask('/');
   if (!page) return `${APP} does not answer at ${url} now. Start it before you open the entry.`;
   if (!page.headers['content-security-policy']?.includes(T3_WINDOW)) return `The ${APP} that runs at ${url} is too old to stand in T3's window. Update it: ${command(ROOT, 'update.sh')}`;
-  return (await ask('/api/about'))?.statusCode === 401 ? `The ${APP} at ${url} asks for an access token, and T3's window cannot sign in with one yet. It shows the sign-in page there.` : null;
+  return null;
 }
 
 // ---- What is in place ----
