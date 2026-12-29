@@ -1,10 +1,10 @@
 ## ADDED Requirements
 
 ### Requirement: T3's window shows what waits in Dusk
-T3's window SHALL load Dusk's page in one frame soon after T3 itself is up, and keep it for as long as the window lives. The entry in the side bar SHALL carry the number of requests that wait, also for a screen reader, and SHALL carry none at 0 and while Dusk does not answer. Dusk's places SHALL stand in the head of its page.
+T3's window SHALL load Dusk's page in one frame soon after T3 itself is up, and keep it for as long as the window lives. The entry in the side bar SHALL carry the number of requests that Dusk's page gives ("What T3's window hears" in `inside-t3`), also for a screen reader, and SHALL carry none at 0 and while Dusk does not answer. The pages that Dusk names SHALL stand as tabs in the head.
 
 #### Scenario: The number changes
-- **WHEN** Dusk's page says that another number of requests waits
+- **WHEN** Dusk's page gives another number
 - **THEN** the entry shows it at once, whichever page of T3 is open
 
 #### Scenario: Back to the page
@@ -73,11 +73,11 @@ T3's window SHALL look for Dusk at the address that the person typed there, then
 - **THEN** the page says why, and the address before stays in use
 
 ### Requirement: What the two sides say to each other
-T3's window SHALL take messages only from its frame at the address in use, and only after that page said that it is there. It SHALL leave unknown messages and fields alone, show each text as plain text cut to its length, and write none of them to a log. It SHALL tell the page of light and dark, of whether the page is on the screen, and of the versions of T3.
+T3's window SHALL take messages only from its frame at the address in use, and only after that page said that it is there. It SHALL leave unknown messages and fields alone, show each text as plain text cut to its length, and write none of them to a log. It SHALL tell the page of light and dark, of whether the page is on the screen, and of the versions of T3. The word in `companion.json` it SHALL tell only a page at the address that stands there.
 
 #### Scenario: An older Dusk
 - **WHEN** a Dusk that only says that it is there stands in the frame
-- **THEN** it works as before, without a number, places or notices
+- **THEN** it works as before, without a number, tabs or notices
 
 ### Requirement: Dusk's name on T3's interface
 The interface SHALL carry Dusk's name, logo and icons where T3's stood. Settings > About SHALL say that it is unofficial and not affiliated with, endorsed by or maintained by T3 Tools, Inc., from which version of T3 Code it was built, and where its source is.
