@@ -97,11 +97,14 @@ export default async function run(report, { repo, out, home, temp }) {
   };
   await report.point('Setup from start to end in Chrome', () => walk('chrome'), { needs: [engines, installed] });
 
+  const read = (command, ...args) => execFileSync(command, args, { encoding: 'utf8' }).trim();
+  const host = (snapshot) => snapshot.health.find((one) => one.id === 'host:local-resources');
+  const refresh = async () => host(await api('/api/sync', { method: 'POST', body: { everything: true } }));
+
   await report.point('Health says how full the memory is, as macOS does', async () => {
-    const { state, summary } = (await api('/api/snapshot')).health.find((one) => one.id === 'host:local-resources');
-    const [, used, all] = /^(\d+) of (\d+) GB of memory in use\.$/.exec(summary) ?? [];
+    const { state, summary } = host(await api('/api/snapshot'));
+    const [, used, all] = /^(?:\d+ of \d+ processors busy\. )?(\d+) of (\d+) GB of memory in use\.(?: [\d,]+(?:\.\d)? GB of disk free\.)?$/.exec(summary) ?? [];
     check(used, `Health says of the memory: ${summary}`);
-    const read = (command, ...args) => execFileSync(command, args, { encoding: 'utf8' }).trim();
     const stat = read('/usr/bin/vm_stat');
     const pages = (name) => Number(new RegExp(`^${name}: +(\\d+)\\.$`, 'm').exec(stat)[1]) * Number(/page size of (\d+)/.exec(stat)[1]) / 1024 ** 3;
     // Counted from the other end: all of it, without what is free and what macOS only keeps at hand.
@@ -111,6 +114,31 @@ export default async function run(report, { repo, out, home, temp }) {
     fs.writeFileSync(path.join(out, 'memory.txt'), [lines, stat, read('/usr/bin/memory_pressure', '-Q')].join('\n\n'));
     // Health rounds, and looked up to a minute earlier.
     check(Math.abs(used - taken) < 2 && (state === 'ok') === (level < 4), lines);
+    return lines;
+  }, { needs: installed });
+
+  await report.point('Health counts busy processors as top does', async () => {
+    // Bracket the second sample from top with two Health reads. The first top sample covers time since boot.
+    const before = await refresh();
+    const top = read('/usr/bin/top', '-l', '2', '-n', '0');
+    const { summary, lastCheckedAt } = await refresh();
+    const [, busy, total] = /^(\d+) of (\d+) processors busy\./.exec(summary) ?? [];
+    const idle = [...top.matchAll(/CPU usage:.*?([\d.]+)% idle/g)];
+    const count = Number(read('/usr/sbin/sysctl', '-n', 'hw.logicalcpu'));
+    const working = count * (1 - Number(idle[1]?.[1]) / 100);
+    const lines = `${APP}: ${summary} top: ${working.toFixed(2)} of ${count} processors busy.`;
+    // Rounding and the two commands starting and ending a little apart can cost one processor.
+    check(lastCheckedAt !== before.lastCheckedAt && Number(total) === count && Math.abs(busy - working) <= 1, lines);
+    return lines;
+  }, { needs: installed });
+
+  await report.point('Health shows the space df says is available for the inbox', async () => {
+    const { summary } = await refresh();
+    const [, free] = / ([\d,]+(?:\.\d)?) GB of disk free\.$/.exec(summary) ?? [];
+    const df = read('/bin/df', '-k', path.join(home, 'dusk', 'data'));
+    const available = Number(df.split('\n').at(-1).split(/\s+/)[3]) * 1024 / 1e9;
+    const lines = `${APP}: ${summary} df: ${available.toFixed(2)} GB available.`;
+    check(Math.abs(Number(free?.replaceAll(',', '')) - available) < 0.6, lines);
     return lines;
   }, { needs: installed });
 

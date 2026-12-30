@@ -88,6 +88,8 @@ Without a plan, Dusk sorts by repository and project. The plan you pick for tidy
 
 Whether your computers, your tools and your plans work, and how much is left of each plan. What needs a look stands first and says what it means, most of it with a button that leads to the fix. The number at **Health** counts these. A computer that is only switched off is named, but not counted. Dusk checks all this by itself.
 
+The last line names the computer running Dusk. It shows how many processors were busy on average since the last check, how much memory is in use and how much space is free on the disk holding your inbox. Dusk leaves out numbers it cannot read. Only low memory triggers a warning here.
+
 ## Maintenance agent
 
 When something in your list is wrong, say so. Press the speech bubble next to **Tidy now**, or the key `T`, and write what is wrong or what you want changed, such as "Move Agents to Security". The plan you picked for tidying reads it, and Dusk does it.
