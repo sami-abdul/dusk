@@ -714,10 +714,13 @@ export class AutomationService {
     // In its first seconds T3 has not yet checked the sign-in. Wait without asking for a pick.
     const checking = !best && ranked.some((c) => c.unread);
     if (!saved.provider || !saved.model) {
-      if (quiet || checking) return rulesOnly;
-      if (best) {
-        const pick = candidateChoice(best);
-        this.suggest({ provider: pick.providerInstanceId, model: pick.model, effort: pick.effort, displayName: best.displayName, profile: asked });
+      const unknown = ranked.some((c) => c.quota.healthy && !c.unread && c.fixedPrice === undefined);
+      if (quiet || (checking && !unknown)) return rulesOnly;
+      if (best || unknown) {
+        if (best) {
+          const pick = candidateChoice(best);
+          this.suggest({ provider: pick.providerInstanceId, model: pick.model, effort: pick.effort, displayName: best.displayName, profile: asked });
+        } else this.suggest(null);
         this.closeCard(PLAN_CARD_ID);
         this.raisePickCard(best, live, ranked);
         this.note(WAITING_NOTE);
@@ -776,17 +779,19 @@ export class AutomationService {
     return saved;
   }
 
-  private raisePickCard(best: MaintenanceModelCandidate, live: boolean, ranked: readonly MaintenanceModelCandidate[]) {
+  private raisePickCard(best: MaintenanceModelCandidate | undefined, live: boolean, ranked: readonly MaintenanceModelCandidate[]) {
     const title = 'Pick a plan for tidying';
     const summary = WAITING_NOTE;
-    // How much is left is said only as T3 says it now: this card stays open for days.
-    const room = !live || best.quota.headroomPct === null ? 'is signed in and ready'
-      : ranked.some((c) => c.quota.healthy && !canStandIn(c)) ? `has a fixed price and ${best.quota.headroomPct}% left`
-      : `has the most room (${best.quota.headroomPct}% left)`;
+    let offer = 'Settings shows your plans.';
+    if (best) {
+      // How much is left is said only as T3 says it now: this card stays open for days.
+      const room = !live || best.quota.headroomPct === null ? 'is signed in and ready'
+        : ranked.some((c) => c.quota.healthy && !canStandIn(c)) ? `has a fixed price and ${best.quota.headroomPct}% left`
+        : `has the most room (${best.quota.headroomPct}% left)`;
+      offer = `${best.displayName} ${room}, so Settings offers it first.`;
+    }
     this.upsertHealthCard(PICK_CARD_ID, 'health:pick-tidying-plan', 'pick-tidying-plan', title, summary,
-      summary + `\n\n${TIDYING_DISCLOSURE} ` +
-      `${best.displayName} ${room}, so Settings offers it first.`,
-      PICK_PLAN);
+      summary + `\n\n${TIDYING_DISCLOSURE} ${offer}`, PICK_PLAN);
   }
 
   /** `left` is the saved plan when it is one that tidying cannot use. */
@@ -978,8 +983,11 @@ export function planProblem(c: MaintenanceModelCandidate, saved: string): string
   if (c.quota.note === 'T3 cannot find its program') return 'has no program that T3 can find';
   if (c.quota.note === 'T3 reports an error') return 'has an error in T3';
   if (c.quota.exhausted) return `is out of room${c.quota.oneModel && c.providerInstanceId === saved ? ' for the model you picked' : ''}`;
-  if (c.quota.healthy && !canStandIn(c)) return c.providerInstanceId === saved
-    ? 'no longer offers the saved model' : `may be billed by use, so ${BRAND.name} waits for your pick`;
+  if (c.quota.healthy && !canStandIn(c)) {
+    if (c.providerInstanceId === saved) return 'no longer offers the saved model';
+    if (c.fixedPrice === false) return `may be billed by use, so ${BRAND.name} waits for your pick`;
+    return c.quota.note === 'Connect T3 to see room' ? 'cannot be checked while T3 is not connected' : 'has no price information from T3';
+  }
   return 'cannot serve right now';
 }
 

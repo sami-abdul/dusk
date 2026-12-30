@@ -165,15 +165,34 @@ describe('plans that may be billed by use', () => {
     expect(store.getCardById(PLAN_CARD_ID)?.summary).toContain('Codex may be billed by use');
   });
 
+  it('asks for a first pick without suggesting a plan when T3 omits one and the other may charge by use', async () => {
+    const { automation, planner, store } = setup(() => [cloud]);
+    expect((await automation.choosePlan()).provider).toBe('');
+    expect(automation.settings).toMatchObject({ suggestedPlan: null, providerNote: WAITING_NOTE });
+    const card = store.getCardById(PICK_CARD_ID);
+    expect(card).toMatchObject({ status: 'open', title: 'Pick a plan for tidying' });
+    expect(card?.body).toContain('Settings shows your plans.');
+    expect(card?.body).not.toContain('offers it first');
+    expect(store.getCardById(PLAN_CARD_ID)).toBeNull();
+    const { candidates } = await planner.candidates();
+    expect(candidates[0]).not.toHaveProperty('fixedPrice');
+    expect(candidates[1].fixedPrice).toBe(false);
+  });
+
   it('requires a kit window to move to an unknown plan when T3 is not connected', async () => {
     const readings = [{ providerId: 'claude-main', sevenDayPct: 100 }] as SubscriptionStatus[];
     const planner = new MaintenancePlanner({
       getCatalog: async () => ({ live: false, providers: [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')] }),
       t3Connected: () => false, t3Limits: async () => null, listSubscriptions: () => readings, problem: () => null,
     });
-    const automation = new AutomationService(new Store(':memory:'), config(), () => ({}) as never, planner);
+    const store = new Store(':memory:');
+    const automation = new AutomationService(store, config(), () => ({}) as never, planner);
     automation.update(pick, { profile: t3ProfileOnDisk(config()) });
     expect((await automation.choosePlan()).provider).toBe('');
+    const card = store.getCardById(PLAN_CARD_ID);
+    expect(card?.summary).toContain('Codex cannot be checked while T3 is not connected');
+    expect(card?.body).not.toContain('may be billed by use');
+    expect((await planner.candidates()).candidates[1]).not.toHaveProperty('fixedPrice');
     readings.push(...kit);
     expect((await automation.choosePlan()).provider).toBe('codex-main');
   });

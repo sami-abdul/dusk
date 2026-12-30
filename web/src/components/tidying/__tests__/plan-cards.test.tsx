@@ -62,6 +62,16 @@ async function arrow(screen: Mounted, name: string, on: string | null) {
 }
 
 describe('one card per plan', () => {
+  it('neither labels nor recommends an unknown plan and never promises to move to it', async () => {
+    const unknown = { ...claude, fixedPrice: undefined };
+    const { screen } = await cards([unknown, full], { ...codexPick, providerInstanceId: 'full' });
+    expect(screen.markup()).not.toContain('May be billed by use');
+    expect(screen.markup()).not.toContain('Recommended');
+    expect(screen.markup()).toContain('Tidying waits until it has room.');
+    await arrow(screen, 'ArrowUp', 'full');
+    expect(checked(screen)).toEqual(['claude-side']);
+  });
+
   it('labels a plan that may charge by use, keeps it selectable and promises no automatic move', async () => {
     const cloud = { ...claude, fixedPrice: false };
     const { screen } = await cards([cloud, full], { ...codexPick, providerInstanceId: 'full' });

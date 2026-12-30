@@ -85,7 +85,8 @@ function price(plan: T3ProviderLimits | undefined, sub: SubscriptionStatus | und
     plan?.limits?.windows.some((w) => !w.someModels && (w.kind === 'session' || w.kind === 'weekly')) ||
     finite(sub?.fiveHourPct) || finite(sub?.sevenDayPct)
   );
-  return { fixedPrice };
+  // T3 may be offline or may have omitted a plan from its answer. Neither says how it bills.
+  return plan || fixedPrice ? { fixedPrice } : {};
 }
 
 /** Off in T3, by its settings or by its own word. */
