@@ -748,6 +748,24 @@ describe('what "Not sent" lists of a closed card', () => {
     expect(listed()).toEqual([['typed', 'Defer this\n\nTake red']]);
   });
 
+  it('checks a hundred long T3 form IDs in addresses that fit, keeping the drafts off Not sent', async () => {
+    const forms = Array.from({ length: 100 }, (_, i) => {
+      const prefix = `@studio/checkout-${i}/runtime-request:provider:`;
+      const id = (prefix + 'agent:turn:action:'.repeat(20)).slice(0, 393) + ':12345678-1234-4567-89ab-123456789abc';
+      return asks(id, 1);
+    });
+    for (const form of forms) await write(form, 'Blue');
+    server = has(...forms.map((form) => closed(form, 'cleared_at_source')));
+    await show(open);
+    expect(questions.flat().sort()).toEqual(forms.map(({ id }) => id).sort());
+    for (const ids of questions) {
+      const url = '/api/cards/closed?' + new URLSearchParams(ids.map((id) => ['id', id]));
+      expect(url.length).toBeLessThanOrEqual(8192);
+    }
+    expect(listed()).toEqual([]);
+    expect(box(forms[0].id)).toEqual(['Blue', undefined]);
+  });
+
   it('asks about more than a hundred cards in several questions', async () => {
     for (let one = 0; one < 101; one += 1) await write(asks(`card-${one}`, 1), 'Blue');
     server = has();

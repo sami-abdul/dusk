@@ -604,7 +604,8 @@ export const healthResponseSchema = z.object({
 const t3Id = z.string().max(4096);
 const askMessageId = t3Id.nullable();
 /** A paired machine's card is named by its machine, its thread and its ask, with T3's ID of each. */
-const cardId = z.string().min(1).max(1400);
+export const MAX_CARD_ID_LENGTH = 1400;
+const cardId = z.string().min(1).max(MAX_CARD_ID_LENGTH);
 
 /** What the client last saw of a card. A mismatch is refused instead of overwriting newer state. */
 const expectedCardState = z.object({
