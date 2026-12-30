@@ -120,6 +120,43 @@ describe('plans that may be billed by use', () => {
   const cloud = read('codex', { label: 'Amazon Bedrock' });
   const full = limits('claude-main', 100);
   const pick = { provider: 'claude-main', model: 'small-haiku' };
+  it.each([null, '2026-01-01T00:00:30Z'])('keeps the price when T3 goes offline and a window expires or has no reset time: %s', async (resetsAt) => {
+    let now = Date.parse('2026-01-01T00:00:00Z');
+    const business = read('codex', { label: 'ChatGPT Business Subscription' }, [{ ...weekly, resetsAt }]);
+    let sent: T3ProviderLimits[] | null = [limits('claude-main', null, { auth: 'unauthenticated' }), business];
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: !!sent, providers: [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')] }),
+      t3Sent: () => sent, now: () => now, listSubscriptions: () => [], problem: () => null,
+    });
+    const automation = new AutomationService(new Store(':memory:'), config(), () => ({}) as never, planner);
+    automation.update(pick, { profile: t3ProfileOnDisk(config()) });
+    expect((await automation.choosePlan()).provider).toBe('codex-main');
+    sent = null;
+    now += 61_000;
+    expect((await planner.candidates()).candidates[1]).toMatchObject({ fixedPrice: true, quota: { headroomPct: null } });
+    expect((await automation.choosePlan()).provider).toBe('codex-main');
+  });
+
+  it('keeps an existing move while T3 checks the sign-in again, unless it reports a reason to stop', () => {
+    let sent = [full, limits('codex-main', 10)];
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: true, providers: [] }), t3Sent: () => sent, listSubscriptions: () => [], problem: () => null,
+    });
+    const allowed = () => planner.stillCanStandIn('codex-main', 'gpt-mini');
+    expect(allowed()).toBe(true);
+    sent = [full, limits('codex-main', null, { status: 'warning', auth: 'unknown' })];
+    expect(allowed()).toBe(true);
+    sent = [full, limits('codex-main', null, { status: 'warning', installed: true, auth: 'unknown' })];
+    expect(allowed()).toBe(true);
+    for (const plan of [cloud, limits('codex-main', 100), limits('codex-main', null, { auth: 'unauthenticated' }),
+      limits('codex-main', null, { auth: 'unknown', fixedPrice: false }), limits('codex-main', null, { auth: 'unknown', fixedPrice: null })]) {
+      sent = [full, plan];
+      expect(allowed()).toBe(false);
+    }
+    sent = [full];
+    expect(allowed()).toBe(false);
+  });
+
   it('runs only the rules with Amazon left and closes the card when a fixed-price plan can run', async () => {
     let other = cloud;
     const { automation, store } = setup(() => [full, other]);
@@ -223,11 +260,13 @@ describe('plans that may be billed by use', () => {
   });
 
   it('waits quietly while T3 checks the only alternative', async () => {
+    fs.writeFileSync(file('environment-id'), 'fixture');
     const { automation, store } = setup(() => [full, limits('codex-main', null, { status: 'warning', auth: 'unknown' })]);
     automation.update(pick, { profile: t3ProfileOnDisk(config()) });
     expect((await automation.choosePlan()).provider).toBe('');
     expect(store.getCardById(PLAN_CARD_ID)).toBeNull();
     expect(automation.settings.providerNote).toBeNull();
+    expect((await automation.run()).hold).toBe('room');
   });
 
   it('promises cover only for a fixed-price plan, in both Health and the maintenance agent', () => {

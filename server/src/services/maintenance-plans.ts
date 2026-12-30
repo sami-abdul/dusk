@@ -388,10 +388,11 @@ export interface PlannerDeps {
   t3TtlMs?: number;
 }
 
-/** What T3 said a while ago, as far as it still holds: a usage window that has reset since says nothing. */
+/** A stale window still tells us how the plan is billed, but no longer how much room it has. */
 function stillTrue(answer: readonly T3ProviderLimits[], now: number): T3ProviderLimits[] {
   return answer.map((p) => (p.limits
-    ? { ...p, limits: { ...p.limits, windows: p.limits.windows.filter((w) => Date.parse(w.resetsAt ?? '') > now) } }
+    ? { ...p, ...(price(p, undefined).fixedPrice && { fixedPrice: true }),
+        limits: { ...p.limits, windows: p.limits.windows.filter((w) => Date.parse(w.resetsAt ?? '') > now) } }
     : p));
 }
 
@@ -513,7 +514,10 @@ export class MaintenancePlanner {
     const plan = this.t3Cache.value.find((p) => p.instanceId === provider);
     if (!plan || (plan.models?.length && !plan.models.some((m) => m.id === model))) return false;
     const facts = factsFor(plan, this.subscriptions());
-    return canStandIn({ ...price(plan, facts[3]), quota: modelQuota(model, now, ...facts) });
+    const quota = modelQuota(model, now, ...facts);
+    // A pending sign-in check alone cannot undo a move that already passed the price check.
+    if (unread(plan) || plan.auth === 'unknown') return quota.healthy && plan.fixedPrice !== false && plan.fixedPrice !== null;
+    return canStandIn({ ...price(plan, facts[3]), quota });
   }
 
   /** Whether another plan in T3 can stand in for `provider` right now. */

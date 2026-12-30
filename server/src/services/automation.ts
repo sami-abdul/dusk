@@ -51,6 +51,7 @@ type Plan = Pick<AutomationSettingsState, 'provider' | 'model' | 'effort'>;
 type Basis = Plan & { profile: string };
 const NO_PLAN: Readonly<Plan> = { provider: '', model: '', effort: null };
 const STOPPED_CHANGED = 'The plan changed during this run, so tidying stopped. The next run uses the new plan.';
+const STOPPED_MOVE = "The plan that tidying had moved to can't be used any more, so nothing more was sent to it. The next run chooses again.";
 const STOPPED_GONE = 'Something in this batch changed or was removed during the run, so it was not sent.';
 /** The Needs You card raised when no subscription can run tidying. */
 export const PLAN_CARD_ID = 'auto-health:maintenance-plan';
@@ -656,7 +657,7 @@ export class AutomationService {
     // A pick made before T3 named its profile follows the first one it names, see `currentPick`.
     if (basis.profile !== 'local' && basis.profile !== profileOnDisk(this.config)) return STOPPED_CHANGED;
     if ((plan.provider !== pick.provider || plan.model !== pick.model) &&
-        !this.planner?.stillCanStandIn(plan.provider, plan.model)) return STOPPED_CHANGED;
+        !this.planner?.stillCanStandIn(plan.provider, plan.model)) return STOPPED_MOVE;
     return null;
   }
 
@@ -876,10 +877,11 @@ export class AutomationService {
       else waiting = waits;
     }
     this.store.reconcileWorkstreamsFromOpenCards();
+    const hold = withoutT3(this.config) ? null : holdOf({ ...this.settings, ...plan });
     return {
       ...outcome,
       // Without a T3 there is no plan to pick, and nothing keeps tidying from what it can do.
-      hold: !this.state.tasks.some((task) => task.enabled) ? 'parts' as const : withoutT3(this.config) ? null : holdOf({ ...this.settings, ...plan }),
+      hold: !this.state.tasks.some((task) => task.enabled) ? 'parts' as const : basis && hold === 'pick' ? 'room' as const : hold,
       // One that runs already is none that failed.
       ok: runs.every((run) => run.status !== 'error'),
       // Why one failed goes along. Without its plan each fails for the same reason, which is said once.

@@ -135,8 +135,9 @@ describe('one gate in front of every model call', () => {
     afterFirstCall(() => { sent = plans('apiKey'); });
     const result = await auto.run('reconcile_cards');
     expect(starts(file('t3'))).toEqual(['second']);
-    expect(result.run.summary).toMatch(/plan changed/i);
-    expect(pending.allow()).toMatch(/plan changed/i);
+    const stopped = "The plan that tidying had moved to can't be used any more, so nothing more was sent to it. The next run chooses again.";
+    expect(result.run.summary).toContain(stopped);
+    expect(pending.allow()).toBe(stopped);
   });
 
   it('stops the rest of a run when the person changes the plan during it', async () => {
