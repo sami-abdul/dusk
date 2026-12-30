@@ -956,6 +956,27 @@ describe('An ask that the person moves to another day', () => {
     return { t3, d, sends };
   };
 
+  it('keeps the day of an item only the repeat has when the link brings both asks together', async () => {
+    const { t3, d } = asking({ withPlan: false });
+    t3.begins('run-2', 15);
+    t3.queues('typed', `1. Done.\n2. Move to ${day(9)}.`, 20, 'run-3');
+    await soon(() => expect(days(d)).toEqual([[2, day(9)]]));
+    t3.away(() => {
+      t3.ends('ask-2', ASKS(...POINTS), 21, 'run-2');
+      t3.run({ id: 'run-3', status: 'running', startedAt: at(22) });
+      t3.ends('ask-3', ASKS(POINTS[0], POINTS[2]), 23, 'run-3');
+    });
+    t3.lists();
+    t3.shows();
+    expect(d.list().sort()).toEqual([['ask-2', [2, 3]], ['ask-3', [1, 2]]]);
+    expect(d.card('ask-2')!.items[1].needed?.day).toBe(day(9));
+    // This time the agent has seen the reply and asks for everything again.
+    t3.begins('run-4', 24);
+    t3.ends('ask-4', ASKS(...POINTS), 25);
+    expect(d.list()).toEqual([['ask-4', [1, 2, 3]]]);
+    expect(d.card('ask-4')!.items[1].needed).toBeFalsy();
+  });
+
   it.each([true, false])('gets the answer that Dusk on another computer sends for it, and a newer ask with the same items does not (a plan can read: %s)', async (withPlan) => {
     // Nothing is in the newer one that is not in the older one too. The line above the words would do for both.
     const { d, sends } = await beside([POINTS[0], POINTS[1]], { withPlan });

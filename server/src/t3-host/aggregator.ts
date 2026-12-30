@@ -874,7 +874,8 @@ function runStatus(state: Thread, mark: MessageMark): string | undefined {
  * `isInFront` says of an ask whether others wait behind its card, `onWords` what the person's words are for it, and `isKept`
  * whether they moved it to another day.
  */
-function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state: Thread, isInFront: (id: string, newer?: AskInput) => boolean,
+function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state: Thread, stored: readonly StoredAsk[],
+  isInFront: (id: string, newer?: AskInput) => boolean,
   onWords: (ask: AskInput) => Weighed, isKept: (ask: AskInput) => boolean, extraAsides: (ask: AskInput) => readonly Aside[] = () => []): AskInput[] {
   const { row } = state;
   const environmentId = adapter.host.id;
@@ -995,6 +996,20 @@ function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state:
   }
   // The question that waits beside a failure which asks for nothing.
   if (before) asks.push(askOfLines(before));
+  // A full read can bring a repeat and a newer question together. Look for the repeat of a
+  // postponed question too, while the person's words were still waiting in the queue.
+  if (!isAsking) for (const ask of stored) {
+    if (ask.kind !== 'closing' || ask.status !== 'open') continue;
+    const { read } = onWords(ask);
+    if (!read?.keepsOpen) continue;
+    const repeat = state.evidence.marks.findLast((mark) => !mark.streaming && mark.closing && asksForSomething(mark.closing) && !mark.passing &&
+      time(mark.writtenAt) > time(ask.content.writtenAt ?? ask.askAt) && mark.closing.items.length === ask.content.items.length &&
+      mark.closing.items.every((item, i) => item.ask === ask.content.items[i].ask));
+    if (!repeat || isLeft(repeat) || asks.some((one) => one.askId === repeat.id)) continue;
+    if (!state.evidence.marks.some((m) => read.words.has(m.id) && wasUnread(state, m, time(repeat.writtenAt)))) continue;
+    const again = askOfLines(repeat);
+    if (isKept(again)) asks.push(again);
+  }
   // What the agent went on after before a person first connected this machine is old, and closes by the old rule.
   const { doneRuleFrom = Infinity } = state.evidence;
   const connectedAt = time(adapter.host.firstAddedAt ?? adapter.host.addedAt);
@@ -1494,7 +1509,7 @@ export class EnvironmentAggregator {
         const own = storedById.get(ask.id);
         return own ? this.notFor(own) : [];
       };
-      const found = liveAsks(host.adapter, host.providers, state, isInFront, onWords, isKept, extraAsides).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
+      const found = liveAsks(host.adapter, host.providers, state, stored, isInFront, onWords, isKept, extraAsides).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
         if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];

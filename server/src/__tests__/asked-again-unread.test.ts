@@ -914,6 +914,57 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
     expect(shown()).toContainEqual({ open: TASKS.slice(1), settled: { [TASKS[0]]: 'It is called.' } });
   });
 
+  // The repeat was written before the agent saw the person's words. The next ask was written after it did.
+  const times = ['both together', 'while the agent finishes', 'after the repeat', 'when the queue starts', 'after both'] as const;
+  const cases = times.flatMap((when) => [false, true].flatMap((reads) =>
+    (['postponed', 'partly answered', 'untouched'] as const).map((state) => ({ when, reads, state }))));
+
+  it.each(cases)('reads the two asks $when, with the first $state and a plan available: $reads', async ({ when, reads, state }) => {
+    await start(TASKS, { reads });
+    // An answer normally schedules another read. Let this test choose exactly when it happens.
+    const again = vi.spyOn(server.sync, 'weighAgain').mockImplementation(() => {});
+    const look = async (at: typeof when) => {
+      if (when === at) expect((await server.sync.syncT3Fast({ force: true })).ran).toBe(true);
+    };
+    const { run } = await sends('Look at the lights too.', { by: 'agent' });
+    const later = reads ? MOVED[1] : `2. Move to ${LAST}.`;
+    const waiting = state === 'untouched' ? await sends('Check the doors too.', { by: 'agent', waits: true })
+      : await sends(state === 'postponed' ? later : `1. Done.\n${later}`, { waits: true });
+    await sync();
+    t3.seedMessage(next('m'), 'th-1', 'assistant', `Here is where it stands.\n\n${block(TASKS)}`, await now(), { runId: run });
+    await look('while the agent finishes');
+    setRun(run, { status: 'completed' }, await now());
+    await look('after the repeat');
+    await queue.begins(waiting);
+    await look('when the queue starts');
+    const newer = [TASKS[0], TASKS[2]];
+    await agent.asks(waiting.run, newer);
+    await look('after both');
+    again.mockRestore();
+    await sync();
+
+    const latest = { open: newer, settled: {} };
+    if (state === 'untouched') {
+      expect(shown()).toEqual([latest]);
+      return;
+    }
+    const earlier = state === 'postponed' ? { open: TASKS, settled: {} } : { open: TASKS.slice(1), settled: { [TASKS[0]]: 'Done.' } };
+    expect(shown()).toHaveLength(2);
+    expect(shown()).toEqual(expect.arrayContaining([earlier, latest]));
+    expect(days().find((card) => TASKS[1] in card)).toEqual({ ...NONE, [TASKS[1]]: reads ? TUESDAY : LAST });
+  });
+
+  it('leaves the old day behind when the agent had the reply before asking again', async () => {
+    await start(TASKS, { reads: false });
+    const { run } = await sends(`2. Move to ${LAST}.`);
+    await sync();
+    expect(days()).toEqual([{ ...NONE, [TASKS[1]]: LAST }]);
+    await agent.asks(run, TASKS);
+    await agent.asks((await sends('Check the doors too.', { by: 'agent' })).run, [HALL]);
+    await sync();
+    expect(shown()).toEqual([{ open: [HALL], settled: {} }]);
+  });
+
   it.each([true, false].flatMap((reads) => [[reads, 'first'], [reads, 'second']] as const))(
     'gets the answer that the inbox on another computer sent for it, and a newer ask with the same items does not, where a plan can read: %s, for the %s time that it was asked',
     async (reads, time) => {

@@ -7150,6 +7150,12 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     if (askedAgain && takeOut(askedAgain)) addToTalk(askedAgain);
     const existingOpen = openAsks.find((a) => a.dedupKey === asked.dedupKey);
     if (existingOpen) {
+      // Carry the postponement to the repeat before the next question can replace it in this same read.
+      // wordsFor leaves out replies the agent already had when it asked again.
+      if (answers && isPutOff(existingOpen)) {
+        const earlier = wordsFor(asked).filter(({ at }) => Date.parse(at) <= asked.createdAtMs);
+        if (earlier.length) answers.look(asShown(asked), earlier);
+      }
       for (const id of asked.mergedMessageIds) existingOpen.mergedMessageIds.add(id);
       const { mergedMessageIds } = existingOpen;
       Object.assign(existingOpen, asked, { mergedMessageIds, typedUnder: undefined, openedAtMs: undefined, draftIds: undefined });
