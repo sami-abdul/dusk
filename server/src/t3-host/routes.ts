@@ -1085,11 +1085,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     if (route?.mode === 'rpc') {
       // Each code the t3 command mints adds a client in T3, so the check mints one at most every five minutes.
       if (!force && Date.now() - mintedAt < PAIR_EVERY_MS) return false;
-      if (route.health === 'unauthorized' || adapter.sessionEndsWithin('local', RENEW_BEFORE_MS)) return true;
-      // T3 may have started again on another port. It is paired there once it answers as this device.
-      if (route.health !== 'offline') return false;
+      const renew = route.health === 'unauthorized' || adapter.sessionEndsWithin('local', RENEW_BEFORE_MS);
+      if (!renew && route.health !== 'offline') return false;
+      // Wait for T3 before starting a renewal. A failed pairing would delay the next check,
+      // including a check of the history reader while T3 is away.
       const found = await discover(signal(3500)).catch(() => null);
-      return found !== null && found.target.origin !== route.origin;
+      return found !== null && (renew || found.target.origin !== route.origin);
     }
     // Reading local history: move to T3's interface once T3 answers.
     return (await discover(signal(3500)).catch(() => null)) !== null;
