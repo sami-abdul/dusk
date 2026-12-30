@@ -5,3 +5,5 @@ In `server/src/t3-host/aggregator.ts`, count the person's first words before rem
 Use the existing first-start markers in `server/src/t3-host/asks.ts`, `server/src/t3-host/routes.ts` and `server/src/t3-host/linked-cards.ts`. Apply the three-day limit and silent arrival only to the additional questions.
 
 Exercise the rule in `server/src/__tests__/plain-questions.test.ts` and on two linked T3 servers in `scripts/t3-check/parts/stay.mjs`. Let `scripts/t3-check/lib/scene.mjs` check the number of cards for a thread throughout the trial.
+
+Look up the kinds of stored questions on the thread, including answered and replaced ones. When T3 omits who began an unfamiliar turn, protect an unanswered ordinary question. Give the additional card the existing flag that lets older versions show a question alongside others. Keep the history size and T3 requests unchanged.

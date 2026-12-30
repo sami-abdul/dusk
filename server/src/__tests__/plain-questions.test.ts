@@ -1591,6 +1591,149 @@ describe('What an agent does after its question', () => {
     expect(next.told).toEqual([]);
   });
 
+  const lastPage = (thread: ReturnType<typeof ran>, count = 75): ReturnType<typeof ran> =>
+    [thread[0], thread[1].slice(-count), thread[2]];
+  const progress = (n: number) => Array.from({ length: n }, (_, i) => `Checked box ${i + 1}.`);
+
+  it.each(['answered', 'replaced', 'Later', 'closed'])('keeps the first card when a long report loses its start after being %s', (how) => {
+    const store = new Store(':memory:');
+    const first = byHand(store);
+    const thread = ran('page', 'Page', ASKED, workerAsk);
+    first.list(thread[0]);
+    first.read(thread);
+    const card = store.listCards('open').find((c) => c.askMessageId === 'page-2-1')!;
+    if (how === 'answered') first.askStore.resolve(card.id, 'answered_in_dusk');
+    if (how === 'Later') store.updateCardStatus(card.id, 'snoozed', { snoozedUntil: '2099-01-01T00:00:00.000Z' });
+    if (how === 'closed') {
+      store.updateCardStatus(card.id, 'done');
+      store.movedByHand([card.id]);
+    }
+    first.machines.check();
+    const tail = { by: BY_ITSELF[4][1], says: progress(198) };
+    if (how === 'replaced') {
+      tail.says[0] = 'Should I order the lamps?';
+      const next = ran('page', 'Page', ASKED, workerAsk, report(tail.says[0]));
+      first.list(next[0]);
+      first.read(next);
+    }
+    const long = ran('page', 'Page', ASKED, workerAsk, tail);
+    for (const restart of [false, true]) {
+      const d = restart ? byHand(store) : first;
+      const before = d.told.length;
+      d.list(long[0]);
+      d.read(restart ? lastPage(long, 200) : long);
+      expect(ordered(d)).toEqual(how === 'replaced' ? ['page-1-1', 'page-3-1'] : ['page-1-1']);
+      if (how === 'Later') expect(store.getCardById(card.id)?.status).toBe('snoozed');
+      expect(d.told).toHaveLength(before);
+      d.machines.stop();
+    }
+  });
+
+  it.each(['worker', 'helper', 'command', 'person'])('classifies a missing turn start from the waiting question and the last personal message, %s', (who) => {
+    const first = byHand();
+    const own = ran('page', 'Page', ASKED);
+    first.list(own[0]);
+    first.read(own);
+    const by = who === 'worker' ? BY_ITSELF[4][1] : who === 'helper' ? BY_ITSELF[1][1] : who === 'command' ? BY_ITSELF[0][1] : undefined;
+    const thread = ran('page', 'Page', ASKED, { by, says: [...progress(76), 'Should I order the lamps?'] });
+    first.machines.stop();
+    for (const [i, read] of [lastPage(thread), thread].entries()) {
+      const d = byHand(first.store);
+      d.list(read[0]);
+      d.read(read);
+      expect(ordered(d)).toEqual(who === 'person' ? ['page-2-77'] : ['page-1-1', 'page-2-77']);
+      expect(d.told).toHaveLength(i ? 0 : 1);
+      d.machines.stop();
+    }
+  });
+
+  it('keeps only the new question after the person starts a long turn, live and on restart', () => {
+    const d = byHand();
+    const own = ran('page', 'Page', ASKED);
+    d.list(own[0]);
+    d.read(own);
+    const long = ran('page', 'Page', ASKED, { says: [...progress(201), 'Should I order the lamps?'] });
+    d.row(long[0]);
+    d.read(long);
+    expect(ordered(d)).toEqual(['page-2-202']);
+    expect(d.askStore.get('@studio/page/page-2-202')?.content.agentTurn).toBeUndefined();
+    expect(d.told).toHaveLength(2);
+    d.machines.stop();
+    const again = byHand(d.store);
+    again.list(long[0]);
+    again.read(lastPage(long));
+    expect(ordered(again)).toEqual(['page-2-202']);
+    expect(again.told).toHaveLength(0);
+  });
+
+  it('keeps both questions quiet when the first read has only the last 75 messages of ten reports', () => {
+    const d = byHand(new Store(':memory:'), 'online', [], at(100));
+    const reports = Array.from({ length: 10 }, (_, i) => ({ by: BY_ITSELF[4][1], says: [...progress(6), `Should I order box ${i} today?`] }));
+    const thread = ran('page', 'Page', ASKED, ...reports);
+    d.list(thread[0]);
+    d.read(lastPage(thread));
+    expect(ordered(d)).toEqual(['page-11-7', 'page-2-7']);
+    expect(d.told).toHaveLength(0);
+  });
+
+  it('keeps the ordinary kind when a short history first showed only the end of a report', () => {
+    const d = byHand();
+    const both = ran('page', 'Page', ASKED, workerAsk);
+    d.list(both[0]);
+    d.read(lastPage(both, 1));
+    expect(ordered(d)).toEqual(['page-2-1']);
+    d.read(both);
+    expect(ordered(d)).toEqual(['page-2-1']);
+    expect(d.told).toHaveLength(1);
+  });
+
+  it('lets old versions recognise the extra card without changing how its successor replaces it', () => {
+    const d = byHand();
+    const both = ran('page', 'Page', ASKED, workerAsk);
+    d.list(both[0]);
+    d.read(both);
+    expect(d.askStore.get('@studio/page/page-2-1')?.content).toMatchObject({ agentTurn: true, handed: true });
+    const next = ran('page', 'Page', ASKED, workerAsk, report('Should I order the lamps?'));
+    d.list(next[0]);
+    d.read(next);
+    expect(ordered(d)).toEqual(['page-1-1', 'page-3-1']);
+    expect(d.asks()['page/page-2-1']).toBe('superseded_in_t3');
+  });
+
+  it.each(['reports', 'answered report'])('sends an answer to the original card with only the last 75 messages, %s', async (how) => {
+    const t3 = await anotherMachine();
+    const answered = how === 'answered report';
+    const turns = [ASKED];
+    if (answered) turns.push(workerAsk);
+    hold(t3, ran('page', 'Page', ...turns));
+    const first = await dusk(t3, ruleSince(0));
+    await open(first, ...turns.map(() => 'page'));
+    const cards = (await first.feed()).cards;
+    const original = cards.find((card) => card.askMessageId === 'page-1-1')!;
+    const reply = (d: Dusk, card: InboxCard, message: string) =>
+      d.call('POST', `/cards/${encodeURIComponent(card.id)}/reply`, { message, clientRequestId: card.askMessageId });
+    if (answered) {
+      expect((await reply(first, cards.find((card) => card !== original)!, 'Remove the redirect.')).status).toBe(200);
+      const [{ messageId, text }] = t3.state.commands;
+      turns.push({ by: { id: messageId, text }, says: ['I did that.'] });
+      hold(t3, ran('page', 'Page', ...turns));
+      t3.drop();
+      await vi.waitFor(() => expect(t3.state.sockets).toBeGreaterThan(1));
+      await later();
+    }
+    await first.close();
+    for (let n = 0; n < 10; n++) turns.push({ by: BY_ITSELF[4][1], says: [...progress(6),
+      answered ? 'I checked.' : `Should I order box ${n} today?`] });
+    hold(t3, lastPage(ran('page', 'Page', ...turns)));
+    const d = await dusk(t3, first.dbPath);
+    await d.shows('Page');
+    await later();
+    expect((await d.feed()).cards.map((card) => card.askMessageId).sort()).toEqual(answered ? ['page-1-1'] : ['page-1-1', 'page-11-7']);
+    expect(d.alerts).toHaveLength(answered ? 0 : 1);
+    expect((await reply(d, original, 'Publish the page on Monday.')).status).toBe(200);
+    expect(t3.state.commands.at(-1)?.text).toContain('Publish the page on Monday.');
+  });
+
   it('remembers a worker question without its sender and checks both cards again before sending', () => {
     const both = ran('page', 'Page', ASKED, workerAsk);
     const d = byHand();

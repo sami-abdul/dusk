@@ -11,3 +11,9 @@
 - [x] 2.1 Reproduce lost questions on update and when T3 omits the start of a thread.
 - [x] 2.2 Select and store the newest question from another agent's turn separately. Verify replies, alerts, restart and offline reads.
 - [x] 2.3 Verify both questions on linked T3 servers and rerun the two trials.
+
+## 3. Keep the original question when a turn loses its start
+
+- [x] 3.1 Reproduce the loss after a long thread and after returning to an earlier Dusk.
+- [x] 3.2 Keep stored question kinds, check unrecognised turns and test answers and restarts.
+- [x] 3.3 Verify the old and new versions on one database and run the linked checks both ways.
