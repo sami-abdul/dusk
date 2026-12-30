@@ -2,7 +2,7 @@ import { BRAND } from '@dusk/shared/brand';
 import { foundWorkstreamDetailSchema, workGroupDetailSchema, workstreamsAnswerSchema } from '@dusk/shared/schemas';
 import { NO_BUILDS } from '@dusk/shared/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ask, away, busy, known, machine, many, project, pull, reviews, row, scattered, source, thread } from '../../__tests__/made-up-work.js';
+import { ask, away, busy, known, machine, many, NOW, project, pull, reviews, row, scattered, source, thread } from '../../__tests__/made-up-work.js';
 import { STARTING_WORKSPACES } from '../../config.js';
 import { Store } from '../../db.js';
 import { setPersonTimeZone } from '../../person-time.js';
@@ -79,6 +79,7 @@ describe('the list', () => {
   });
 
   it('says of each how it stands, where it lives and what is in it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: NOW });
     const found = start(source(busy(), { asks: () => [ask('card-1', 'Studio:billing', 'Which tax rate?'), ask('card-2', 'Attic:t1', 'Elsewhere')] }));
     await look(found);
     const billing = called(found, 'Billing');
