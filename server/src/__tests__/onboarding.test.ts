@@ -1233,9 +1233,9 @@ describe('the plans tidying can run on', () => {
     expect(resets(at('session', 100, '2026-12-21T10:00:00.000Z'), at('weekly', 100, '2026-12-20T09:59:00.000Z'))).toBe('2026-12-21T10:00:00.000Z');
   });
 
-  it('ranks known room first, then unknown room, then low room, then plans that cannot serve', () => {
+  it('ranks fixed-price plans with known room first, then unknown room, then low room, then plans that cannot serve', () => {
     const t3: T3ProviderLimits[] = [
-      { instanceId: 'roomy', driver: 'codex', enabled: true, status: 'ready', auth: 'authenticated', limits: null },
+      { instanceId: 'roomy', driver: 'codex', fixedPrice: true, enabled: true, status: 'ready', auth: 'authenticated', limits: null },
     ];
     const ranked = rankPlans(build(t3, [subscription('busy', 80, 40), subscription('empty', 5, 5)]));
     expect(ranked.map((c) => c.providerInstanceId)).toEqual(['empty', 'roomy', 'busy', 'gone']);

@@ -1,4 +1,5 @@
 import {
+  canStandIn,
   consentFor,
   samePlan,
   type LeftOutPlan,
@@ -106,7 +107,7 @@ export function agreedPlan(prefs: OnboardingPreferences): MaintenanceModelConfig
  */
 export function recommendedPlan(plans: TidyingPlans): string | null {
   const [best] = plans.candidates;
-  return plans.candidates.length > 1 && best.quota.healthy && best.quota.headroomPct !== null ? best.providerInstanceId : null;
+  return plans.candidates.length > 1 && canStandIn(best) && best.quota.headroomPct !== null ? best.providerInstanceId : null;
 }
 
 /**
@@ -164,5 +165,5 @@ export function untilItRuns({ quota }: Pick<MaintenanceModelCandidate, 'quota'>,
 /** What happens when a plan that cannot run now is the one picked. The others then run on the model they start with. */
 export function waitingText(plan: MaintenanceModelCandidate, plans: readonly MaintenanceModelCandidate[]): string | null {
   return plan.quota.healthy ? null : untilItRuns(plan, plans.some((other) =>
-    other.providerInstanceId !== plan.providerInstanceId && withRoomOf(other, other.recommendedModel).quota.healthy));
+    other.providerInstanceId !== plan.providerInstanceId && canStandIn(withRoomOf(other, other.recommendedModel))));
 }

@@ -716,7 +716,9 @@ describe('a run while T3 is not there to name its plans', () => {
     const runtime = { ...loadConfig(), t3DataDir: file('t3') };
     let t3: T3ProviderLimits[] | null = null;
     const planner = new MaintenancePlanner({
-      getCatalog: readCatalog, t3Limits: async () => t3, t3TtlMs: 0, listSubscriptions: () => [], problem,
+      getCatalog: readCatalog, t3Limits: async () => t3, t3TtlMs: 0, problem,
+      // The kit still knows Studio has a weekly limit while T3 is down.
+      listSubscriptions: () => [{ providerId: 'studio', sevenDayPct: 60 } as never],
       now: () => Date.parse('2026-08-01T10:00:00.000Z'),
     });
     const automation = new AutomationService(store, runtime, () => ({}) as never, planner);

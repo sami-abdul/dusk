@@ -112,6 +112,42 @@ export async function run({ report, rig, scene, minutes, out }) {
       });
     }
 
+    for (const machine of BOTH) {
+      await report.point(`An answer in ${APP} makes an agent's thread the person's on ${WHERE[machine]}`, async () => {
+        const next = { say: `I checked both streets.\n\n${closing('NEEDS YOU', 'Say which street', 'it waits')}` };
+        for (const later of [false, true]) {
+          const name = `Count the ${later ? 'tables' : 'chairs'} on ${label(machine)}`;
+          const then = later ? { say: `Small it is.\n\n${closing('DONE')}` } : next;
+          const id = await scene.add(machine, name, [
+            { ask: { question: 'Which size?', options: ['Small', 'Large'], then: [then] } },
+          ], { by: 'agent', alerts: null });
+          await scene.shows(name, 'card');
+          const card = await scene.cardOf(name);
+          const { requestId, mark, questions } = card.metadata.t3Question;
+          const answers = Object.fromEntries(questions.map(({ id }) => [id, { picks: [0], own: null }]));
+          // The question can go away as soon as its answer arrives.
+          const thread = scene.threads.get(name);
+          thread.shows = null;
+          await rig.dusk(`/api/cards/${encodeURIComponent(card.id)}/answer`, { method: 'POST', body: { requestId, mark, answers } });
+          await rig.settled(machine, id);
+          if (later) {
+            await scene.shows(name, 'thread');
+            thread.shows = null;
+            await rig.message(machine, id, 'And the street?', { by: 'command', steps: [next] });
+          }
+          // The form we just answered can still be the card until the next read.
+          let asks = '';
+          for (let i = 0; i < 60 && asks !== 'Say which street'; i++) {
+            await sleep(500);
+            asks = await scene.cardOf(name).then((one) => one.items.map(({ ask }) => ask).join(', '), (error) => error.message);
+          }
+          check(asks === 'Say which street', `"${name}" asks: ${asks}`);
+          await scene.shows(name, 'card');
+        }
+        return 'The next request had a card both in the same turn and in a later turn an agent started.';
+      });
+    }
+
     const snoozed = [];
     for (const machine of BOTH) {
       const name = machine === 'laptop' ? 'Book the bus' : 'Book the ferry';

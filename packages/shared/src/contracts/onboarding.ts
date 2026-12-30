@@ -182,7 +182,16 @@ export interface TidyingModel {
   quota?: MaintenanceModelCandidate['quota'];
 }
 
+/** An automatic move needs positive evidence of a fixed price. A person can pick any plan. */
+export function canStandIn(plan: Pick<MaintenanceModelCandidate, 'fixedPrice' | 'unread' | 'quota'>): boolean {
+  return plan.fixedPrice === true && !plan.unread && plan.quota.healthy;
+}
+
 export interface MaintenanceModelCandidate {
+  /** Covers the whole plan, regardless of which model is on the card. */
+  fixedPrice?: boolean;
+  /** T3 is still checking this plan at startup. */
+  unread?: true;
   providerInstanceId: string;
   displayName: string;
   shortBadge: string;
