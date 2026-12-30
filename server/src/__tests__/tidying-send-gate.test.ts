@@ -10,6 +10,8 @@ import { createApp } from '../index.js';
 import { linkedItemCard } from '../linked-accounts/cards.js';
 import * as llm from '../services/automation-llm.js';
 import { AutomationService } from '../services/automation.js';
+import { MaintenancePlanner } from '../services/maintenance-plans.js';
+import { parseProviderLimits } from '../t3-host/provider-limits.js';
 import type { RuntimeConfig } from '../types.js';
 import { WhatsAppIntake } from '../whatsapp/intake.js';
 import type { WhatsAppMacAdapter } from '../adapters/whatsapp-mac.js';
@@ -87,10 +89,10 @@ function waitingChat(store: Store, id: string) {
     ]));
 }
 
-function duplicateAsks(store: Store) {
+function duplicateAsks(store: Store, threadId = 'thread') {
   for (const [i, title] of ['Choose the new name', 'Decide the delivery date'].entries()) {
-    const card = linkedItemCard({ url: null, connectorId: 'gitlab', externalId: String(i), reason: 'Decide', title, where: null, from: null, updatedAt: new Date().toISOString() } as never, 'tools', new Date(Date.now() - (2 - i) * 1000).toISOString());
-    store.upsertCard({ ...card, threadId: 'thread', kind: 'decision', askMessageId: String(i) });
+    const card = linkedItemCard({ url: null, connectorId: 'gitlab', externalId: threadId + i, reason: 'Decide', title, where: null, from: null, updatedAt: new Date().toISOString() } as never, 'tools', new Date(Date.now() - (2 - i) * 1000).toISOString());
+    store.upsertCard({ ...card, threadId, kind: 'decision', askMessageId: String(i) });
   }
 }
 
@@ -105,6 +107,39 @@ function afterFirstCall(after: () => void) {
 }
 
 describe('one gate in front of every model call', () => {
+  it('checks each send after a move, even when the person kept the same pick', async () => {
+    t3Folder(file('t3'), 'A');
+    const store = new Store(':memory:');
+    const plans = (type: string) => parseProviderLimits({ providers: [
+      { instanceId: 'first', driver: 'claudeAgent', status: 'error', auth: { status: 'unauthenticated' } },
+      { instanceId: 'second', driver: 'claudeAgent', status: 'ready', auth: { status: 'authenticated', type, label: 'Claude Max Subscription' } },
+    ] });
+    let sent: ReturnType<typeof plans> | null = plans('subscription');
+    const planner = new MaintenancePlanner({
+      t3Sent: () => sent, listSubscriptions: () => [], problem: () => null,
+      getCatalog: async () => ({ live: true, providers: ['first', 'second'].map((id) => ({
+        providerInstanceId: id, displayName: id, shortBadge: id, driver: 'claudeAgent', enabled: true, accentColor: null,
+        status: 'unknown' as const, models: [{ id: 'm', label: 'm', options: [] }],
+      })) }),
+    });
+    const auto = new AutomationService(store, config(), () => ({}) as never, planner);
+    auto.update({ provider: 'first', model: 'm' }, { profile: 'A' });
+    const pending = await auto.planAtOnce(null);
+    if (!('plan' in pending)) throw new Error('Expected a replacement plan');
+    expect(pending.plan.provider).toBe('second');
+    sent = null;
+    expect(pending.allow()).toBeNull();
+    sent = plans('subscription');
+    duplicateAsks(store, 'one');
+    duplicateAsks(store, 'two');
+    afterFirstCall(() => { sent = plans('apiKey'); });
+    const result = await auto.run('reconcile_cards');
+    expect(starts(file('t3'))).toEqual(['second']);
+    const stopped = "The plan that tidying had moved to can't be used any more, so nothing more was sent to it. The next run chooses again.";
+    expect(result.run.summary).toContain(stopped);
+    expect(pending.allow()).toBe(stopped);
+  });
+
   it('stops the rest of a run when the person changes the plan during it', async () => {
     t3Folder(file('t3'), 'A');
     const store = new Store(':memory:');
@@ -246,7 +281,7 @@ describe('offers that go out of date', () => {
     t3Folder(file('t3'), 'A');
     const store = new Store(':memory:');
     const candidate = (id: string) => ({
-      providerInstanceId: id, recommendedModel: 'm', recommendedEffort: null, displayName: id, driver: 'claudeAgent',
+      providerInstanceId: id, fixedPrice: true, recommendedModel: 'm', recommendedEffort: null, displayName: id, driver: 'claudeAgent',
       models: [{ id: 'm', label: 'm', options: [] }], quota: { healthy: true, headroomPct: 50, exhausted: false, note: null, source: 't3' },
     });
     let candidates = [candidate('first')];

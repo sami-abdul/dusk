@@ -27,6 +27,12 @@ If you installed Dusk with `--no-service`, press `Ctrl+C` in its terminal and ru
 | `t3DataDir`, `t3CliBin` | [Where T3 is](t3.md#where-dusk-looks-for-t3) | The usual places |
 | `workspaces` | Your own [groups](#groups) | Work and Personal |
 
+## Tidying plan
+
+Pick any plan in **Settings** under **Tidying plan**. **May be billed by use** means that each question could cost you money. Dusk uses that plan only if you pick it.
+
+If your plan cannot run, Dusk tries another fixed-price plan for that pass. If none can run, the fixed rules still run and **Give tidying a plan** explains why Dusk is waiting.
+
 ## Groups
 
 A group is an area of work, such as one client or one product. Dusk finds the groups of your work by itself, and you can set your own in the file. There each entry of `workspaces` is a group, and entries with the same `context` are one group together:

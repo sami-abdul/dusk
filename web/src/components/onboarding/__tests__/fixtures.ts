@@ -25,6 +25,7 @@ export const candidates: MaintenanceModelCandidate[] = [
     accentColor: '#3F5F9A',
     driver: 'codex',
     status: 'ok',
+    fixedPrice: true,
     quota: { headroomPct: 82, fiveHourUsedPct: 18, sevenDayUsedPct: 10, exhausted: false, healthy: true, source: 't3', note: null },
     models: [
       { id: 'model-mini', label: 'Model Mini', efforts: [low, medium], recommendedEffort: 'low' },
@@ -42,6 +43,7 @@ export const candidates: MaintenanceModelCandidate[] = [
     accentColor: '#6B5BB5',
     driver: 'claudeAgent',
     status: 'ok',
+    fixedPrice: true,
     // Low on room still serves; it only ranks lower.
     quota: { headroomPct: 12, fiveHourUsedPct: 88, sevenDayUsedPct: 40, exhausted: false, healthy: true, source: 't3', note: null },
     models: [{ id: 'small-model', label: 'Small Model', efforts: [], recommendedEffort: null }],

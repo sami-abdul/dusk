@@ -136,6 +136,7 @@ export function PlanCards({
                   {now && <span className="plan-tag">In use now</span>}
                 </span>
                 <span className="plan-model" data-plan-model>{pickModelText(plan, mine)}</span>
+                {plan.fixedPrice === false && <span className="plan-model">May be billed by use</span>}
               </span>
               <span className="plan-dot" aria-hidden="true">{checked && <Check strokeWidth={3} />}</span>
               <span className="plan-room" data-tone={room.tone} data-plan-room>

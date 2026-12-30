@@ -30,7 +30,7 @@ const PATIENT = { timeout: 8_000 };
 /** A plan as T3 names it, that is signed in and has room. */
 const codex = {
   instanceId: 'codex', driver: 'codex', displayName: 'Codex', enabled: true, installed: true, version: '0.161.0', status: 'ready',
-  auth: { status: 'authenticated', type: 'chatgpt' }, models: [{ slug: 'gpt-5.6-mini', name: 'GPT-5.6 Mini', isCustom: false }],
+  auth: { status: 'authenticated', type: 'chatgpt', label: 'ChatGPT Plus Subscription' }, models: [{ slug: 'gpt-5.6-mini', name: 'GPT-5.6 Mini', isCustom: false }],
   skills: [], slashCommands: [], checkedAt: date,
 };
 
