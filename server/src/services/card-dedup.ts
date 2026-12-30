@@ -436,7 +436,8 @@ const GENERIC_SUPERSEDE_WORDS = new Set([
  * report, and what it asks once it is done is no urgent question, so neither takes the place of one it stopped for.
  */
 const lastsAsLong = (older: Candidate, newer: Candidate): boolean =>
-  !asksInPassing(newer) || (newer.metadata.closingState === 'DONE' && asksInPassing(older));
+  (!newer.metadata.agentTurn || older.metadata.agentTurn === true) &&
+  (!asksInPassing(newer) || (newer.metadata.closingState === 'DONE' && asksInPassing(older)));
 
 export function canSafelySupersede(older: Candidate, newer: Candidate): boolean {
   if (older.kind !== newer.kind || !lastsAsLong(older, newer)) return false;

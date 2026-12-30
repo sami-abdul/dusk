@@ -637,7 +637,8 @@ export class LinkedCards {
         workspace: classifyWorkspace(this.config, content.threadTitle), text, messageId, createdAt: writtenAt,
         buriedTurns: content.buriedTurns ?? 0,
       }),
-      metadata: { environment, closingState: said.state, ...(content.runFailed ? { runFailed: true } : {}),
+      metadata: { environment, closingState: said.state, ...(content.agentTurn ? { agentTurn: true } : {}),
+        ...(content.runFailed ? { runFailed: true } : {}),
         ...(content.failure ? { failure: content.failure } : {}),
         ...draftFacts(messageId, said.drafts, draftNames(threadId, (id) => this.store.threadDrafts(id))),
         // Without a value it also takes the words from before off the card, once T3 asks something that no card can show.

@@ -4,6 +4,8 @@ import { readQuestions } from '@dusk/shared/t3-asks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
 import { plan, TUESDAY } from './fixtures/answers.js';
+import { READER_BOUNDS } from '../adapters/t3-history.js';
+import { reconcileCards } from '../services/card-dedup.js';
 import { Store } from '../db.js';
 import { askAlias, askPushAlias, pushKey } from '../services/push.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
@@ -14,7 +16,7 @@ import { questionOf } from '../t3-host/questions.js';
 import type { Message, Projection, ShellThread } from '../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 import {
-  anotherMachine, at, cleanup, cleanUp, database, DONE, dusk, FAILED, later, listed, NEEDS, pair, said, type Listed, type Machine, type Said,
+  anotherMachine, at, cleanup, cleanUp, database, DONE, dusk, FAILED, later, listed, NEEDS, ownHistory, pair, said, type Listed, type Machine, type Said,
 } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
@@ -966,6 +968,84 @@ const BY_ITSELF: [string, Partial<Said>][] = [
   ['another agent wrote', { createdBy: 'agent', senderThreadId: 'lead', text: 'Tell me how far you are.' }],
   ['an agent on another machine wrote', { createdBy: 'agent', linkedSender: { environmentId: 'laptop', threadId: 'lead' }, text: 'Tell me how far you are.' }],
 ];
+
+describe.each(['link alone', 'local first', 'link first'])('Two questions on one thread, %s', (first) => {
+  const original = 'Should I remove the redirect?';
+  const different = 'Should I order the oak chairs or the pine ones?';
+  const third = 'Which colour should the page have?';
+
+  async function inbox(initial: Run) {
+    const { askWaitMs } = READER_BOUNDS;
+    Object.assign(READER_BOUNDS, { askWaitMs: 200 });
+    cleanup.push(() => { Object.assign(READER_BOUNDS, { askWaitMs }); });
+    const t3 = await anotherMachine('studio');
+    const history = first === 'link alone' ? null : ownHistory();
+    const dbPath = ruleSince(0);
+    const seed = new Store(dbPath);
+    for (const key of ['answers_read_since', 'agent_turns_quiet_before', 'plain_questions_quiet_before', 'discovery_start']) seed.setMeta(key, at(0));
+    seed.close();
+    const runs = [initial];
+    let write = 0;
+    const save = () => {
+      const thread = ran('page', 'Page', ...runs);
+      thread[2].forEach((run, i) => { run.userMessageId = 'page-' + (i + 1); });
+      hold(t3, thread);
+      history?.hold(...thread);
+      history?.stores(++write * 5000);
+      return thread[0];
+    };
+    save();
+    const boot = async () => {
+      const d = await dusk(t3, dbPath, history?.config ?? { t3EnvironmentId: 'studio' });
+      await d.environments.checkLocal();
+      await d.shows('Page');
+      await vi.waitFor(() => expect(d.store.listCards('open').some((c) => c.threadTitle === 'Page')).toBe(true));
+      return d;
+    };
+    let d = await boot();
+    const cards = () => [...d.store.listCards('open'), ...d.store.listCards('snoozed')].filter((c) => c.threadTitle === 'Page');
+    const check = async () => {
+      history?.stores(++write * 5000);
+      await d.sync.syncNow(true);
+      reconcileCards(d.store);
+    };
+    const report = async (text: string) => {
+      runs.push({ by: BY_ITSELF[4][1], says: [text] });
+      const row = save();
+      if (first === 'local first') await d.sync.syncNow(true);
+      t3.send(t3.updated(row));
+      await vi.waitFor(() => expect(d.asks()[`page/page-${runs.length}-1`]).toBeDefined());
+      await vi.waitFor(() => expect(cards().some((c) => c.askMessageId === `page-${runs.length}-1`)).toBe(true));
+      await check();
+    };
+    const restart = async () => { await d.close(); d = await boot(); await check(); };
+    return { get d() { return d; }, cards, report, restart };
+  }
+
+  it.each([['the same', original], ['a different', different]])('keeps the original when a report asks %s question', async (_, words) => {
+    const box = await inbox({ says: [original] });
+    const [card] = box.cards();
+    await box.report(words);
+    const stillOpen = () => expect(box.d.store.getCardById(card.id)).toMatchObject({ status: 'open', resolutionNote: null });
+    stillOpen();
+    await box.restart();
+    stillOpen();
+    await box.report(third);
+    stillOpen();
+    expect(box.cards().map((c) => c.askMessageId).sort()).toEqual(['page-1-1', 'page-3-1']);
+  });
+
+  it('restores the turn on a card saved by an earlier Dusk', async () => {
+    const box = await inbox({ says: [original] });
+    await box.report(different);
+    const card = box.cards().find((c) => c.askMessageId === 'page-2-1')!;
+    box.d.store.updateCardMetadata(card.id, { ...card.metadata, agentTurn: undefined });
+    expect(box.d.store.getCardById(card.id)?.metadata.agentTurn).toBeUndefined();
+    await box.restart();
+    expect(box.d.store.getCardById(card.id)?.metadata.agentTurn).toBe(true);
+    expect(box.cards()).toHaveLength(2);
+  });
+});
 
 describe('What an agent does after its question', () => {
   it.each(BY_ITSELF)('leaves the card as it is when %s', async (_, by) => {

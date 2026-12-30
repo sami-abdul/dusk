@@ -6128,6 +6128,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   /** When each of them was asked last. The card of a report keeps its first time. */
   const lastAskedMs = new Map<EvaluatedThreadAsk, number>();
   const preWindowCardIds = new Set<string>();
+  // A question from another agent's turn stands beside the ordinary one. Only the link sees which report replaces it.
+  const beside = new Set<EvaluatedThreadAsk>();
   for (const c of storedCards ?? []) {
     const cMs = Date.parse(c.askCreatedAt);
     const inTimelineById = Boolean(c.askMessageId && timelineMessageIds.has(c.askMessageId));
@@ -6155,6 +6157,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       cardId: c.id,
       resolvedAt: null,
     });
+    if (c.metadata?.agentTurn) beside.add(preWindowAsks.at(-1)!);
     const { reportedAt } = c.metadata ?? {};
     lastAskedMs.set(preWindowAsks.at(-1)!, typeof reportedAt === 'string' ? Date.parse(reportedAt) : cMs);
   }
@@ -6277,7 +6280,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   };
 
   // Of the cards whose messages are not read, too, only the newest question waits. An earlier version left more of them open.
-  const byTime = [...preWindowAsks].sort((a, b) => lastAskedMs.get(a)! - lastAskedMs.get(b)!);
+  const byTime = preWindowAsks.filter((ask) => !beside.has(ask)).sort((a, b) => lastAskedMs.get(a)! - lastAskedMs.get(b)!);
   for (const [at, ask] of byTime.entries()) {
     const newer = byTime.slice(at + 1).find((other) => givesWay(ask, other));
     if (!newer || args.cardMarks?.some((mark) => mark.open && mark.cardId === ask.cardId)) continue;
