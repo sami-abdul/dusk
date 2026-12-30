@@ -77,4 +77,4 @@ After that you can delete `~/dusk-new`. Your inbox stays in `~/dusk/data`.
 
 ## More about removing
 
-`sh ~/dusk/scripts/remove.sh` deletes the login service, the code, your inbox and your settings, after it copied what is yours to one folder in your home folder. Files in Dusk's folder that did not come with it stay. So does a git checkout with work in it that is nowhere else. At the end it names what only you can take away, such as the access you gave Dusk in T3 Code. Packages in pnpm's own folder stay, and it names that folder.
+`sh ~/dusk/scripts/remove.sh` deletes the login service, the code, your inbox and your settings, after it copied what is yours to one folder in your home folder. Files in Dusk's folder that did not come with it stay. So does a git checkout with work in it that is nowhere else. At the end it names what only you can take away, such as the access you gave Dusk in T3 Code. If you put Dusk in T3's window, it also tells you to choose **View > Restore Bundled Frontend** before deleting `~/.dusk-inside-t3`. Packages in pnpm's own folder stay, and it names that folder.

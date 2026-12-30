@@ -231,6 +231,21 @@ describe('Moving', () => {
 });
 
 describe('Removing', () => {
+  it('leaves the interface in T3 alone and names only its own folder', async (t) => {
+    const product = await begin(t, 'Linux');
+    const inside = path.join(product.home, '.small-inside-t3');
+    const remove = () => product.works(product.get('archive'), 'remove', '--yes', '--keep-nothing');
+    expect(await remove()).not.toContain('Restore Bundled Frontend');
+    fs.mkdirSync(inside);
+    fs.writeFileSync(path.join(inside, 'index.html'), 'in use');
+    expect(await remove()).not.toContain('Restore Bundled Frontend');
+    fs.writeFileSync(path.join(inside, '.made-by-inside-t3'), '');
+    const said = await remove();
+    expect(said).toContain('  In T3 Code on this computer: choose View > Restore Bundled Frontend, then delete ~/.small-inside-t3\n');
+    expect(read(inside, 'index.html')).toBe('in use');
+    expect(files(inside)).toEqual(['.made-by-inside-t3', 'index.html']);
+  });
+
   it('warns before keeping sign-ins even with settings alone', async (t) => {
     const product = await begin(t, 'Linux');
     const folder = product.get('archive');
