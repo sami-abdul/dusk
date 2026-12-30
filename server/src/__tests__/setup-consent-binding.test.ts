@@ -57,6 +57,14 @@ async function app() {
   return built;
 }
 
+async function appWithFixedPlan() {
+  const built = await app();
+  vi.spyOn(built.environments, 'localProviderLimits').mockResolvedValue([{
+    instanceId: 'first', driver: 'claudeAgent', enabled: true, status: 'ready', auth: 'authenticated', fixedPrice: true, limits: null,
+  }]);
+  return built;
+}
+
 const first = { providerInstanceId: 'first', model: 'm', effort: null };
 const second = { providerInstanceId: 'second', model: 'm', effort: null };
 
@@ -151,7 +159,7 @@ describe('consent names the plan and the T3 profile on screen', () => {
   });
 
   it('asks in Needs You as soon as setup finishes without a pick, not at the next scheduled run', async () => {
-    const { app: server, store } = await app();
+    const { app: server, store } = await appWithFixedPlan();
     try {
       // The person left step 3 before the plans loaded, so nothing was agreed to.
       const save = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: { maintenanceModel: first, currentStep: 4 } });
@@ -166,7 +174,7 @@ describe('consent names the plan and the T3 profile on screen', () => {
   });
 
   it('gives the card a button to the place that holds the picker', async () => {
-    const { app: server, store } = await app();
+    const { app: server, store } = await appWithFixedPlan();
     try {
       const save = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: { currentStep: 4 } });
       await server.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: save.json().state.version } });
