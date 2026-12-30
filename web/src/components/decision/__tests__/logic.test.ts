@@ -96,6 +96,165 @@ describe('row models', () => {
     item(ask, { defaultAction: '', hasDefault: false, reversible: false, defaultNote, ...extra });
 
   it.each([
+    'Your OK for three of the five texts',
+    'Your answer on the page title',
+    'Your reply, so I can go on with the app',
+    'Your answer to the two questions',
+    'Your answers to these',
+    'Your reply to all three',
+    'Your answer to the first of the three questions',
+    'Your answer to why the price changed',
+    'Your reply by number on the eleven Linear rows',
+    'Your reply to this',
+    'Your reply to both',
+    'Your answer to it',
+    'Your reply, so I can post it on the page',
+    'Your OK to 12 of the 15 texts',
+    'Your answer to the question about the client',
+    'Your answer on the client question',
+    'Your answer to the point about the team',
+    'Your answer to the offer',
+    'Your OK for two of the four texts',
+    'A yes or changes on the five decisions, and the text for Saturday',
+    'Your yes to the wording. Then the day for the call.',
+    'Your OK on the text, plus the price',
+    'Your yes to the text, and also the day for the call',
+    'Your OK and the budget',
+    'Confirm whether the weekly post should also go out on Thursday, and let us know when you want the older changes applied',
+    'Your reply on the price',
+    'Your answer about the price',
+    'Your answer by Friday',
+    'Your answer, so I can go on',
+    'Your answer on the three desk decisions, the six on the list, and the nine rows still open',
+    'Your OK on which of the two texts to send', 'Your go on one of the two drafts', 'Your yes to either draft',
+    'Your yes to the wording and a date for the call', 'Your go on option 1 and your user ID', 'Your OK on the wording, the price',
+    'Your yes to the wording, and your user ID', 'Your answer on the price',
+    'Your OK and say how to send it', 'Your go and say the date', 'Your OK, tell me the price',
+    'Your yes to what to write', 'Your go on when to start', 'Your OK on where to send it', 'Your go on who to ask',
+    'Confirm points 1 and 2, or tell me what to change', 'Confirm option 1 or 2',
+    'Your reply', 'Your reply on the three rows', 'Your reply to 2', 'Your reply to both questions',
+    'Give me the exact day for the call', 'Give me a short name for the shop', 'The exact time of the call',
+    'Your travel dates for the trip', 'Two dates for the call', 'Your two answers', 'The three decisions from the last call',
+    'Set a new day for the call', 'Your reply by number.', 'Your reply by number on the eleven rows.',
+    'Your reply on the three points', 'Your answer to the second question', 'The answers to both questions',
+    'Your choice of the two names', 'The price you want', 'The amount for the invoice', 'A deadline for the report',
+    'Set a deadline for the report', 'Your phone number', 'Your order number', 'Your email address',
+    'Let me know which day', 'Let me know how many seats', 'Let me know the price',
+    'Propose two times for the call', 'Suggest another day', 'Confirm Monday or Tuesday',
+    "Confirm points 1 and 2, or say 'defaults'", 'A go on option 1, and whether to raise option 2.',
+    'Your yes and which date to use', 'Your OK on the price and what to charge', 'A go and tell me the day',
+    'Give me the day for the call', 'Give me a name for the shop', 'Send me your user ID',
+    'Let me know the day of the move', 'Tell me the number', 'Could you send me the counts?',
+    'A day for the test.', 'The date of the next call, so the switch can move to the day after it.',
+    'A time for the call', 'Your user ID', 'Your answer on the three points.', 'Your decision on the price',
+    'The counts from Friday onward.', 'Set a day for the call.', 'Suggest a time for the call',
+    'Fix a day for the call', 'By 18:30, please propose a date for the test.',
+    'Confirm which cards to update.', 'Confirm 9 am or 9 pm for the call.', 'Confirm whether to use red or blue.',
+    'One yes for all three, or tell me which to leave off', 'Your yes to this, or a different date.',
+  ])('asks for words without Done or approval for "%s"', (ask) => {
+    const [row] = buildRowModels(card([waits(ask, undefined)]));
+    expect(labels(row)).toEqual(['Answer', 'Not now']);
+  });
+
+  it.each([
+    'Your OK to call the bank',
+    'Your OK to invite the team',
+    'Your OK to the plumber',
+    'Your OK to the changes',
+    'Your OK to the two texts',
+    'Your yes to the new text',
+    'A yes to the invoice',
+    'Your OK to the client text',
+    'Your yes to the team page',
+    'Your OK to the owner\'s draft',
+    'Your yes to the owner\'s draft',
+    'Confirm whether to keep the old folder where it is',
+    'Your go-ahead for the deploy. I start when you say so.',
+    'Your go-ahead for the update when the tests pass',
+    'A yes to the text, so I can post it in the app.',
+    'A yes to this text, so I can give it to Dana. The prices are still open.',
+    'Confirm whether you want me to pass the ticket to Dana as the first thing today, and send the reply above only if the picture needs a word',
+    'A go to create the made-up records in staging',
+    'Give me a yes for the text', 'Give me the go for option 1', 'The go for the deploy',
+    'Your OK on the text', 'Your go-ahead for the deploy', 'Your yes to the wording, then I send it.',
+    'A yes to this text, so I can send it on.', 'Your yes to the wording.', 'A go on option 1.',
+    'Confirm whether to close the old ticket.',
+  ])('offers Yes only on the ordinary item for "%s"', (ask) => {
+    const [ordinary, sensitive] = buildRowModels(card([waits(ask, undefined), waits(ask, undefined, { sensitive: true })]));
+    expect(labels(ordinary)).toEqual(['Yes', 'Answer', 'Not now']);
+    expect(ordinary.presses[0]).toMatchObject({ choice: 'approve', label: 'Yes', unread: true });
+    expect(labels(sensitive)).toEqual(['Answer', 'Not now']);
+  });
+
+  it('keeps the existing choices and Send step for a go-ahead to somebody else', () => {
+    const [row] = buildRowModels(card([waits('Your go-ahead to Dana', undefined)]));
+    expect(labels(row)).toEqual(['Done', 'Approve', 'Answer', 'Not now']);
+    expect(row.presses.map(goesAtOnce)).toEqual([false, false]);
+  });
+
+  it.each([
+    'Your OK to customers',
+    'Your OK to her',
+    'Your OK to him',
+    'Your OK to them',
+    'Your OK to the landlord',
+    'Your OK to the new supplier',
+    'Your OK to the owner, so they can start',
+    'Your OK to our two biggest customers',
+    'Your OK to the bosses',
+    'Your OK to my colleague',
+    'Your OK to the bank',
+    'Your OK to the new client',
+    'Your OK to Dana, so she can start', 'Your OK to the client', 'Your OK to both clients',
+    'Your OK to the customer', 'Your OK to the team', 'Your yes to the invitation in the calendar',
+    'Your yes in the portal', 'Your OK in the app', 'Your OK on the phone',
+  ])('keeps Done for permission given elsewhere: "%s"', (ask) => {
+    const [row] = buildRowModels(card([waits(ask, undefined)]));
+    expect(labels(row)).toEqual(['Done', 'Answer', 'Not now']);
+  });
+
+  it.each([
+    'Your reply to the plumber about Tuesday',
+    'Your answer to the hotel',
+    'Your reply to the email from the bank',
+    'Your reply to the invitation',
+    'Your reply on GitHub',
+    'Your answer in Linear',
+    'Your reply in Gmail',
+    'Your answer on Notion',
+    'Your reply to the landlord about the rent',
+    'Your answer to the supplier',
+    'Your answer to the owner about the price',
+    'Your reply to the accountant by Friday',
+    'Your reply to the agency',
+    'Your answer to both families',
+    'Your reply to all agencies',
+    'Your answer on the pull request',
+    'Your answer on Slack',
+    'Your answers on the visa form',
+    'Set a day for the call through Calendly',
+    'Your reply on the pull request', 'Your reply by email to Dana', 'Your answer for the client about the price',
+    'Your reply to both clients', 'Your name on the contract', 'Your number on the form', 'Your user ID on the sheet',
+    'The date on the contract', 'Set a day for the call through the calendar', 'Set a date via the portal',
+    'Set a time using the app', 'Confirm the payment in the bank app, or tell me what stops you',
+    'Your answer to Dana about the price', 'The answer to Dana', 'Your answer to the client, if you have not sent it',
+    'Your reply to Dana', 'Set a day for the call in the calendar', 'Set the date for the release in the calendar',
+    'Set a time for the call with Dana', 'Fix the time of the backup job', 'Confirm the payment in the bank app or by phone',
+    'Confirm the booking with the hotel or cancel it', 'Confirm your email address or phone number in the portal',
+    'The number on the invoice, then pay it', 'The date in the contract, then sign it', 'Let me know when you have signed in',
+    'Set the date on the server to UTC', 'Set a limit of 20 euros in the console',
+    'Set the NPM_TOKEN secret in the repository settings', 'Book a room for the 14th',
+    'Agree a time with Dana for the call on Thursday.', 'Give me write access to the repository',
+    'Send me an invite to the workspace', 'Send me the signed contract', 'Send Dana the link',
+    'The reply to Dana about 10:15 PM, if you have not sent it.', 'The call with Dana, then one line to me on what was said.',
+    'A test mail and a sign-in at the registrar.', 'The sign-in at the registrar', 'A review of #12', 'The approval on #12',
+    'Confirm the grant is approved and shows under Active access', 'Before 23 December, 12:00: file the request, and send your user ID',
+  ])('keeps Done for the first step of "%s"', (ask) => {
+    const [row] = buildRowModels(card([waits(ask, undefined)]));
+    expect(labels(row)).toContain('Done');
+  });
+
+  it.each([
     // These do something later, so the agent goes on with its own words.
     ['wait until 18:00, then use the small plan', 'Go with your default: wait until 18:00, then use the small plan'],
     ['use the defaults above', 'Go with your default: use the defaults above'],

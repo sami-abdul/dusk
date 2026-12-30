@@ -21,12 +21,13 @@ import {
   parseDeadlineToIso,
   type ThreadEvalMessage,
 } from '../collectors/t3.js';
+import { cleanMaskedCard } from '../collectors/t3-sign-in-links.js';
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { setPersonTimeZone } from '../person-time.js';
 import { cardResolutions } from '../services/card-dedup.js';
-import { proposedDefaultAction, requiresExplicitAnswer } from '../services/decision-policy.js';
+import { isPlainQuestion, proposedDefaultAction, requiresExplicitAnswer } from '../services/decision-policy.js';
 import { extractDecisionProgress, hashDecisionItem, legacyHashDecisionItem, validateAndComposeDecisions } from '../services/decisions.js';
 import { formatReplyContextSummary, withReplyContext } from '../services/reply-context.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
@@ -166,6 +167,47 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
     });
 
     const explicitAnswerAsks = [
+      'Your OK for three of the five texts',
+      'Your answer on the page title',
+      'Your reply, so I can go on with the app',
+      'Your answer to the two questions',
+      'Your answers to these',
+      'Your reply to all three',
+      'Your answer to the first of the three questions',
+      'Your answer to why the price changed',
+      'Your reply by number on the eleven Linear rows',
+      'Your reply to this',
+      'Your reply to both',
+      'Your answer to it',
+      'Your reply, so I can post it on the page',
+      'Your OK to 12 of the 15 texts',
+      'Your answer to the question about the client',
+      'Your answer on the client question',
+      'Your answer to the point about the team',
+      'Your answer to the offer',
+      'Your OK for two of the four texts',
+      'A yes or changes on the five decisions, and the text for Saturday',
+      'Your yes to the wording. Then the day for the call.',
+      'Your OK on the text, plus the price',
+      'Your yes to the text, and also the day for the call',
+      'Your OK and the budget',
+      'Confirm whether the weekly post should also go out on Thursday, and let us know when you want the older changes applied',
+      'Your reply on the price',
+      'Your answer about the price',
+      'Your answer by Friday',
+      'Your answer, so I can go on',
+      'Your answer on the three desk decisions, the six on the list, and the nine rows still open',
+      'Your OK on which of the two texts to send',
+      'Your go on one of the two drafts',
+      'Your yes to the wording and a date for the call',
+      'Your go on option 1 and your user ID',
+      'A go on option 1, and whether to raise option 2.',
+      'Give me a yes for the text or tell me which lines to edit',
+      'Your reply by number.',
+      'Confirm Monday or Tuesday',
+      "Confirm points 1 and 2, or say 'defaults'",
+      'One yes for all three, or tell me which to leave off',
+      'Confirm 9 am or 9 pm for the call.',
       'Which region should I use?',
       'In which region should the demo live?',
       'Tell me the budget for the ads.',
@@ -238,7 +280,99 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
       expect(deferRes).toMatchObject({ ok: true, allResolved: false });
     });
 
+    it('accepts the bare Approve the page offers after a masked task link, alongside another answer', () => {
+      const ask = '[NW-12](https://example.test/issue/[masked:high-entropy]): your yes to the wording.';
+      const card = makeDecisionCard([ask, 'A day for the call'].map((text, index) => ({
+        itemNumber: index + 1, ask: text, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null,
+      })));
+      const [shown] = cleanMaskedCard(card).items;
+      expect(shown.ask).toBe('NW-12: your yes to the wording.');
+      expect(requiresExplicitAnswer(shown.ask)).toBe(false);
+      const sent = validateAndComposeDecisions(card, {
+        expectedAskMessageId: card.askMessageId!,
+        decisions: [
+          { index: 0, choice: 'approve', expectedAsk: shown.ask, expectedItemHash: shown.sourceHash, expectedDefaultAction: '' },
+          { index: 1, choice: 'override', overrideText: 'Friday' },
+        ],
+      }, '');
+      expect(sent).toMatchObject({ ok: true, allResolved: true, message: expect.stringMatching(/Approved.*Friday/s) });
+    });
+
+    it.each([
+      'Your OK to her',
+      'Your OK to him',
+      'Your OK to them',
+      'Your OK to the landlord',
+      'Your OK to the new supplier',
+      'Your OK to the owner, so they can start',
+      'Your OK to our two biggest customers',
+      'Your OK to the bosses',
+      'Your OK to my colleague',
+      'Your OK to the bank',
+      'Your OK to the new client',
+      'Your OK to Dana, so she can start',
+      'Your yes to the invitation in the calendar',
+      'Your reply on the pull request',
+      'Your reply to the plumber about Tuesday',
+      'Your answer to the hotel',
+      'Your reply to the email from the bank',
+      'Your reply to the invitation',
+      'Your reply on GitHub',
+      'Your answer in Linear',
+      'Your reply in Gmail',
+      'Your answer on Notion',
+      'Your reply to the landlord about the rent',
+      'Your answer to the supplier',
+      'Your answer to the owner about the price',
+      'Your reply to the accountant by Friday',
+      'Your reply to the agency',
+      'Your answer to both families',
+      'Your reply to all agencies',
+      'Your answer on the pull request',
+      'Your answer on Slack',
+      'Your answers on the visa form',
+      'Your reply by email to Dana',
+      'Your answer for the client about the price',
+      'Your reply to both clients',
+      'Your name on the contract',
+      'Set a day for the call through Calendly',
+    ])('accepts Done for a step elsewhere: "%s"', (ask) => {
+      expect(isPlainQuestion(ask)).toBe(false);
+      const card = makeDecisionCard([{
+        itemNumber: 1, ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null,
+      }]);
+      const sent = validateAndComposeDecisions(card, {
+        expectedAskMessageId: 'ask-msg-1', decisions: [{ index: 0, choice: 'done' }],
+      }, '');
+      expect(sent).toMatchObject({ ok: true, allResolved: true, message: 'I did it.' });
+    });
+
     const permissionAsks = [
+      'Your OK to call the bank',
+      'Your OK to invite the team',
+      'Your OK to the plumber',
+      'Your OK to the changes',
+      'Your OK to the two texts',
+      'Your yes to the new text',
+      'A yes to the invoice',
+      'Your OK to the client text',
+      'Your yes to the team page',
+      'Your OK to the owner\'s draft',
+      'Your yes to the owner\'s draft',
+      'Confirm whether to keep the old folder where it is',
+      'Your go-ahead for the deploy. I start when you say so.',
+      'Your go-ahead for the update when the tests pass',
+      'A yes to this text, so I can give it to Dana. The prices are still open.',
+      'Confirm whether you want me to pass the ticket to Dana as the first thing today, and send the reply above only if the picture needs a word',
+      'A go to create the made-up records in staging',
+      'Give me a yes for the text',
+      'Give me the go for option 1',
+      'The go for the deploy',
+      'Your OK on the text',
+      'Your go-ahead for the deploy',
+      'Your yes to the wording.',
+      'A go on option 1.',
+      'Confirm whether to close the old ticket.',
       'May I enable logging?',
       'Can I proceed with a local rehearsal?',
       'Should I run the rehearsal now?',

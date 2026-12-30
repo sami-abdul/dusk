@@ -390,13 +390,17 @@ export function requiresExplicitAnswer(ask: string): boolean {
   const hasExplicitYesNo = withoutYesNo !== normalized;
 
   const sentences = withoutYesNo.split(/(?<=[.!?;])\s+/).filter(Boolean);
-  const mainClauses = sentences.map((s) => {
+  const reply = requestedReply(normalized);
+  const mainClauses = sentences.map((s, index) => {
     const trimmed = s.trim();
     const afterCondition = trimmed.replace(SUBORDINATE_CONDITION_PREFIX, '').trim();
-    return afterCondition || trimmed;
+    const clause = afterCondition || trimmed;
+    // "Give me a yes" names permission. Keep checking the rest for another question.
+    return index === 0 && reply === 'yes' ? clause.replace(/^give (?:me|us) /i, '') : clause;
   });
 
   if (mainClauses.some((clause) => isExplicitValueSeeking(clause))) return true;
+  if (reply) return reply === 'words';
   if (hasExplicitYesNo) return false;
 
   // Allow bare Approve only when the ask reads as a yes/no permission or concrete authorization.
@@ -511,6 +515,99 @@ function stripAskLeadIn(sentence: string): string {
   return rest;
 }
 
+// Match the thing requested, not a later mention of it after a step such as "file the request".
+const COUNT = '(?:two|three|four|five|six|seven|eight|nine|ten|\\d+)';
+const DESCRIPTION = new RegExp(
+  `^(?:an?|another|the|your|our|one|${COUNT}) (?:(?:exact|new|next|short|full|final|other|preferred|travel|${COUNT}) ){0,2}`, 'i'
+);
+const REPLY_VALUE = /^(?:days?|dates?|times?|deadlines?|names?|(?:user )?ids?|(?:(?:phone|order) )?numbers?|email address(?:es)?|counts?|answers?|decisions?|repl(?:y|ies)|choices?|prices?|amounts?)(?=$|[.,?!;:]| (?:for|of|on|from|to|about|by|so|and|or|you)\b)/i;
+// "The client" can receive a reply. "The client text" and "the owner's draft" can receive approval.
+const DESTINATION_END = '(?=$|[.,?!;:]| (?:about|on|for|by|so|who|that|before|after|with|if|once|and|in|to|today|tomorrow)\\b)';
+const RECIPIENT = new RegExp(
+  '^(?:(?:the|my|our|your|both|all|a) (?:(?!about |of |to |for |on )\\w+ ){0,2})?' +
+  '(?:him|her|them|(?:client|customer|team|colleague|bank|landlord|tenant|owner|manager|supplier|vendor|partner|lawyer|accountant|' +
+  'insurer|contractor|developer|designer|investor|candidate|guest|school|office|staff)s?|boss(?:es)?|(?:agenc|famil)(?:y|ies))' +
+  DESTINATION_END, 'i'
+);
+const REPLY_PLACE = new RegExp(
+  '\\b(?:(?:on|in) (?:\\w+ ){0,2}(?:pull request|issue|ticket|slack|teams|whatsapp|linkedin|github|linear|gmail|notion|' +
+  'form|portal|app|page|site|thread|document|sheet|calendar|survey|invitation)|by (?:email|mail|phone|text))' + DESTINATION_END, 'i'
+);
+const AGENT_QUESTION = new RegExp(
+  '^(?:\\d+\\b|' + WH_WORDS + '\\b|(?:this|these|both|it|all ' + COUNT + ')[.!?]*$|' +
+  '(?:(?:the|my|both|all|these|this|that) )?(?:\\w+ of the )?(?:\\w+ ){0,2}' +
+  '(?:question|point|number|offer|option|item|row|decision|proposal|suggestion|list)s?\\b)', 'i'
+);
+const APPROVAL_CHOICE = new RegExp('^(?:(?:to|on|for) )?(?:which|what|when|where|who|how|(?:one|' + COUNT + ') of|either)\\b', 'i');
+
+function namesRecipient(target: string): boolean {
+  return /^\p{Lu}/u.test(target) || RECIPIENT.test(target);
+}
+
+const ELSEWHERE = /\b(?:in (?:the )?(?:\w+ )?(?:app|portal|calendar)|on the phone)\b/i;
+const REQUEST_YES = /^(?:confirm whether\b|(?:give (?:me|us) )?(?:a|one|the|your) (?:yes|go(?:-ahead)?|ok)(?=$|[.,?!;:]| (?:to|for|on|or|and|plus|also|then)\b))/i;
+const CONFIRM_QUESTION = new RegExp(`^confirm ${WH_WORDS}\\b`, 'i');
+
+function firstRequest(sentence: string): string {
+  const first = stripAskLeadIn(sentence);
+  const afterCondition = first.replace(SUBORDINATE_CONDITION_PREFIX, '').trim() || first;
+  return afterCondition.replace(POLITE_REQUEST_PREFIX, '').trim();
+}
+
+/** The kind of reply the first request names. Leave uncertain cases to the existing step and approval rules. */
+export function requestedReply(ask: string): 'yes' | 'words' | null {
+  const normalized = ask.trim().replace(/\s+/g, ' ');
+  return replyFor(firstRequest(normalized.split(/(?<=[.!?;]) /, 1)[0]), normalized);
+}
+
+function asksForMore(ask: string): boolean {
+  return ask.split(/, *|[.!?;] | (?:and|plus|also|then) /i).slice(1).some((part) => {
+    const next = part.replace(/^(?:(?:and|plus|also|then) )+/i, '');
+    return /^(?:which|what|when|where|who|how|whether|tell me|say|let (?:us|me) know)\b/i.test(next)
+      || REPLY_VALUE.test(next.replace(DESCRIPTION, '')) || /^(?:the |a |your )?budget\b/i.test(next);
+  });
+}
+
+function replyFor(body: string, ask: string): 'yes' | 'words' | null {
+  const anotherStep = /, then (?!i\b|we\b)/i.test(body);
+  const permission = body.match(REQUEST_YES);
+  if (permission) {
+    const rest = body.slice(permission[0].length).trim();
+    // "OK to Dana" is a step. "OK to the text, so I can send it to Dana" is permission.
+    const first = rest.split(/,| (?:and|plus|also|then|so) /i, 1)[0];
+    const target = first.match(/^to (.+)/i);
+    if ((target && namesRecipient(target[1])) || ELSEWHERE.test(first)) return null;
+    if (APPROVAL_CHOICE.test(rest) || /\bor\b/i.test(rest)) return 'words';
+    if (asksForMore(ask)) return 'words';
+    return anotherStep ? null : 'yes';
+  }
+  if (anotherStep) return null;
+  if (/^confirm /i.test(body)) {
+    if (ELSEWHERE.test(body)) return null;
+    const choice = /^confirm (?:option )?[\w:.-]+(?: [ap]m)? or /i.test(body) || /\bor (?:say|tell me|reply)\b/i.test(body);
+    return choice || CONFIRM_QUESTION.test(body) ? 'words' : null;
+  }
+  if (/^let (?:me|us) know (?:which|what|who|where|how)\b/i.test(body)) return 'words';
+  const time = /^(?:set |suggest |propose |fix (?=a ))/i;
+  const request = body.replace(time, '').replace(/^(?:(?:give|send|tell) (?:me|us)|let (?:me|us) know) /i, '');
+  const value = request.replace(DESCRIPTION, '');
+  if (value === request) return null;
+  if (time.test(body)) {
+    if (/\b(?:with|in|on|to|at|through|via|using)\b/i.test(value)) return null;
+    return /^(?:days?|dates?|times?|deadlines?)(?=$|[.,?!;:]| (?:for|of)\b)/i.test(value) ? 'words' : null;
+  }
+  if (/^(?:answers?|repl(?:y|ies))\b/i.test(value)) {
+    const first = value.split(/,| so /i, 1)[0];
+    if (REPLY_PLACE.test(first)) return null;
+    const to = first.match(/\bto (.+)/i);
+    if (to) return AGENT_QUESTION.test(to[1]) ? 'words' : null;
+    const recipient = first.match(/\bfor (.+)/i);
+    return recipient && namesRecipient(recipient[1]) ? null : 'words';
+  }
+  if (/^(?:names?|(?:(?:phone|order) )?numbers?|(?:user )?ids?|dates?) on\b/i.test(value)) return null;
+  return REPLY_VALUE.test(value) ? 'words' : null;
+}
+
 /**
  * Whether an ask should NOT offer "Done": a question ending with "?" (other than a polite order like
  * "Can you send ...?" or a step check like "Signed in to the portal?"), an ask starting with a question word,
@@ -535,9 +632,8 @@ export function isPlainQuestion(ask: string): boolean {
     }
     return true;
   }
-  const first = stripAskLeadIn(sentences[0] ?? normalized);
-  const afterCondition = first.replace(SUBORDINATE_CONDITION_PREFIX, '').trim() || first;
-  const body = afterCondition.replace(POLITE_REQUEST_PREFIX, '').trim();
+  const body = firstRequest(sentences[0] ?? normalized);
   if (!body) return false;
-  return QUESTION_WORD_START_RE.test(body) || PREP_WH_PREFIX_RE.test(body) || SAY_OR_CHOOSE_FIRST_STEP_RE.test(body);
+  return QUESTION_WORD_START_RE.test(body) || PREP_WH_PREFIX_RE.test(body) ||
+    SAY_OR_CHOOSE_FIRST_STEP_RE.test(body) || replyFor(body, normalized) !== null;
 }
