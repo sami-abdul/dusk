@@ -2,6 +2,7 @@ import { ASKED_AGAIN } from '../activity.js';
 import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
 import type { WordsRead } from '../answers/reader.js';
 import { closingCard, doneByWords, passingFingerprint, plainLines, readClosingAsk, readPlainQuestion, withItems, type ClosingAsk } from '../collectors/closing-card.js';
+import { repeatsPlain } from '../collectors/same-question.js';
 import { asksAllOf, asksInPassing, goesOnWith, isAskedIn, planAsk, talkOf, REPLY_SHOWS_MS, type Plan, type Talk } from '../collectors/reports.js';
 import { fingerprintAsk, parseClosingBlock } from '../collectors/t3.js';
 import { collected, draftFacts, draftNames } from '../collectors/thread-drafts.js';
@@ -241,6 +242,11 @@ export class LinkedCards {
     // The run's report got a card of its own before anything tied the two.
     if (card && reported) card = this.unite(card, reported);
     card ??= this.store.getCardByAsk(threadId, ask.askId) ?? reported ?? this.sameTurn(ask);
+    // Two reports asking the same thing share the waiting card, including its snooze.
+    if (!card && ask.content.agentTurn) {
+      card = this.store.listThreadCards(threadId, 'waiting').find((c) => c.metadata.agentTurn &&
+        !c.reopenedAt && repeatsPlain(ask.content, c)) ?? null;
+    }
     const readers = this.keptByReader(ask, reader);
     if (readers && card && !linkedSource(card)) return this.done(ask, card.id);
     if (readers && !card) {
@@ -637,7 +643,8 @@ export class LinkedCards {
         workspace: classifyWorkspace(this.config, content.threadTitle), text, messageId, createdAt: writtenAt,
         buriedTurns: content.buriedTurns ?? 0,
       }),
-      metadata: { environment, closingState: said.state, ...(content.runFailed ? { runFailed: true } : {}),
+      metadata: { environment, closingState: said.state, ...(content.agentTurn ? { agentTurn: true } : {}), ...(content.reminded ? { reminded: true } : {}),
+        ...(content.runFailed ? { runFailed: true } : {}),
         ...(content.failure ? { failure: content.failure } : {}),
         ...draftFacts(messageId, said.drafts, draftNames(threadId, (id) => this.store.threadDrafts(id))),
         // Without a value it also takes the words from before off the card, once T3 asks something that no card can show.
@@ -692,7 +699,7 @@ function unread(ask: AskInput, summary: string): ClosingAsk {
 
 /** What a card notes of its ask that the link does not know itself, such as what the history reader read. */
 function otherFacts(card: InboxCard): Record<string, unknown> {
-  const { environment, closingState, draftId, draftIds, draftBody, draftContact, draftChannel, runId, runFailed, failure, answeredDecisions,
+  const { environment, closingState, agentTurn, reminded, draftId, draftIds, draftBody, draftContact, draftChannel, runId, runFailed, failure, answeredDecisions,
     changedItemIndices, remainingCount, closedByThread: before, closedByWords, reportedAt, answeredBefore, ...facts } = card.metadata;
   return facts;
 }

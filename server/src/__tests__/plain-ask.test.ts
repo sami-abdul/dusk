@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { repeatsPlain } from '../collectors/same-question.js';
 import { readPlainAsk } from '../collectors/plain-ask.js';
 import { ASKS, OFFERS, REPORTS } from './fixtures/plain-messages.js';
 
@@ -19,7 +20,7 @@ describe('What an agent asks in plain words', () => {
     ['I found 14 log files older than 30 days. ', 'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.'],
     ['', 'I will rotate the staging API keys in 30 minutes unless you object first.'],
   ])('finds a direct invitation to object in %s%s', (lead, ask) => {
-    expect(readPlainAsk(lead + ask)).toEqual({ ask, offer: false, sure: true });
+    expect(readPlainAsk(lead + ask)).toEqual({ ask, question: ask, above: lead.trim(), below: '', wishes: [], offer: false, sure: true });
   });
 
   it.each(['object', 'stop me', 'disagree', 'veto', 'tell me not to', 'tell me otherwise', 'say otherwise'])(
@@ -206,5 +207,101 @@ describe('What an agent asks in plain words', () => {
   it('is found at the end of a message without a single line break, however long', () => {
     const told = 'I moved the old file to the archive and then went on with the next one. ';
     expect([10, 100, 1_000].map((times) => readPlainAsk(told.repeat(times) + 'Should I go on?')?.ask.endsWith('Should I go on?'))).toEqual([true, true, true]);
+  });
+});
+
+describe('A report repeats the same question', () => {
+  it('keeps an offer in a list with no other questions', () => {
+    expect(readPlainAsk('The page is ready.\n\n- Want me to add a note to the changelog as well?')).toMatchObject({ offer: true });
+  });
+
+  it('keeps the heading and the choices apart from the question', () => {
+    expect(readPlainAsk('The prices are here.\n\n# Still open\n\nWhich colour should the menu have?\n\n- Green\n- Blue')).toMatchObject({
+      above: 'Still open', question: 'Which colour should the menu have?', below: 'Green Blue',
+    });
+  });
+
+  it('checks every step after a reminder, in a line or in a list', () => {
+    for (const separator of [' ', '\n- ']) {
+      const body = 'Waiting on you:' + separator + 'Choose the lamp.' + separator + 'Book the hall for Friday.';
+      const again = body.replace('Waiting', 'Still waiting');
+      expect(repeatsPlain({ body: again }, { body })).toBe(true);
+      expect(repeatsPlain({ body: again.replace('Friday', 'Tuesday') }, { body })).toBe(false);
+    }
+  });
+
+  it('keeps the choices below the question apart', () => {
+    const ask = 'Which chairs should I order?';
+    const body = ask + '\n\n- Oak\n- Pine';
+    expect(repeatsPlain({ body: 'Still open: ' + body }, { body: ask + '\n\n- Oak\n- Bamboo' })).toBe(false);
+  });
+
+  it('keeps a question that the title cut short apart even with matching words', () => {
+    const body = 'Should I remove the redirect ' + 'and the second redirect '.repeat(14) + 'today?';
+    expect(readPlainAsk(body)?.ask).toMatch(/…$/);
+    expect(repeatsPlain({ body: 'Still open: ' + body }, { body })).toBe(false);
+  });
+
+  it('does not drop another question in its own paragraph', () => {
+    const body = 'Should I remove the redirect?';
+    expect(repeatsPlain({ body: 'Should I paint the gate?\n\nStill open: ' + body }, { body })).toBe(false);
+  });
+
+  it.each([
+    ['Should I remove the redirect?', 'The prices are here.\n\nStill open: should I remove the redirect?', true],
+    ['Should I remove the redirect?', '**Still open:** should I remove the redirect?', true],
+    ['Should I remove the redirect?', '# Still open\n\nShould I remove the redirect?', true],
+    ['Should I remove the redirect?', 'I still need your answer.\n\nShould I remove the redirect?', false],
+    ['Should I remove the redirect?', 'The prices are here.\n\nAgain, should I remove the redirect?', false],
+    ['Should I remove the redirect?', 'The prices are here.\n\nSame question as before: should I remove the redirect?', false],
+    ['Should I remove the redirect?', 'The prices are here.\n\nStill waiting on you – should I remove the redirect?', true],
+    ['Should I order the oak chairs or the pine ones?', 'The price list is here.\n\nStill open: should I order the oak chairs or the pine ones?', true],
+    ['Still waiting on you: choose the lamp. Book the hall for Friday.', 'The paint is here.\n\nStill waiting on you: choose the lamp. Book the hall for Friday.', true],
+    ['Waiting on you: choose the lamp. Book the hall for Friday.', 'The paint is here.\n\nStill waiting on you: choose the lamp. Book the hall for Friday.', true],
+    ['Open question: should I remove the redirect?', 'The prices are here.\n\nStill open: should I remove the redirect?', true],
+    ['Which colour should the menu have?\n\n- green\n- blue', 'The prices are here.\n\nStill open: which colour should the menu have?', true],
+    ['Which colour should the menu have?\n\n- green\n- blue', 'The prices are here.\n\nStill open: which colour should the menu have?\n\n- green\n- blue', true],
+    ['The offer is ready.\n\nShould I send it today, or wait until Monday?', 'The prices are here.\n\nStill open: should I send it today, or wait until Monday?', true],
+    ['The page is ready.\n\nShould I publish it?', 'The page is ready.\n\nShould I publish it?', false],
+    ['OK?', 'OK?', false],
+    ['The footer is ready. Should I merge it?', 'The header is ready. I still need your go-ahead: should I merge it?', false],
+    ['The footer is ready. Should I merge it?', 'The header is ready. What remains is your approval: should I merge it?', false],
+    ['Should I remove the redirect?', 'Want me to add a note to the changelog as well?\n\nStill open: should I remove the redirect?', false],
+    ['Should I remove the redirect?', 'Please sign in to the till.\n\nStill open: should I remove the redirect?', false],
+    ['Should I remove the redirect?', 'I need the password for the till from you.\n\nStill open: should I remove the redirect?', false],
+    ['Should I remove the redirect?', 'The lamp is up to you.\n\nStill open: should I remove the redirect?', false],
+    ['Should I remove the redirect?', 'Still open: should I remove the redirect?\n\nPlease sign in to the till too.', false],
+    ['Should I remove the redirect?', 'The till works again.\n\nStill open: should I remove the redirect?', true],
+    ['The invoice for Harbour is ready. Should I send it today?', 'The invoice for Mill is ready. Same question for this one: should I send it today?', false],
+    ['The footer is ready. Shall I publish it today?', 'The header is ready. The same again: shall I publish it today?', false],
+    ['The footer is ready. Shall I publish it today?', 'The prices are here. As asked before, shall I publish it today?', false],
+    ['Which colour should the menu have?\n\nGreen or blue.', 'Still open: which colour should the menu have?\n\nGreen or blue.', true],
+    ['Which colour should the menu have?\n\nGreen or blue.', 'Still open: which colour should the menu have?', true],
+    ['Which colour should the menu have?\n\nGreen or blue.', 'Still open: which colour should the menu have?\n\nBlue is sold out, so it is green or red.', false],
+    ['Should I remove the redirect?', 'The prices are here.\n\nShould I remove the redirect?', false],
+    ['Should I order the oak chairs or the pine ones?', 'Still open: should I order the oak chairs or the pine ones, and which lamp do you want?', false],
+    ['Should I order the oak chairs or the pine ones?', 'Still open: should I order the oak tables or the pine ones?', false],
+    ['Which colour should the menu have?\n\n- green\n- blue', 'The prices are here.\n\nStill open: which colour should the menu have?\n\n- red\n- black', false],
+    ['The offer is ready.\n\nShould I send it today, or wait until Monday?', 'The invoice is ready.\n\nShould I send it today, or wait until Monday?', false],
+    ['The gate is rusty.\n\nShall I replace it?', 'The door is broken.\n\nShall I replace it?', false],
+    ['Should I delete the old copies?', 'Still open: should I keep the old copies?', false],
+    ['Should I move the page from staging to live?', 'Still open: should I move the page from live to staging?', false],
+    ['Should I delete the test orders?', 'Still open: should I delete all orders?', false],
+    ['Should I send the invoice?', 'Still open: should I send the invoice again?', false],
+    ['Soll ich die Kopien löschen?', 'Soll ich die Kopien nicht löschen?', false],
+    ['Should I write the service in C#?', 'Still open: should I write the service in C?', false],
+    ['Should I set the offset to -5?', 'Still open: should I set the offset to 5?', false],
+    ['The change for the footer is ready.\n\nShould I merge the pull request?', 'The change for the header is ready.\n\nShould I merge the pull request?', false],
+    ['The change for the footer is ready.\n\nShould I merge the pull request?', 'The header is still open.\n\nShould I merge the pull request?', false],
+    ['The change for the footer is ready.\n\nShould I merge the pull request?', 'Still open for the header: should I merge the pull request?', false],
+    ['The change for the footer is ready.\n\nShould I merge the pull request?', '# Open question\n\nShould I merge the pull request?', false],
+    ['The change for the footer is ready.\n\nShould I merge the pull request?', 'One question before I go on: should I merge the pull request?', false],
+    ['The change for the footer is ready.\n\nShould I merge the pull request?', 'The change for the header is ready.\n\nOpen question: should I merge the pull request?', false],
+    ['The invoice for Harbour is ready.\n\nShould I add the invoice to the ledger?', 'The invoice for Mill is ready.\n\nShould I add the invoice to the ledger?', false],
+    ['Step 2 is done.\n\nShall I go on?', 'Step 3 is done.\n\nShall I go on?', false],
+    ['The footer is done.\n\nOK?', 'The header is done.\n\nOK?', false],
+    ['Should I tell the lawyer that we agree to all that stands in the…', 'Still open: should I tell the lawyer that we agree to all that stands in the…', false],
+  ] as const)('%s followed by %s', (one, two, again) => {
+    expect(repeatsPlain({ body: two }, { body: one })).toBe(again);
   });
 });

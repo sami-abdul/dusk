@@ -4,17 +4,20 @@ import { readQuestions } from '@dusk/shared/t3-asks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
 import { plan, TUESDAY } from './fixtures/answers.js';
+import { READER_BOUNDS } from '../adapters/t3-history.js';
+import { reconcileCards } from '../services/card-dedup.js';
 import { Store } from '../db.js';
 import { askAlias, askPushAlias, pushKey } from '../services/push.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { closedIn, closureOf, emptyEvidence, EnvironmentAskStore, noteRead, noteWindow, openPlainAsk, withAsides } from '../t3-host/asks.js';
 import { linkedSource } from '../t3-host/linked-source.js';
+import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import { questionOf } from '../t3-host/questions.js';
 import type { Message, Projection, ShellThread } from '../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 import {
-  anotherMachine, at, cleanup, cleanUp, database, DONE, dusk, FAILED, later, listed, NEEDS, pair, said, type Listed, type Machine, type Said,
+  anotherMachine, at, cleanup, cleanUp, database, DONE, dusk, FAILED, later, listed, NEEDS, ownHistory, pair, said, type Listed, type Machine, type Said,
 } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
@@ -967,6 +970,491 @@ const BY_ITSELF: [string, Partial<Said>][] = [
   ['an agent on another machine wrote', { createdBy: 'agent', linkedSender: { environmentId: 'laptop', threadId: 'lead' }, text: 'Tell me how far you are.' }],
 ];
 
+describe('What a report repeats', () => {
+  const list = '\n- Choose the lamp.\n- Book the hall for Friday.';
+  const changed = list.replace('Friday', 'Monday');
+  it.each([
+    ['Waiting on you:', changed, false],
+    ['What I need from you:', changed, false],
+    ['Waiting on you:', list, true],
+    ['What I need from you:', list, true],
+    ['Which of these do you want?', '', true],
+  ] as const)('compares the list after a reminder of %s with %s', (label, below, same) => {
+    const d = byHand();
+    const runs = [{ says: [label + list] }, { by: BY_ITSELF[4][1], says: ['## Still open\n\n' + label + list] }];
+    const before = ran('page', 'Page', ...runs);
+    d.list(before[0]);
+    d.read(before);
+    expect(d.asks()['page/page-2-1']).toBe('repeated_question');
+    const after = ran('page', 'Page', ...runs, { by: BY_ITSELF[3][1], says: [label + below] });
+    d.list(after[0]);
+    d.read(after);
+    expect(d.store.listCards('open').map((c) => c.askMessageId).sort()).toEqual(same ? ['page-3-1'] : ['page-1-1', 'page-3-1']);
+  });
+
+  const chairs = 'Should I order the oak chairs or the pine ones?';
+  const lead = 'I have checked ' + Array.from({ length: 36 }, (_, i) => 'order ' + (i + 1)).join(', ') + ' and ';
+  it.each([
+    [lead + 'the bill. Shall I send it?', lead + 'the offer. Shall I send it?', false],
+    [lead + 'the bill. Should I remove the redirect?', 'Still open: should I remove the redirect?', true],
+    ['Should I remove the redirect?', 'The prices are here. Should I remove the redirect?', false],
+    ['I looked at the page. Should I remove the redirect?', 'The prices are here. Still open: should I remove the redirect?', true],
+    [chairs, 'Still open: should I order the oak chairs or the pine ones?', true],
+    [chairs, 'Still open: should I order the OAK chairs, or the pine ones?', true],
+    [chairs, 'Please sign in to the till.\n\nStill open: ' + chairs, false],
+    [chairs, 'I need the password for the till from you.\n\nStill open: ' + chairs, false],
+    ['The invoice for Harbour is ready. Should I send it today?', 'The invoice for Mill is ready. Same question for this one: should I send it today?', false],
+    ['Which colour should the menu have?\n\nGreen or blue.', 'Still open: which colour should the menu have?\n\nBlue is sold out, so it is green or red.', false],
+    [chairs, 'Should I order the oak chairs or the pine ones? Which lamp do you want?', false],
+    ['The offer is ready. Should I send it today, or wait until Monday?', 'The invoice is ready. Should I send it today, or wait until Monday?', false],
+  ] as const)('%s followed by %s', (one, two, same) => {
+    const d = byHand();
+    const thread = ran('page', 'Page', { says: [one] }, { by: BY_ITSELF[4][1], says: [two] });
+    d.list(thread[0]);
+    d.read(thread);
+    expect(d.store.listCards('open').map((c) => c.askMessageId).sort()).toEqual(same ? ['page-1-1'] : ['page-1-1', 'page-2-1']);
+  });
+});
+
+describe.each(['link alone', 'local first', 'link first'])('Two questions on one thread, %s', (first) => {
+  const original = 'Should I remove the redirect?';
+  const different = 'Should I order the oak chairs or the pine ones?';
+  const third = 'Which colour should the page have?';
+
+  async function inbox(initial: Run, status = 'open') {
+    const { askWaitMs } = READER_BOUNDS;
+    Object.assign(READER_BOUNDS, { askWaitMs: 200 });
+    cleanup.push(() => { Object.assign(READER_BOUNDS, { askWaitMs }); });
+    const t3 = await anotherMachine('studio');
+    const history = first === 'link alone' ? null : ownHistory();
+    const dbPath = ruleSince(0);
+    const seed = new Store(dbPath);
+    for (const key of ['answers_read_since', 'agent_turns_quiet_before', 'plain_questions_quiet_before', 'discovery_start']) seed.setMeta(key, at(0));
+    seed.close();
+    const reads = plan();
+    const runs = initial.by ? [{ says: [status === 'closing' ? NEEDS('Choose the logo') : 'The page is ready.'] }, initial] : [initial];
+    let pending = status === 'approval';
+    let write = 0;
+    const save = () => {
+      const thread = ran('page', 'Page', ...runs);
+      thread[2].forEach((run, i) => { run.userMessageId = runs[i].by?.id ?? 'page-' + (i + 1); });
+      hold(t3, thread);
+      if (pending) {
+        const request = { id: 'permission', kind: 'permission', status: 'pending', createdAt: at(2) };
+        t3.hold({ ...thread[0], pendingRuntimeRequest: request }, thread[1], [request]);
+      }
+      history?.hold(...thread);
+      history?.stores(++write * 5000);
+      return thread[0];
+    };
+    save();
+    const boot = async () => {
+      const d = await dusk(t3, dbPath, history?.config ?? { t3EnvironmentId: 'studio' }, undefined,
+        status === 'another day' ? { readAnswer: reads.readAnswer } : {});
+      await d.environments.checkLocal();
+      await d.shows('Page');
+      return d;
+    };
+    let d = await boot();
+    const cards = () => [...d.store.listCards('open'), ...d.store.listCards('snoozed')].filter((c) => c.threadTitle === 'Page');
+    await vi.waitFor(() => expect(cards()).toHaveLength(1));
+    const check = async () => {
+      history?.stores(++write * 5000);
+      await d.sync.syncNow(true);
+      reconcileCards(d.store);
+    };
+    const say = async (run: Run) => {
+      runs.push(run);
+      const row = save();
+      if (first === 'local first') await d.sync.syncNow(true);
+      t3.send(t3.updated(row));
+    };
+    const report = async (text: string, by = BY_ITSELF[4][1]) => {
+      await say({ by, says: [text] });
+      const id = `page-${runs.length}-1`;
+      await vi.waitFor(() => expect(d.asks()['page/' + id]).toBeDefined());
+      if (d.asks()['page/' + id] === 'open') await vi.waitFor(() => expect(cards().some((c) => c.askMessageId === id)).toBe(true));
+      await check();
+      return id;
+    };
+    const approve = () => { pending = false; save(); t3.drop(); };
+    const restart = async () => { await d.close(); d = await boot(); await check(); };
+    const offline = async (more: Run[]) => {
+      await d.close();
+      runs.push(...more);
+      save();
+      d = await boot();
+      await check();
+    };
+    return { get d() { return d; }, cards, report, restart, say, reads, approve, offline };
+  }
+
+  type Box = Awaited<ReturnType<typeof inbox>>;
+  const moveToTuesday = async (box: Box) => {
+    const [card] = box.cards();
+    const id = forAsk(replyIds('reply', 'move'), card.askMessageId!).messageId;
+    await box.say({ by: { text: 'Move it to Tuesday next week.', id }, says: ['I noted the date.'] });
+    await vi.waitFor(() => expect(box.reads.asked).toHaveLength(1));
+    box.reads.says({}, { moved: { 1: { words: 'Move it to Tuesday next week', day: TUESDAY } } });
+    await vi.waitFor(() => expect(box.cards()[0]?.items[0].needed?.day).toBe(TUESDAY));
+  };
+  const messages = (box: Box) => box.cards().map((card) => card.askMessageId).sort();
+  const reminder = 'The prices are here. Still open: ' + original;
+  const heading = 'The paint is here.\n\n## Still open\n\n' + original;
+
+  describe('After a reminder', () => {
+    const lamp = 'The hall is painted. Which lamp do you want?';
+    const schedule = BY_ITSELF[3][1];
+    const reply = async (box: Box, id: string) => {
+      const card = box.cards().find((c) => c.askMessageId === id)!;
+      const sent = await box.d.call('POST', `/cards/${encodeURIComponent(card.id)}/reply`,
+        { message: 'Yes please.', clientRequestId: 'answer', expectedAskMessageId: id });
+      expect(sent.status).toBe(200);
+    };
+
+    it.each(['reply to redirect', 'reply to lamp', 'same question', 'closing lines'])('keeps the original beside a scheduled question until %s', async (then) => {
+      const box = await inbox({ says: [original] });
+      const chairs = then === 'reply to lamp' ? [await box.report(different)] : [];
+      await box.report(reminder);
+      const newest = await box.report(lamp, schedule);
+      const waiting = ['page-1-1', ...chairs, newest];
+      expect(messages(box)).toEqual(waiting);
+      await box.restart();
+      await box.report(heading);
+      expect(messages(box)).toEqual(waiting);
+      expect(box.d.alerts).toEqual([]);
+      if (then === 'same question' || then === 'closing lines') {
+        const text = then === 'same question' ? 'The menu is done. ' + original : NEEDS('Choose the logo');
+        const last = await box.report(text, schedule);
+        expect(messages(box)).toEqual([last]);
+      } else {
+        const id = then === 'reply to lamp' ? newest : 'page-1-1';
+        await reply(box, id);
+        await vi.waitFor(() => expect(messages(box)).toEqual(waiting.filter((one) => one !== id)));
+      }
+    });
+
+    it.each([
+      ['plain question', original, 'The prices are here. Still open: '],
+      ['list', 'What I need from you:\n- Remove the redirect.\n- Choose the paint.', '## Still open\n\n'],
+    ])('keeps the newer copy of a %s beside the next scheduled question', async (_, text, lead) => {
+      const box = await inbox({ says: [text] });
+      await box.report(lead + text);
+      const newer = await box.report(text, schedule);
+      expect(messages(box)).toEqual([newer]);
+      const next = await box.report(lamp, schedule);
+      expect(messages(box)).toEqual([newer, next]);
+      await box.restart();
+      expect(messages(box)).toEqual([newer, next]);
+    });
+
+    it.each(['behind an approval', 'while offline'])('keeps both questions when the first came %s', async (when) => {
+      const approval = when === 'behind an approval';
+      const box = await inbox({ says: [approval ? original : third] }, approval ? 'approval' : 'open');
+      if (approval) await box.report(reminder);
+      else await box.offline([{ by: schedule, says: [original] }, { by: BY_ITSELF[4][1], says: [reminder] }]);
+      const newest = await box.report(lamp, schedule);
+      if (approval) {
+        expect(box.cards().map((c) => linkedSource(c)?.askId)).toEqual(['permission']);
+        box.approve();
+      }
+      const check = () => vi.waitFor(() => expect(messages(box)).toEqual([approval ? 'page-1-1' : 'page-2-1', newest]));
+      await check();
+      await box.restart();
+      await check();
+    });
+
+    it.each([
+      ['same list', ['page-2-1', 'page-4-1']],
+      ['different question', ['page-1-1', 'page-2-1', 'page-4-1']],
+      ['first question also offline', ['page-2-1', 'page-3-1', 'page-5-1']],
+      ['answer in between', ['page-5-1']],
+    ] as const)('checks a reminder and a scheduled turn that both arrived offline: %s', async (what, expected) => {
+      const list = 'What I need from you:\n- Choose the paint.\n- Book the hall for Friday.';
+      const together = what === 'first question also offline';
+      const box = await inbox({ says: [together ? third : list] });
+      await box.report(different);
+      const runs: Run[] = [{ by: BY_ITSELF[4][1], says: ['## Still open\n\n' + list] }];
+      if (together) runs.unshift({ by: schedule, says: [list] });
+      if (what === 'answer in between') runs.push({ by: { text: 'Yes, go ahead.' }, says: ['I am on it.'] });
+      runs.push({ by: schedule, says: [what === 'same list' ? list : lamp] });
+      await box.offline(runs);
+      const check = () => vi.waitFor(() => expect(messages(box)).toEqual(expected));
+      await check();
+      await box.restart();
+      await check();
+    });
+
+    // Only the link reads the same reply against every waiting question.
+    if (first === 'link alone') it.each(['redirect', 'lamp'])('accepts a reply to a restored card after a plan settles the %s', async (answered) => {
+      const box = await inbox({ says: [original] }, 'another day');
+      const chairs = await box.report(different);
+      await box.report(reminder);
+      const withLamp = answered === 'lamp';
+      if (withLamp) await box.report(lamp, schedule);
+      await box.say({ by: { text: 'Yes, that one.', id: 'typed-1' }, says: ['I am on it.'] });
+      await vi.waitFor(() => expect(box.reads.asked).toHaveLength(withLamp ? 3 : 2));
+      await vi.waitFor(() => expect(messages(box)).toEqual([]));
+      box.reads.asked.forEach(({ question }, at) => {
+        box.reads.says(question.items.some((item) => item.ask.includes(answered)) ? { 1: 'Yes, that one' } : {}, { at });
+      });
+      const restored = withLamp ? 'page-1-1' : chairs;
+      await vi.waitFor(() => expect(messages(box)).toEqual(withLamp ? ['page-1-1', chairs] : [chairs]));
+      await reply(box, restored);
+    });
+
+    it.each(['answered', 'not read'])('keeps a new request while a plan reads words without a day: %s', async (verdict) => {
+      const box = await inbox({ says: [original] }, 'another day');
+      await moveToTuesday(box);
+      await box.say({ by: { text: 'Yes, remove it now.', id: 'typed-1' }, says: ['I am on it.'] });
+      await vi.waitFor(() => expect(box.reads.asked).toHaveLength(2));
+      const newest = await box.report(reminder);
+      expect(messages(box)).toEqual(['page-1-1', newest]);
+      if (verdict === 'answered') box.reads.says({ 1: 'Yes, remove it now' });
+      else box.reads.asked[1].answer(null);
+      const check = () => vi.waitFor(() => expect(messages(box)).toEqual(verdict === 'answered' ? [newest] : ['page-1-1', newest]));
+      await check();
+      await box.restart();
+      await check();
+    });
+  });
+
+  it('leaves another report open when a reminder repeats the original', async () => {
+    const box = await inbox({ says: [original] });
+    await box.report(different);
+    await vi.waitFor(() => expect(box.d.alerts).toHaveLength(2));
+    const cards = box.cards().map((c) => c.id).sort();
+    await box.report(reminder);
+    expect(box.cards().map((c) => c.id).sort()).toEqual(cards);
+    expect(box.d.alerts).toHaveLength(2);
+    await box.restart();
+    expect(box.cards().map((c) => c.id).sort()).toEqual(cards);
+    expect(box.d.alerts).toEqual([]);
+    const chairs = box.cards().find((c) => c.askMessageId === 'page-2-1')!;
+    const response = await box.d.call('POST', `/cards/${encodeURIComponent(chairs.id)}/reply`, { message: 'Oak.', clientRequestId: 'chairs' });
+    expect(response.status).toBe(200);
+    await vi.waitFor(() => expect(messages(box)).toEqual(['page-1-1']));
+  });
+
+  it.each([
+    [false, [different, reminder], 'page-2-1', 1],
+    [false, [different, reminder, heading, reminder], 'page-2-1', 1],
+    [false, [different, reminder, 'Still open: ' + different], 'page-4-1', 1],
+    [true, [third, 'Still open: ' + different], 'page-4-1', 0],
+  ] as const)('keeps the latest report across reminders while offline, chairs already waiting: %s, reports: %s', async (waiting, reports, latest, alerts) => {
+    const box = await inbox({ says: [original] });
+    if (waiting) await box.report(different);
+    await box.offline(reports.map((text) => ({ by: BY_ITSELF[4][1], says: [text] })));
+    await vi.waitFor(() => expect(messages(box)).toEqual(['page-1-1', latest]));
+    expect(box.d.alerts).toHaveLength(alerts);
+    await box.restart();
+    expect(messages(box)).toEqual(['page-1-1', latest]);
+    expect(box.d.alerts).toEqual([]);
+  });
+
+  it.each([false, true])('keeps a reopened question through a reminder and a new report, first asked in a report: %s', async (worker) => {
+    const box = await inbox({ says: [original], by: worker ? BY_ITSELF[4][1] : undefined });
+    const [card] = box.cards();
+    expect((await move(box.d, card, 'done')).status).toBe(200);
+    expect((await move(box.d, card, 'open')).status).toBe(200);
+    await box.report(reminder);
+    expect(messages(box)).toEqual([card.askMessageId]);
+    expect(box.d.alerts).toEqual([card.id]);
+    const newest = await box.report(third);
+    await box.restart();
+    expect(messages(box)).toEqual([card.askMessageId, newest]);
+    expect(box.d.alerts).toEqual([]);
+  });
+
+  it.each([false, true])('keeps Tuesday through reminders before and after another question, first asked in a report: %s', async (worker) => {
+    const box = await inbox({ says: [original], by: worker ? BY_ITSELF[4][1] : undefined }, 'another day');
+    const [card] = box.cards();
+    await moveToTuesday(box);
+    if (worker) await box.report(reminder);
+    await box.report(heading);
+    expect(box.d.alerts).toEqual([card.id]);
+    await box.say({ by: BY_ITSELF[worker ? 4 : 3][1], says: [third] });
+    await vi.waitFor(() => expect(box.cards().some((c) => c.body.includes(third))).toBe(true));
+    const other = box.cards().find((c) => c.body.includes(third))!;
+    await box.report(reminder);
+    const check = () => {
+      expect(messages(box)).toEqual([card.askMessageId, other.askMessageId]);
+      expect(box.d.store.getCardById(card.id)?.items[0].needed?.day).toBe(TUESDAY);
+    };
+    check();
+    expect(box.d.alerts).toEqual([card.id, other.id]);
+    await box.restart();
+    check();
+    expect((await move(box.d, card, 'done')).status).toBe(200);
+    await box.restart();
+    expect(messages(box)).toEqual([other.askMessageId]);
+    expect(box.d.alerts).toEqual([]);
+  });
+
+  it('keeps identical last messages about the footer and header apart', async () => {
+    const box = await inbox({ says: ['The footer is ready.', 'Should I merge it?'] });
+    await box.say({ by: BY_ITSELF[4][1], says: ['The header is ready.', 'Should I merge it?'] });
+    const check = () => vi.waitFor(() => expect(messages(box)).toEqual(['page-1-2', 'page-2-2']));
+    await check();
+    await box.restart();
+    await check();
+  });
+
+  it.each([['the same', original], ['a different', different]])('keeps the original when a report asks %s question', async (_, words) => {
+    const box = await inbox({ says: [original] });
+    const [card] = box.cards();
+    await box.report(words);
+    const stillOpen = () => expect(box.d.store.getCardById(card.id)).toMatchObject({ status: 'open', resolutionNote: null });
+    stillOpen();
+    await box.restart();
+    stillOpen();
+    await box.report(third);
+    stillOpen();
+    expect(box.cards().map((c) => c.askMessageId).sort()).toEqual(['page-1-1', 'page-3-1']);
+  });
+
+  it('restores the turn on a card saved by an earlier Dusk', async () => {
+    const box = await inbox({ says: [original] });
+    await box.report(different);
+    const card = box.cards().find((c) => c.askMessageId === 'page-2-1')!;
+    box.d.store.updateCardMetadata(card.id, { ...card.metadata, agentTurn: undefined });
+    expect(box.d.store.getCardById(card.id)?.metadata.agentTurn).toBeUndefined();
+    await box.restart();
+    expect(box.d.store.getCardById(card.id)?.metadata.agentTurn).toBe(true);
+    expect(box.cards()).toHaveLength(2);
+  });
+
+  it.each(['open', 'Later', 'another day'].flatMap((status) => [false, true].map((worker) => ({ status, worker }))))(
+    'keeps one card and alert, $status, first asked in a report: $worker', async ({ status, worker }) => {
+      const box = await inbox({ says: [original], by: worker ? BY_ITSELF[4][1] : undefined }, status);
+      const [card] = box.cards();
+      await vi.waitFor(() => expect(box.d.alerts).toEqual([card.id]));
+      if (status === 'Later') {
+        const result = await box.d.call('POST', `/cards/${encodeURIComponent(card.id)}/status`, { status: 'snoozed', snoozedUntil: '2099-01-01T00:00:00.000Z' });
+        expect(result.status).toBe(200);
+      } else if (status === 'another day') {
+        await moveToTuesday(box);
+      }
+      const [before] = box.cards();
+      const newest = await box.report('The prices are here. Still open: ' + original);
+      const check = () => {
+        expect(box.cards()).toMatchObject([{ id: card.id, askMessageId: worker && status !== 'another day' ? newest : card.askMessageId,
+          status: before.status, snoozedUntil: before.snoozedUntil }]);
+        if (status === 'another day') expect(box.cards()[0].items[0].needed?.day).toBe(TUESDAY);
+      };
+      check();
+      expect(box.d.alerts).toEqual([card.id]);
+      await box.restart();
+      check();
+      expect(box.d.alerts).toEqual([]);
+      if (!worker || status === 'another day') {
+        const another = await box.report(third);
+        expect(box.cards().map((c) => c.askMessageId).sort()).toEqual([card.askMessageId, another]);
+        const kept = box.d.store.getCardById(card.id)!;
+        expect([kept.status, kept.snoozedUntil, kept.items[0].needed]).toEqual([before.status, before.snoozedUntil, before.items[0].needed]);
+      }
+    });
+
+  it.each(['another day', 'reopened'].flatMap((status) => [false, true].map((worker) => ({ status, worker }))))(
+    'alerts again after Close, previous state: $status, first asked in a report: $worker', async ({ status, worker }) => {
+      const box = await inbox({ says: [original], by: worker ? BY_ITSELF[4][1] : undefined }, status);
+      const [card] = box.cards();
+      if (status === 'another day') await moveToTuesday(box);
+      else {
+        expect((await move(box.d, card, 'done')).status).toBe(200);
+        expect((await move(box.d, card, 'open')).status).toBe(200);
+      }
+      expect((await move(box.d, card, 'done')).status).toBe(200);
+      expect(box.cards()).toHaveLength(0);
+      const newest = await box.report(reminder);
+      expect(messages(box)).toEqual([newest]);
+      const [next] = box.cards();
+      expect(next.id).not.toBe(card.id);
+      await vi.waitFor(() => expect(box.d.alerts).toEqual([card.id, next.id]));
+      await box.restart();
+      expect(messages(box)).toEqual([newest]);
+      expect(box.d.alerts).toEqual([]);
+    });
+
+  it.each(['answered', 'not read'])('keeps a reminder that arrives while a plan reads an earlier answer: %s', async (verdict) => {
+    const box = await inbox({ says: [original] }, 'another day');
+    await box.say({ by: { text: 'Not on Tuesday next week, please remove it today.', id: 'typed-1' }, says: ['I am on it.'] });
+    await vi.waitFor(() => expect(box.reads.asked).toHaveLength(1));
+    const newest = await box.report(reminder);
+    expect(messages(box)).toEqual(['page-1-1', newest]);
+    if (verdict === 'answered') box.reads.says({ 1: 'please remove it today' });
+    else box.reads.asked[0].answer(null);
+    const check = () => vi.waitFor(() => expect(messages(box)).toEqual([newest]));
+    await check();
+    await box.restart();
+    await check();
+    expect(box.d.alerts).toEqual([]);
+  });
+
+  it.each(['Close', 'Dusk', 'T3'])('covers only the repeats seen before an answer or Close, %s', async (how) => {
+    const box = await inbox({ says: [original] });
+    const [card] = box.cards();
+    await box.report(reminder);
+    await box.report('Still open: should I remove the redirect?');
+    if (how === 'Close') expect((await move(box.d, card, 'done')).status).toBe(200);
+    else if (how === 'Dusk') expect(await box.d.answer('page', 'Yes, remove it.')).toEqual([200, undefined]);
+    else await box.say({ by: { text: 'Yes, remove it.' }, says: ['I removed it.'] });
+    await vi.waitFor(() => expect(box.cards().map((c) => c.id)).toEqual([]));
+    await box.restart();
+    expect(box.cards()).toHaveLength(0);
+    expect(box.d.alerts).toEqual([]);
+    const newest = await box.report(original);
+    expect(box.cards()).toMatchObject([{ askMessageId: newest }]);
+    await vi.waitFor(() => expect(box.d.alerts).toEqual([box.cards()[0].id]));
+  });
+
+  it('keeps a repeat behind the same approval until it is decided', async () => {
+    const box = await inbox({ says: [original] }, 'approval');
+    expect(box.d.asks()['page/page-1-1']).toBe('behind_another_ask');
+    await box.report(reminder);
+    await box.restart();
+    expect(box.cards().map((c) => linkedSource(c)?.askId)).toEqual(['permission']);
+    expect(box.d.alerts).toEqual([]);
+    box.approve();
+    await vi.waitFor(() => expect(box.cards().map((c) => c.askMessageId)).toEqual(['page-1-1']));
+  });
+
+  it('keeps a repeat behind closing lines until the person closes their card', async () => {
+    const box = await inbox({ by: BY_ITSELF[0][1], says: [original] }, 'closing');
+    expect(box.d.asks()['page/page-2-1']).toBe('behind_another_ask');
+    await box.report(reminder);
+    await box.restart();
+    expect(box.cards().map((c) => c.askMessageId)).toEqual(['page-1-1']);
+    expect(box.d.alerts).toEqual([]);
+    await move(box.d, box.cards()[0], 'done');
+    await vi.waitFor(() => expect(box.cards().map((c) => c.askMessageId)).toEqual(['page-2-1']));
+  });
+
+  it('leaves one card when NEEDS YOU takes the place of both questions', async () => {
+    const box = await inbox({ says: [original] });
+    await box.report(different);
+    await box.report(NEEDS(original));
+    await box.restart();
+    expect(box.cards().map((c) => c.askMessageId)).toEqual(['page-3-1']);
+  });
+
+  it('shows the same question with a different message when the agent does not say it is a repeat', async () => {
+    const box = await inbox({ says: [original] });
+    await box.report('The prices are here. ' + original);
+    await vi.waitFor(() => expect(box.d.alerts).toHaveLength(2));
+    await box.restart();
+    expect(box.cards().map((c) => c.askMessageId).sort()).toEqual(['page-1-1', 'page-2-1']);
+  });
+
+  it.each([false, true])('adds a card when the report also asks about the lamp, chairs first asked in a report: %s', async (worker) => {
+    const box = await inbox({ says: [worker ? original : different] });
+    if (worker) await box.report(different);
+    const newest = await box.report('Should I order the oak chairs or the pine ones, and which lamp do you want?');
+    await box.restart();
+    expect(box.cards().map((c) => c.askMessageId).sort()).toEqual(['page-1-1', newest]);
+  });
+});
+
 describe('What an agent does after its question', () => {
   it.each(BY_ITSELF)('leaves the card as it is when %s', async (_, by) => {
     const t3 = await anotherMachine();
@@ -1562,18 +2050,19 @@ describe('What an agent does after its question', () => {
     }
   });
 
-  it('keeps the ordinary question even when both ask the same thing', () => {
+  it('keeps just the ordinary question when both reports say it still waits', () => {
     const d = byHand();
-    const both = ran('page', 'Page', ASKED, report(QUESTION));
+    const reminder = report('Still open: should I publish it now, or wait until Monday?');
+    const both = ran('page', 'Page', ASKED, reminder);
     d.list(both[0]);
     d.read(both);
-    expect(ordered(d)).toEqual(['page-1-1', 'page-2-1']);
-    const again = ran('page', 'Page', ASKED, report(QUESTION), report(QUESTION));
+    expect(ordered(d)).toEqual(['page-1-1']);
+    const again = ran('page', 'Page', ASKED, reminder, reminder);
     d.list(again[0]);
     d.read(again);
-    expect(ordered(d)).toEqual(['page-1-1', 'page-3-1']);
-    expect(d.told).toHaveLength(2);
-    expect(d.asks()['page/page-2-1']).toBe('superseded_in_t3');
+    expect(ordered(d)).toEqual(['page-1-1']);
+    expect(d.told).toHaveLength(1);
+    expect(d.asks()).toEqual({ 'page/page-1-1': 'open', 'page/page-2-1': 'repeated_question', 'page/page-3-1': 'repeated_question' });
   });
 
   it('keeps the worker question when its message drops out, and chooses a question over a later offer', () => {
