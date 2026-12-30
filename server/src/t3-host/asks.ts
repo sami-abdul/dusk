@@ -6,6 +6,7 @@ import { RUN_STOPPED, type RunFailure } from '@dusk/shared/types';
 import { ASKED_AGAIN } from '../activity.js';
 import { readPlainAsk, type PlainAsk } from '../collectors/plain-ask.js';
 import { asksAllOf } from '../collectors/reports.js';
+import { asksSame } from '../collectors/same-question.js';
 import {
   asksForSomething, besideClosing, isOver, isSaidToRequest, isScheduledPrompt, parseClosingBlock, tellUnread, type DraftBlock, type ParsedClosingBlock,
 } from '../collectors/t3.js';
@@ -91,6 +92,8 @@ export interface AskContent {
   handed?: boolean;
   /** A plain question from a turn another agent began. It stands beside the ordinary question. */
   agentTurn?: boolean;
+  /** An ordinary question that a report said still waits. Another question no longer takes its place. */
+  reminded?: boolean;
   /** For a question that T3 waits on: its words. Null while T3 has not sent them, or when a card cannot show all of them. */
   question?: KeptQuestion | null;
   /** For an approval that T3 waits on: which one it is, and which words it has. */
@@ -162,6 +165,7 @@ export interface StoredAsk {
 export type AskInput = Pick<StoredAsk, 'id' | 'environmentId' | 'nativeThreadId' | 'askId' | 'kind' | 'askAt' | 'content'>;
 
 type Row = Record<string, unknown>;
+type PlainKind = 'ordinary' | 'reminded' | 'report' | 'repeated_question';
 
 /**
  * How an ask closes for what the agent wrote since or for a run that was undone, not for an answer. A later
@@ -365,10 +369,20 @@ export class EnvironmentAskStore {
   }
 
   /** Even a replaced or answered question keeps its kind when T3 leaves out who started the run. */
-  plainKinds(environmentId: string, threadId: string): Map<string, boolean> {
-    const rows = this.db.prepare(`SELECT ask_id, json_extract(content_json, '$.agentTurn') AS extra FROM environment_asks
+  plainKinds(environmentId: string, threadId: string): Map<string, PlainKind> {
+    const rows = this.db.prepare(`SELECT ask_id, resolution_note, json_extract(content_json, '$.agentTurn') AS extra,
+      json_extract(content_json, '$.reminded') AS reminded FROM environment_asks
       WHERE environment_id = ? AND native_thread_id = ? AND kind = 'plain'`).all(environmentId, threadId);
-    return new Map(rows.map((row) => [String(row.ask_id), Boolean(row.extra)]));
+    return new Map(rows.map((row) => [String(row.ask_id), row.resolution_note === 'repeated_question' ? row.resolution_note
+      : row.extra ? 'report' : row.reminded ? 'reminded' : 'ordinary']));
+  }
+
+  /** A report said that this question still waits. Its card says so too, for the history reader. */
+  remind(id: string): void {
+    this.db.prepare(`UPDATE environment_asks SET content_json = json_set(content_json, '$.reminded', json('true')), updated_at = ?,
+      card_due = CASE WHEN status = 'open' THEN 1 ELSE card_due END
+      WHERE id = ? AND json_extract(content_json, '$.agentTurn') IS NULL AND json_extract(content_json, '$.reminded') IS NULL`)
+      .run(new Date().toISOString(), id);
   }
 
   /** A thread's asks that nothing shows were dealt with, oldest first: open, or only put away. */
@@ -640,11 +654,16 @@ export class EnvironmentAskStore {
   /**
    * The newest asks that were filed on a thread, open or closed. Each took the place of those before it: a question that the
    * agent stopped for, a report on a failure from after that, a question in plain words, and what it asked in passing.
+   * A reminder is no question, and what it repeats stands beside a newer one.
    */
   newestAsks(environmentId: string, nativeThreadId: string): StoredAsk[] {
-    const plain = "kind = 'plain' AND coalesce(json_extract(content_json, '$.agentTurn'), 0)";
+    const plain = "kind = 'plain' AND coalesce(resolution_note, '') <> 'repeated_question' AND coalesce(json_extract(content_json, '$.agentTurn'), 0)";
     const asks = [A_QUESTION, STOPPED, plain + ' = 0', plain + ' = 1', `kind IN ${IN_PASSING}`]
       .flatMap((kind) => this.newest(environmentId, nativeThreadId, kind) ?? []);
+    const since = this.newest(environmentId, nativeThreadId, plain + ' = 0')?.createdAt ?? '';
+    asks.push(...(this.db.prepare(`SELECT * FROM environment_asks WHERE environment_id = ? AND native_thread_id = ? AND kind = 'plain'
+      AND json_extract(content_json, '$.reminded') = 1 AND resolved_at >= ? ORDER BY ask_at, rowid`)
+      .all(environmentId, nativeThreadId, since) as Row[]).map(rowToAsk));
     return asks.filter(({ id }, at) => asks.findIndex((ask) => ask.id === id) === at);
   }
 
@@ -872,8 +891,8 @@ export interface ThreadEvidence {
   plainSince?: number;
   /** Only for the extra question. T3 may no longer send the message that began its run. */
   agentSince?: number;
-  /** By message ID, whether a stored question came from a turn another agent began. */
-  plainKinds?: ReadonlyMap<string, boolean>;
+  /** A reminder belongs to neither search. Otherwise, whether another agent began the turn. */
+  plainKinds?: ReadonlyMap<string, PlainKind>;
   /** An ordinary question still waits, so a turn whose start is missing cannot replace it. */
   waitingPlain?: boolean;
   /** The message that began each run still in view. T3 can name it without sending its words. */
@@ -1366,7 +1385,9 @@ export function plainAsks({ marks, runStatus = () => undefined, plainSince = -In
     // Only an unknown turn without its start must stand beside an unanswered question.
     const start = mark.runId ? begunBy?.get(mark.runId) : undefined;
     const personal = start && (sent?.has(start) || TYPED_MESSAGE.test(start));
-    const extra = plainKinds?.get(mark.id) ?? isForAgent(mark, all.slice(at + 1), waitingPlain && !mark.handed && !personal, start);
+    const kind = plainKinds?.get(mark.id);
+    if (kind === 'repeated_question') continue;
+    const extra = kind ? kind === 'report' : isForAgent(mark, all.slice(at + 1), waitingPlain && !mark.handed && !personal, start);
     if (agentTurn === extra) asks.add(mark);
   }
   return asks;
@@ -1657,9 +1678,11 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
     const isLater = (mark: MessageMark) => time(mark.writtenAt) > began ||
       (time(mark.writtenAt) === began && index >= 0 && marks.indexOf(mark) > index);
     const { ask: newest, end } = searchPlain(evidence, ask.content?.agentTurn);
+    // One that a report said still waits gives way only to the same question.
+    const stays = newest && evidence.plainKinds?.get(ask.askId) === 'reminded' && !asksSame({ body: newest.text ?? '' }, { body: ask.content?.body ?? '' });
     // It closes with what dealt with every question before it, with a newer one, which an offer is not, or with the
     // DONE of its own run.
-    const isDealtWith = (end && !end.human && isLater(end)) || (newest && isLater(newest) && (!newest.plain?.offer || ask.content?.offer)) ||
+    const isDealtWith = (end && !end.human && isLater(end)) || (newest && !stays && isLater(newest) && (!newest.plain?.offer || ask.content?.offer)) ||
       marks.some((mark, at) => !mark.streaming && mark.closing && isLater(mark) && dealsWithPlain(mark.closing) && settles(evidence, ask, at));
     // Or the agent changed the message into something else, or the person went back to before it.
     const isGone = own ? !own.streaming && !own.plain && !own.unread : undone;

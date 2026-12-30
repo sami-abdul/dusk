@@ -40,7 +40,7 @@ export interface Around {
   /** The card of another message of its thread, where that has one. */
   cardOf?: (messageId: string) => OtherCard | null;
 }
-type OtherCard = Pick<InboxCard, 'status' | 'items' | 'summary' | 'recommendedDefault'>;
+type OtherCard = Pick<InboxCard, 'status' | 'metadata' | 'items' | 'summary' | 'recommendedDefault'>;
 
 const waitsStill = (card: OtherCard | null): card is OtherCard => card?.status === 'open' || card?.status === 'snoozed';
 
@@ -69,7 +69,10 @@ export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => tru
     : !card.reopenedAt && !progress.revisions[rule]));
   // The agent asked for it once more, and the card of that message has it. A failure is told by the first one, and who opened that again wants to see it.
   const isAskedAgain = (index: number) => !card.reopenedAt && card.kind !== 'failed_run' && !isMoved(index) && reading.ofRules[index].length > 0 &&
-    reading.ofRules[index].every((place) => waitsStill(newerCard(place)) && shows(newerCard(place), reading.items[place].reading!.quote));
+    reading.ofRules[index].every((place) => {
+      const newer = newerCard(place);
+      return waitsStill(newer) && (!newer.metadata.agentTurn || card.metadata.agentTurn === true) && shows(newer, reading.items[place].reading!.quote);
+    });
   const again = asks.filter(({ index }) => isOpen(index) && !over.some(({ rule }) => rule === index) && isAskedAgain(index));
   const waits = asks.filter(({ index }) => isOpen(index) && !over.some(({ rule }) => rule === index) && !again.some((one) => one.index === index));
   // What the plan alone found in a later message waits too. This card does not show it, so it stays as it is, unless that message has a

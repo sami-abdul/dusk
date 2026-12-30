@@ -281,6 +281,21 @@ it('closes the older of two cards once the newer one has all that still waits, w
   expect(box.now(newer).status).toBe('open');
 });
 
+it.each([false, true])('keeps the original when the plan finds its question on a second card from another agent: %s', async (agentTurn) => {
+  const box = inbox();
+  const first = 'Should I remove the redirect?';
+  const later = 'The prices are here. ' + first;
+  box.thread('shop', [first, 'I checked the prices.', later]);
+  const card = box.file({ body: first, summary: first, items: [rule(first)] });
+  box.file({ ...laterCard(later), body: later, metadata: { agentTurn } });
+  await box.look();
+  const older = box.asked.findIndex(({ question }) => question.asked === 0);
+  expect(older).toBeGreaterThanOrEqual(0);
+  await box.says((at) => [item(at('The prices are here', first), { guesses: [1] })], older);
+  await box.look();
+  expect(box.now(card)).toMatchObject(agentTurn ? { status: 'open', resolutionNote: null } : { status: 'done', resolutionNote: 'asked_again_later' });
+});
+
 it.each([
   ['closes a card when a newer one asks the same again', 'Sign in to the till once.', { status: 'done', resolutionNote: 'asked_again_later' }],
   ['leaves it open when the newer one shows something else', 'Which colour for the till?', { status: 'open' }],
