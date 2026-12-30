@@ -23,6 +23,32 @@ describe('time spent working across all processors', () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it('counts Linux disk waits as time without work and caps the result at the processor count', () => {
+    let rows = cpus(4, 0, 0);
+    const sample = processorReader(() => rows, 'linux');
+    sample();
+    rows = cpus(4, 300, 75); // Each processor spent the other 625 ms waiting for disk.
+    vi.advanceTimersByTime(1000);
+    expect(sample()).toEqual({ busy: 1, total: 4 });
+    rows = cpus(4, 300, 75); // All four waited for the entire next interval.
+    vi.advanceTimersByTime(1000);
+    expect(sample()).toEqual({ busy: 0, total: 4 });
+    rows = cpus(4, 1500, 75);
+    vi.advanceTimersByTime(1000);
+    expect(sample()).toEqual({ busy: 4, total: 4 });
+  });
+
+  it('leaves time asleep out of the Mac average', () => {
+    let rows = cpus(4, 0, 0);
+    const sample = processorReader(() => rows, 'darwin');
+    sample();
+    rows = cpus(4, 750, 250);
+    vi.advanceTimersByTime(1000);
+    rows = cpus(4, 1500, 500);
+    vi.advanceTimersByTime(3600_000);
+    expect(sample()).toEqual({ busy: 3, total: 4 });
+  });
+
   it('counts only the interval since the last reading, even if the wall clock goes back', () => {
     let rows = cpus(2, 0, 0);
     const sample = processorReader(() => rows);
@@ -57,6 +83,12 @@ describe('the disk holding the inbox', () => {
     expect(read).toHaveBeenCalledWith('folder');
     expect(await diskFree('folder', async () => ({ blocks: 0, bsize: 4096, bavail: 0 }))).toBeUndefined();
     expect(await diskFree('folder', async () => { throw new Error('offline'); })).toBeUndefined();
+  });
+
+  it('counts available fragments, falling back to block size on older Node versions', async () => {
+    const disk = { blocks: 100_000_000, bsize: 1024 ** 2, bavail: 60_000_000 };
+    expect(await diskFree('folder', async () => ({ ...disk, frsize: 4096 }))).toBe(245_760_000_000);
+    expect(await diskFree('folder', async () => disk)).toBe(62_914_560_000_000);
   });
 
   it('leaves the disk out after two seconds', async () => {

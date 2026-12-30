@@ -15,3 +15,7 @@ On macOS and Linux, Health SHALL keep one text summary for the computer that run
 #### Scenario: Disk sizes
 - **WHEN** the disk has 9.6 or 10,000 billion bytes available
 - **THEN** the line says "9.6 GB of disk free." or "10,000 GB of disk free." with one decimal below 10 GB and whole GB otherwise
+
+#### Scenario: A disk keeps processors waiting
+- **WHEN** four processors spend 1.2 seconds working, 2.5 waiting for disk and 0.3 idle in one second on Linux
+- **THEN** Health shows one busy processor and counts free space in the units the file system uses for available blocks

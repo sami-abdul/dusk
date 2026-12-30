@@ -6,7 +6,7 @@ export interface Processors {
   total: number;
 }
 
-function worked(before: os.CpuInfo[], after: os.CpuInfo[]): Processors | undefined {
+function worked(before: os.CpuInfo[], after: os.CpuInfo[], linuxIntervalMs?: number): Processors | undefined {
   if (before.length !== after.length) return;
   let busy = 0;
   let idle = 0;
@@ -19,22 +19,25 @@ function worked(before: os.CpuInfo[], after: os.CpuInfo[]): Processors | undefin
     }
   }
   const total = after.length;
-  if (busy + idle > 0) return { busy: Math.round(total * busy / (busy + idle)), total };
+  // Linux omits disk waits from both counters. On a Mac the counters exclude time asleep.
+  const capacity = linuxIntervalMs === undefined ? busy + idle : total * linuxIntervalMs;
+  if (capacity > 0) return { busy: Math.min(total, Math.round(total * busy / capacity)), total };
 }
 
 /** Count a whole interval, so a burst of work during a Health read cannot stand for the rest of it. */
-export function processorReader(read = os.cpus) {
+export function processorReader(read = os.cpus, platform = process.platform) {
   let previous: os.CpuInfo[] | undefined;
   let at = -Infinity;
   let latest: Processors | undefined;
 
   function sample(): Processors | undefined {
     const now = performance.now();
-    if (now - at < 1000) return latest;
+    const interval = now - at;
+    if (interval < 1000) return latest;
     at = now;
     try {
       const current = read();
-      latest = previous && worked(previous, current);
+      latest = previous && worked(previous, current, platform === 'linux' ? interval : undefined);
       if (!previous && current.length) {
         // Node can wake a fraction of a millisecond early.
         setTimeout(function finish() {
@@ -54,7 +57,7 @@ export function processorReader(read = os.cpus) {
   return sample;
 }
 
-type Disk = { blocks: number; bavail: number; bsize: number };
+type Disk = { blocks: number; bavail: number; bsize: number; frsize?: number };
 
 // A timeout cannot cancel statfs. Never fill the file system worker pool with reads of one stalled disk.
 const pending = new Set<string>();
@@ -69,7 +72,10 @@ export async function diskFree(folder: string, read: (path: string) => Promise<D
       reading.finally(() => pending.delete(folder)),
       new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 2000); }),
     ]);
-    if (disk && disk.blocks > 0 && disk.bsize > 0 && disk.bavail >= 0) return disk.bavail * disk.bsize;
+    if (!disk || disk.blocks <= 0 || disk.bavail < 0) return;
+    // Available blocks count fragments. Older Node versions only expose the preferred I/O size.
+    const bytes = disk.frsize || disk.bsize;
+    if (bytes > 0) return disk.bavail * bytes;
   } catch {
     // An unavailable disk says nothing about memory.
   } finally {
