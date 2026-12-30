@@ -167,6 +167,10 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
     });
 
     const explicitAnswerAsks = [
+      'Your answer to the question about the client',
+      'Your answer on the client question',
+      'Your answer to the point about the team',
+      'Your answer to the offer',
       'Your OK for two of the four texts',
       'A yes or changes on the five decisions, and the text for Saturday',
       'Your yes to the wording. Then the day for the call.',
@@ -281,12 +285,24 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
     });
 
     it.each([
+      'Your OK to the landlord',
+      'Your OK to the new supplier',
+      'Your OK to the owner, so they can start',
+      'Your OK to our two biggest customers',
+      'Your OK to the bosses',
       'Your OK to my colleague',
       'Your OK to the bank',
       'Your OK to the new client',
       'Your OK to Dana, so she can start',
       'Your yes to the invitation in the calendar',
       'Your reply on the pull request',
+      'Your reply to the landlord about the rent',
+      'Your answer to the supplier',
+      'Your answer to the owner about the price',
+      'Your reply to the accountant by Friday',
+      'Your reply to the agency',
+      'Your answer to both families',
+      'Your reply to all agencies',
       'Your answer on the pull request',
       'Your answer on Slack',
       'Your answers on the visa form',
@@ -307,6 +323,14 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
     });
 
     const permissionAsks = [
+      'Your OK to the changes',
+      'Your OK to the two texts',
+      'Your yes to the new text',
+      'A yes to the invoice',
+      'Your OK to the client text',
+      'Your yes to the team page',
+      'Your OK to the owner\'s draft',
+      'Your yes to the owner\'s draft',
       'Confirm whether to keep the old folder where it is',
       'Your go-ahead for the deploy. I start when you say so.',
       'Your go-ahead for the update when the tests pass',

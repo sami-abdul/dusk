@@ -7,3 +7,5 @@ In `server/src/services/decisions.ts`, check permission against the words the pa
 ## Review fixes
 
 Check for a choice just after a go-ahead and for a second request in later clauses. A reason for asking can mention a time or a person. An answer or reply needs words unless the person must give it to somebody else or at a named place.
+
+Use the same list of recipients for permission and replies. A client can receive an answer, while a client text can receive approval.
