@@ -10,8 +10,8 @@ export function RowButton({ roomy, wraps, className, ...props }: ComponentProps<
       size={roomy ? 'default' : 'compact'}
       className={cn(
         roomy ? 'h-11 px-3.5' : 'pointer-coarse:h-11 pointer-coarse:px-3.5',
-        wraps && 'h-auto max-w-full whitespace-normal text-left',
-        wraps && (roomy ? 'min-h-11 py-3' : 'min-h-7 py-1.5 pointer-coarse:h-auto pointer-coarse:min-h-11'),
+        wraps && 'h-auto max-w-full whitespace-normal text-left [overflow-wrap:anywhere]',
+        wraps && (roomy ? 'min-h-11 py-3' : 'min-h-7 py-2 pointer-coarse:h-auto pointer-coarse:min-h-11'),
         className,
       )}
       {...props}
