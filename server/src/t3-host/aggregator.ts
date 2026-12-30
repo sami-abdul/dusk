@@ -11,7 +11,7 @@ import { hasItems, itemsOf, repeatsOpenItems } from '../answers/question.js';
 import { closedByWords, isClosedByWords, type AnswerReader, type OpenAsk, type PersonsWords, type WordsRead } from '../answers/reader.js';
 import { asksForSomething, theirAsk, type AskedAt } from '../collectors/t3.js';
 import { cleanMaskedCard, cleanMaskedText, eligibleThread, hasMaskedLink } from '../collectors/t3-sign-in-links.js';
-import { classifyWorkspace, isExcludedThreadTitle, isOperatorRootThread } from '../config.js';
+import { classifyWorkspace, isExcludedThreadTitle, isOpenedByPerson, isOperatorRootThread } from '../config.js';
 import type { GroupOf } from '../contexts/grouping.js';
 import { cardsForView, isHidden, outsideHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
@@ -31,7 +31,7 @@ import { signInLine, signInOf, type CardSignIn } from '@dusk/shared/t3-sign-ins'
 import type { EnvironmentSource, HostStatus, RunFailure, ScanMachineState } from '@dusk/shared/types';
 import {
   anchorOf, closedIn, closureOf, copiesIn, emptyEvidence, failedRunOf, finishedInTurn, holdsDraft, inOrder, isForAgent, isHeld, isTakenBack, isInPassing, isPlaceholder,
-  lastSaid, latestClosing, laterHuman, newestAsking, newestOf, notAnswers, noteGap, noteHuman, noteMessage, noteRead, onOneRun, onRun, openClosingAsks,
+  lastSaid, latestClosing, laterHuman, newestAsking, newestOf, notAnswers, noteGap, noteHuman, noteMessage, noteRead, noteStarters, onOneRun, onRun, openClosingAsks,
   openPlainAsk, replyCovers, resolveRun, runMovedOn, sameFailure, sameMomentBefore, saysDone, saysNothingNew, stands, stopped, takenBackBy, tellsOfFailure, time,
   wasAnswered, withAsides, withoutCopies, wordedAt, BEHIND, LEFT_LIST, NOT_PENDING, RECOVERED, UNDONE,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
@@ -811,6 +811,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     noteRuns(state, [event.run]);
     noteBegun(state, event.run);
   }
+  if ('run' in event && event.run.userMessageId) noteStarters(state.evidence, [event.run]);
   return touched([event.threadId]);
 }
 
@@ -1010,11 +1011,14 @@ function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state:
   const since = { ...state.evidence, doneRuleFrom: Math.max(doneRuleFrom, connectedAt) };
   const beside: MessageMark[] = [];
   const question = openPlainAsk(since, beside);
+  const extra = openPlainAsk(since, undefined, true);
+  if (extra) beside.push(extra);
   for (const point of question ? [question, ...beside] : beside) {
     const { ask: summary, offer } = point.plain!;
     asks.push(make('plain', point.id, point.finishedAt, {
       cardKind: 'decision', summary, body: point.text || summary, items: [], priority: 'high', runId: point.runId, ...wrote(point),
-      ...(point.handed && { handed: true }),
+      // Versions before agentTurn recognise handed as a question that stands beside the others.
+      ...(point === extra ? { agentTurn: true, handed: true } : point.handed && { handed: true }),
       ...(offer ? { offer } : {}),
     }));
   }
@@ -1031,6 +1035,9 @@ function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state:
 
 /** How old a question in plain words may be when Dusk first reads its machine. Older ones have waited too long to be news. */
 const PLAIN_MS = 3 * 86_400_000;
+/** A point from a reading stands on its own. Each of the other two kinds keeps only its newest question. */
+const replacesPlain = (ask: AskInput) => ask.kind === 'plain' && (ask.content.agentTurn || !ask.content.handed);
+const ordinaryPlain = (ask: AskInput) => replacesPlain(ask) && !ask.content.agentTurn;
 /** Of two such questions in a thread, the one it waits on first: the newer one, and an offer only while nothing is asked. */
 const firstPlain = (a: Pick<AskInput, 'askAt' | 'content'>, b: Pick<AskInput, 'askAt' | 'content'>) =>
   Number(Boolean(a.content.offer)) - Number(Boolean(b.content.offer))
@@ -1417,16 +1424,22 @@ export class EnvironmentAggregator {
       this.noteShown(environmentId, threadId, read !== null);
       this.tellReach(environmentId, held);
       const gone = this.unheard(environmentId, held);
+      // A form answer or approval feedback can be the person's first word. Count it before removing T3's copies.
+      const firstWord = isOpenedByPerson(held.row) ? -Infinity : held.evidence.marks.find((m) => m.human)?.at ?? held.evidence.humanAt;
       held.evidence.plainSince = plainSince;
+      held.evidence.agentSince = Math.max(firstWord, this.cards.oldUntil.agentTurns - PLAIN_MS);
       // What they said to a request of T3's own counts from when T3 says how that ended, so this comes first.
       this.closeRequests(environmentId, threadId, held);
       const state = { ...held, evidence: this.evidenceOf(environmentId, threadId)! };
+      state.evidence.plainKinds = this.asks.plainKinds(environmentId, threadId);
       const copies = copiesIn(read ?? [], state.evidence.doneRuleFrom);
       const window = read && notAnswers(read.filter(({ id }) => !copies.has(id)), state.evidence.asides ?? []);
       const runs = runList(state);
       const stillFailed = state.row.status === 'failed';
       this.takeBack(environmentId, held, state.evidence, runs, state.evidence.asides ?? [], gone);
       const stored = this.asks.standing(environmentId, threadId);
+      const ordinary = stored.filter(ordinaryPlain);
+      state.evidence.waitingPlain = ordinary.length > 0;
       const weighed = new Map<string, Weighed>();
       /** What the person's words are for an ask that waits, looked at before a rule closes it. */
       const onWords = (ask: AskInput): Weighed => {
@@ -1451,7 +1464,7 @@ export class EnvironmentAggregator {
       for (const ask of this.asks.undoable(environmentId, threadId)) {
         if (ask.kind === 'request') continue;
         const later = window && ask.closure?.answered && ask.closure.tie ? laterHuman(window, ask) : null;
-        const now = closureOf({ ...ask, kind: ask.kind }, state.evidence, stillFailed, runs);
+        const now = closureOf({ ...ask, kind: ask.kind }, state.evidence, stillFailed, runs, true);
         if (later) this.asks.confirmAnswered(ask.id, { ...ask.closure, by: later.id });
         else if (now?.answered && !now.tie) {
           const report = now.report ? { report: now.report, reportAt: now.reportAt ?? null }
@@ -1488,6 +1501,8 @@ export class EnvironmentAggregator {
         return closed?.answered ? by(withAsides(evidence, this.notFor({ ...ask, kind }))) : closed;
       };
       const closures = new Map(stored.map((ask) => [ask, weigh(ask)]));
+      // A person's message can have answered the ordinary question while its machine was away.
+      state.evidence.waitingPlain = ordinary.some((ask) => !closures.get(ask));
 
       // The newest report filed for the thread marks the latest failure seen. Of two reports, the one
       // filed later is the newer one when both were written the same moment.
@@ -1603,9 +1618,10 @@ export class EnvironmentAggregator {
         } else if (named && closed) this.asks.fileAnswered(ask, closed);
       }
       const open = stored.filter((ask) => !ask.reopenedAt && !closures.get(ask) && !found.some(({ id }) => id === ask.id));
-      // Of a thread's questions in plain words one is on the list. A stored one counts as long as nothing dealt with
-      // it, also when T3 does not send its message any more.
-      const [question] = [...found, ...open].filter((ask) => ask.kind === 'plain' && !ask.content.handed).sort(firstPlain);
+      // Each search keeps its own newest question, including one that T3 no longer sends.
+      const plain = [...found, ...open].filter(replacesPlain).sort(firstPlain);
+      const question = plain.find((ask) => !ask.content.agentTurn);
+      const extra = plain.find((ask) => ask.content.agentTurn);
       const isReplaced = (ask: StoredAsk) => !isKept(ask) && this.asks.isReplaced(ask);
       // Closing lines that closed with their thread open again below, with a full read that shows the thread is back.
       const others = [...found.filter((ask) => ask.kind !== 'plain' && !answers.has(ask)),
@@ -1669,8 +1685,9 @@ export class EnvironmentAggregator {
       held.waitsBehind = (inFront[0] ?? found.find((ask) => ask.kind === 'request' && isInFront(ask.id)))?.id ?? null;
       // A run whose last messages are not here yet may have dealt with a question that has no card.
       const isSure = !held.behind.size;
-      const live = found.filter((ask) => ask.kind === 'plain' ? isSure && (ask.content.handed || (isUp && ask.id === question?.id)) : others.includes(ask));
-      for (const ask of live) if (ask.content.handed) record(ask);
+      const live = found.filter((ask) => ask.kind === 'plain' ? isSure &&
+        (ask.content.agentTurn ? ask.id === extra?.id : ask.content.handed || (isUp && ask.id === question?.id)) : others.includes(ask));
+      for (const ask of live) if (ask.content.handed || ask.content.agentTurn) record(ask);
       if (question && isSure && (isUp ? live.includes(question) : !known)) {
         record(question);
         // One that waits is kept as well: by the time it has its turn, T3 may not send it any more.
@@ -1697,12 +1714,12 @@ export class EnvironmentAggregator {
         else if (!ask.reopenedAt && ask.kind === 'failed' && answer) this.asks.resolve(ask.id, 'answered_in_t3', answer);
         else {
           const closed = closures.get(ask);
-          const isMovable = ask.kind === 'plain' && !ask.content.handed && !ask.reopenedAt && !isKept(ask);
+          const isMovable = replacesPlain(ask) && !ask.reopenedAt && !isKept(ask);
           if (closed) this.asks.resolve(ask.id, closed.note, closed);
-          else if (isMovable && ask.id !== question?.id) this.asks.resolve(ask.id, 'superseded_in_t3');
+          else if (isMovable && ask.id !== (ask.content.agentTurn ? extra : question)?.id) this.asks.resolve(ask.id, 'superseded_in_t3');
           // The thread waits for something else first. The question stands, and comes back after that. So does one whose
           // thread is back in the list, once a full read says that nothing dealt with it.
-          else if (isMovable && !isUp) {
+          else if (isMovable && !ask.content.agentTurn && !isUp) {
             if (ask.status === 'open' || (fresh && ask.resolutionNote === LEFT_LIST)) this.asks.resolve(ask.id, BEHIND);
           } else if (ask.kind === 'plain' && ask.status === 'done') {
             // Only a full read says what became of a question while its thread was not in the list.
@@ -2159,6 +2176,8 @@ export class EnvironmentAggregator {
       const asides = [...this.asides(environmentId, threadId), ...this.notFor(ask), ...said.asides].filter((aside) => aside.id !== messageId);
       const known = this.evidenceOf(environmentId, threadId) ?? withoutCopies(
         { ...emptyEvidence(), doneRuleFrom: this.store.doneRuleFrom() }, this.asks.copiedAt(environmentId, threadId, new Map()));
+      known.plainKinds = this.asks.plainKinds(environmentId, threadId);
+      known.waitingPlain = this.asks.standing(environmentId, threadId).some(ordinaryPlain);
       return closedIn(ask, messages, runs, known, asides, bare, said.stays);
     };
   }

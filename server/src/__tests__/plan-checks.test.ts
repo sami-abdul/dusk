@@ -447,7 +447,7 @@ describe('Beside the readings of this computer', () => {
       await d.tells({ ...CODEX, ...SIGNED_OUT, enabled: false, status: 'disabled' });
       await d.later(1);
       expect(await d.shown()).toEqual({ inbox: [], health: 0 });
-      // Said anew, it can be about another plan. The person can press Done if it is not.
+      // Said anew, it can be about another plan. The person can press Close if it is not.
       sayLogins();
       await d.tick();
       const { id } = card(VAGUE, await d.alerts());

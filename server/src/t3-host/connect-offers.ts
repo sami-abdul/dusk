@@ -37,7 +37,7 @@ export class ConnectOffers {
       this.store.upsertCard({
         id, fingerprint: id, source: 'health', sourceRef: `health:${CHECK}:${environmentId}`, workspace: fallbackWorkspaceId(this.config),
         kind: 'connector_alert', priority: 'low', basePriority: 'low', score: 43,
-        title, summary, body: `${summary}\n\nIf you do not want it here, press Done. ${BRAND.name} does not ask again.`,
+        title, summary, body: `${summary}\n\nIf you do not want it here, press Close. ${BRAND.name} does not ask again.`,
         status: 'open', askCreatedAt: new Date().toISOString(), threadId: null, threadLink: null, threadTitle: null, askMessageId: null,
         dueAt: null, sender: label, channel: 'Health', buriedTurns: 0, recommendedDefault: null, defaultDeadlinePkt: null, reversibleDefault: false,
         items: [{ ask: title, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
