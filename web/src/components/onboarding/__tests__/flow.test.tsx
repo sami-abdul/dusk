@@ -239,6 +239,112 @@ describe('the setup flow', () => {
     expect(done).toEqual([]);
   });
 
+  it.each(['none', 'picked', 'agreed'])('finishes without a listed plan after a choice of %s', async (choice) => {
+    const flow = await mountRun();
+    await toTidying(flow);
+    if (choice !== 'none') await call(tidying(flow).onPick, codexPick);
+    if (choice === 'agreed') {
+      await call(tidying(flow).onContinue);
+      await call(byType(flow.view(), ConnectorsStep).onBack);
+    }
+    const leave = tidying(flow).onWithoutPlan;
+    await call(leave);
+    await call(leave);
+    expect(step(flow)).toBe(TOOLS_STEP);
+    await click(byAttr(flow.view(), 'data-onb-dash', TIDYING_STEP));
+    expect(flow.markup()).not.toContain('aria-checked="true"');
+    expect(byAttr(flow.view(), 'data-onb-dash', TOOLS_STEP).disabled).toBe(false);
+    await click(byAttr(flow.view(), 'data-onb-dash', TOOLS_STEP));
+    expect((await finishFromTools(flow)).preferences).toMatchObject({
+      maintenanceModel: null, maintenanceConsent: null, declinedPlan: true,
+    });
+    expect(done).toMatchObject([{ outcome: 'completed' }]);
+  });
+
+  it.each(['Settings', 'finished setup', 'unfinished setup', 'failed read'])(
+    'waits for the plan in use after a pick in another window: %s', async (where) => {
+      vi.useFakeTimers();
+      const theirs = { ...agreedState(6, claudePick), version: 7, status: where === 'finished setup' ? 'completed' : 'in_progress' };
+      const reading = hold();
+      let scans = 0;
+      route({
+        'PATCH /api/onboarding/state': body => body?.expectedVersion === 1
+          ? reply({ ok: false, error: 'Setup was changed in another window.', state: theirs }, 409)
+          : reply({ ok: true, state: { ...theirs, version: 8 } }),
+        'POST /api/onboarding/scan-preview': () => ++scans === 2 ? reading.response : reply({ ok: true, preview: scanResult() }),
+        'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+      });
+      const flow = await mountRun(stateDto({ status: 'in_progress', currentStep: 4 }));
+      await settle();
+      expect(flow.markup()).toContain('Go on without a plan');
+      await call(tidying(flow).onWithoutPlan);
+      await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
+      await settle();
+      expect(step(flow)).toBe(TIDYING_STEP);
+      expect(flow.markup()).not.toContain('data-onb-without-plan');
+      if (where === 'failed read') {
+        await act(async () => reading.release(reply({ ok: false, error: 'offline' }, 503)));
+        await settle();
+        expect(flow.markup()).toContain(LIST_NOT_READ_AGAIN);
+        expect(flow.markup()).not.toContain('data-onb-without-plan');
+        expect(flow.markup()).toMatch(/<button[^>]*data-onb-check-again[^>]*>.*?Check again/);
+        await call(tidying(flow).onCheckAgain);
+        await settle();
+        expect(flow.markup()).toContain('Go on without a plan');
+        return;
+      }
+      const inUse = where === 'unfinished setup' ? null : claudePick;
+      const preview = scanResult({ maintenance: { ...scanResult().maintenance, inUse } });
+      await act(async () => reading.release(reply({ ok: true, preview })));
+      await settle();
+      expect(flow.markup()).toContain('You picked Claude in another window.');
+      expect(flow.markup()).toContain(inUse ? 'Keep the plan in use' : 'Go on without a plan');
+      expect(flow.markup()).toContain(inUse ? 'Tidying goes on as it does now.' : 'You can pick one later in Settings.');
+      await call(tidying(flow).onWithoutPlan);
+      const { preferences } = await finishFromTools(flow);
+      expect(preferences).toMatchObject({ maintenanceModel: null, maintenanceConsent: null });
+      if (inUse) expect(preferences).not.toHaveProperty('declinedPlan');
+      else expect(preferences.declinedPlan).toBe(true);
+    }
+  );
+
+  it('asks again before a refusal in another window can replace Keep the plan in use', async () => {
+    vi.useFakeTimers();
+    const theirs = stateDto({ version: 7, status: 'in_progress', preferences: { ...defaultOnboardingPreferences(), declinedPlan: true } });
+    const preview = scanResult({ maintenance: { ...scanResult().maintenance, inUse: claudePick } });
+    route({
+      'PATCH /api/onboarding/state': body => body?.expectedVersion === 1
+        ? reply({ ok: false, error: 'Setup was changed in another window.', state: theirs }, 409)
+        : reply({ ok: true, state: { ...theirs, version: 8 } }),
+      'POST /api/onboarding/scan-preview': () => reply({ ok: true, preview }),
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const flow = await mountRun(stateDto({ status: 'in_progress', currentStep: 4 }));
+    await settle();
+    expect(flow.markup()).toContain('Keep the plan in use');
+    await call(tidying(flow).onWithoutPlan);
+    expect(step(flow)).toBe(TOOLS_STEP);
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    await settle();
+    expect(step(flow)).toBe(TIDYING_STEP);
+    expect(flow.markup()).toContain('You went on without a plan in another window.');
+    expect(flow.markup()).toContain('Keep the plan in use');
+    expect(byAttr(flow.view(), 'data-onb-dash', TOOLS_STEP).disabled).toBe(true);
+    await call(tidying(flow).onWithoutPlan);
+    expect((await finishFromTools(flow)).preferences).not.toHaveProperty('declinedPlan');
+  });
+
+  it('saves a no before an immediate Skip on the next step', async () => {
+    vi.useFakeTimers();
+    const flow = await mountRun();
+    await toTidying(flow);
+    await call(tidying(flow).onWithoutPlan);
+    await click(byAttr(flow.view(), 'data-onb-skip', true));
+    await settle();
+    expect(done).toMatchObject([{ outcome: 'skipped' }]);
+    expect(sent('PATCH /api/onboarding/state')).toMatchObject([{ declinedPlan: true, maintenanceModel: null, maintenanceConsent: null }]);
+  });
+
   it('with no plan to pick it goes on without one, and says so to nobody as an agreement', async () => {
     vi.useFakeTimers();
     route({
@@ -396,7 +502,7 @@ describe('the setup flow', () => {
     expect(sent('PATCH /api/onboarding/state').slice(1)).toEqual([{ currentStep: 4, expectedVersion: 7 }]);
     // Pressing the button for the other card now replaces it, on top of that save.
     await call(tidying(flow).onPick, codexPick);
-    expect(flow.markup()).toContain('Press the button below to use Codex instead.');
+    expect(flow.markup()).toContain('Press Tidy with Codex to use it instead.');
     await call(tidying(flow).onContinue);
     expect(step(flow)).toBe(TOOLS_STEP);
     expect((await finishFromTools(flow)).preferences).toMatchObject(agreedTo());
@@ -459,9 +565,9 @@ describe('the setup flow', () => {
   function page(height: number) {
     const at = { top: 883 };
     const box = (h: number) => () => ({ top: at.top, bottom: at.top + h, left: 20, right: 600, width: 580, height: h });
-    const sentence = { getBoundingClientRect: box(40), parentElement: null, closest: () => foot };
-    const button = { getBoundingClientRect: () => ({ ...box(40)(), top: at.top + 48, bottom: at.top + 88 }), parentElement: null, focus: vi.fn() };
     const foot = { scrollIntoView: vi.fn() };
+    const sentence = { getBoundingClientRect: box(40), parentElement: null, closest: () => foot };
+    const button = { getBoundingClientRect: () => ({ ...box(40)(), top: at.top + 48, bottom: at.top + 88 }), parentElement: null, focus: vi.fn(), scrollIntoView: vi.fn() };
     vi.stubGlobal('document', { querySelector: (sel: string) => (sel === '[data-onb-tidy-foot]' ? sentence : sel === '[data-onb-continue]' ? button : null) });
     Object.assign(win, { innerHeight: height, innerWidth: 700 });
     return { at, button, foot };
@@ -478,12 +584,14 @@ describe('the setup flow', () => {
     await toTidying(flow);
     // Nothing is picked: there is nothing to bring into view.
     await enter();
-    expect(view.foot.scrollIntoView).not.toHaveBeenCalled();
+    expect(view.button.scrollIntoView).not.toHaveBeenCalled();
     await call(tidying(flow).onPick, codexPick);
     // The foot starts 883 pixels down in a window 600 tall: nothing is recorded and the step stays.
     await call(tidying(flow).onContinue);
     expect(step(flow)).toBe(TIDYING_STEP);
-    expect(view.foot.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(view.button.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(view.button.scrollIntoView).toHaveBeenCalledWith({ block: 'end' });
+    expect(view.foot.scrollIntoView).not.toHaveBeenCalled();
     expect(view.button.focus).toHaveBeenCalledTimes(1);
     await wait(SAVE_DELAY_MS);
     expect(sent('PATCH /api/onboarding/state').some((body) => body.maintenanceConsent)).toBe(false);
@@ -504,7 +612,7 @@ describe('the setup flow', () => {
     await call(tidying(flow).onPick, codexPick);
     await call(tidying(flow).onContinue);
     expect(step(flow)).toBe(TIDYING_STEP);
-    expect(view.foot.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(view.button.scrollIntoView).toHaveBeenCalledTimes(1);
     await call(tidying(flow).onContinue);
     expect(step(flow)).toBe(TOOLS_STEP);
   });
@@ -539,7 +647,7 @@ describe('the setup flow', () => {
     await call(tidying(flow).onPick, codexPick);
     await look();
     await enter();
-    expect(view.foot.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(view.button.scrollIntoView).toHaveBeenCalledTimes(1);
     view.at.top = 400;
     // A second press 55 ms later, on the main button that now has focus, does nothing.
     await wait(55);
@@ -606,7 +714,7 @@ describe('the setup flow', () => {
     for (const on of ['button', 'input'] as const) expect(await enter(on)).toEqual({ prevented: false });
     view.at.top = 883;
     for (const on of ['button', 'input'] as const) expect(await enter(on)).toEqual({ prevented: false });
-    expect(view.foot.scrollIntoView).not.toHaveBeenCalled();
+    expect(view.button.scrollIntoView).not.toHaveBeenCalled();
     expect(view.button.focus).not.toHaveBeenCalled();
     expect(step(flow)).toBe(TIDYING_STEP);
   });
@@ -710,7 +818,7 @@ describe('the setup flow', () => {
     vi.stubGlobal('document', { querySelector: shown });
     expect(await enter()).toEqual({ prevented: true });
     expect(step(flow)).toBe(TIDYING_STEP);
-    expect(view.foot.scrollIntoView).not.toHaveBeenCalled();
+    expect(view.button.scrollIntoView).not.toHaveBeenCalled();
     await look();
     await enter();
     expect(step(flow)).toBe(TOOLS_STEP);

@@ -209,6 +209,28 @@ describe('plans that may be billed by use', () => {
     expect(automation.settings.provider).toBe('codex-main');
   });
 
+  it.each([
+    [PICK_CARD_ID, [limits('claude-main', 10), cloud]],
+    [PLAN_CARD_ID, [full, cloud]],
+  ] as const)('closes %s after an explicit no, even while T3 checks another plan', async (id, available) => {
+    fs.writeFileSync(file('environment-id'), 'fixture');
+    let plans = [...available];
+    const { automation, store } = setup(() => plans);
+    await automation.choosePlan();
+    expect(store.getCardById(id)?.status).toBe('open');
+    automation.declinedPlan = () => true;
+    plans = [full, limits('codex-main', null, { status: 'warning', auth: 'unknown' })];
+    expect((await automation.run()).hold).toBe('pick');
+    expect(store.getCardById(id)?.status).toBe('done');
+    for (const next of [[full, cloud], [limits('claude-main', 10), cloud], [cloud]]) {
+      plans = next;
+      expect((await automation.choosePlan()).provider).toBe('');
+      expect(automation.settings.suggestedPlan).toBeNull();
+      expect(store.getCardById(PICK_CARD_ID)?.status).not.toBe('open');
+      expect(store.getCardById(PLAN_CARD_ID)?.status).not.toBe('open');
+    }
+  });
+
   it('never suggests an automatic choice when only Amazon can run', async () => {
     const { automation, store } = setup(() => [full, cloud]);
     await automation.choosePlan();

@@ -386,6 +386,9 @@ export class AutomationService {
     return this.commsTurns;
   }
 
+  /** Setup offered plans and the person explicitly went on without one. */
+  declinedPlan: () => boolean = () => false;
+
   constructor(
     private readonly store: Store,
     private readonly config: RuntimeConfig,
@@ -717,8 +720,16 @@ export class AutomationService {
     // In its first seconds T3 has not yet checked the sign-in. Wait without asking for a pick.
     const checking = !best && ranked.some((c) => c.unread);
     if (!saved.provider || !saved.model) {
+      if (quiet) return rulesOnly;
+      if (this.declinedPlan()) {
+        this.closeCard(PICK_CARD_ID);
+        this.closeCard(PLAN_CARD_ID);
+        this.suggest(null);
+        this.note(WAITING_NOTE);
+        return rulesOnly;
+      }
       const unknown = ranked.some((c) => c.quota.healthy && !c.unread && c.fixedPrice === undefined);
-      if (quiet || (checking && !unknown)) return rulesOnly;
+      if (checking && !unknown) return rulesOnly;
       if (best || unknown) {
         if (best) {
           const pick = candidateChoice(best);

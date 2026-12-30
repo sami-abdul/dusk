@@ -107,9 +107,10 @@ describe('setup without a T3 on this computer', () => {
     const maintenance = { candidates: [], inUse: null, profile: 'local', notes: [], noT3: true as const };
     const { prefs, pick, elsewhere } = initialFlowState(saved(1).preferences);
     const screen = await mount(() => TidyingStep({ flow: { scan: { status: 'ready', stale: false, result: scanResult({ maintenance }) } as never, prefs, pick, elsewhere },
-      touch: false, onPick: vi.fn(), onCheckAgain: vi.fn(), onContinue: vi.fn(), onBack: vi.fn() }));
+      touch: false, onPick: vi.fn(), onCheckAgain: vi.fn(), onContinue: vi.fn(), onWithoutPlan: vi.fn(), onBack: vi.fn() }));
     expect(screen.markup()).toContain('No plan to pick yet');
     expect(screen.markup()).toContain('Pick a plan later');
+    expect(screen.markup()).not.toContain('data-onb-without-plan');
   });
 
   it('has five screens, reads no plan, and warns on none of them', async () => {

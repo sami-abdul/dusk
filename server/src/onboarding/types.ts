@@ -123,6 +123,7 @@ export const onboardingPreferencesSchema = z
   .object({
     maintenanceModel: maintenanceModelConfigSchema.nullable(),
     maintenanceConsent: maintenanceConsentSchema.nullable(),
+    declinedPlan: z.literal(true).optional(),
     quietHours: quietHoursConfigSchema,
     alerts: alertPreferencesSchema,
   })
@@ -136,6 +137,7 @@ export const onboardingPreferencesPatchSchema = z
       MaintenanceModelConfig | null
     >).optional(),
     maintenanceConsent: consentPatchSchema.optional(),
+    declinedPlan: z.literal(true).optional(),
     quietHours: quietHoursConfigSchema.partial().strict().optional(),
     alerts: alertPreferencesSchema.partial().strict().optional(),
   })

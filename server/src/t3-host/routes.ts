@@ -74,7 +74,7 @@ type Dependencies = {
 /** Waits between automatic attempts to add this device while T3 is not ready. */
 const RETRY_MS = [30_000, 60_000, 120_000, 300_000];
 /** A session of this device that ends sooner than this is renewed. */
-const RENEW_BEFORE_MS = 10 * 60_000;
+const RENEW_BEFORE_MS = 7 * 86_400_000;
 /** The least time between two codes the `t3` command mints on its own: each adds a client to T3's Sharing & access list. */
 const PAIR_EVERY_MS = 5 * 60_000;
 
@@ -1085,11 +1085,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     if (route?.mode === 'rpc') {
       // Each code the t3 command mints adds a client in T3, so the check mints one at most every five minutes.
       if (!force && Date.now() - mintedAt < PAIR_EVERY_MS) return false;
-      if (route.health === 'unauthorized' || adapter.sessionEndsWithin('local', RENEW_BEFORE_MS)) return true;
-      // T3 may have started again on another port. It is paired there once it answers as this device.
-      if (route.health !== 'offline') return false;
-      const found = await discover(signal(3500)).catch(() => null);
-      return found !== null && found.target.origin !== route.origin;
+      const renew = route.health === 'unauthorized' || adapter.sessionEndsWithin('local', RENEW_BEFORE_MS);
+      if (!renew && route.health !== 'offline') return false;
+      // An offline route checks the history reader if T3 is away. Checking a live
+      // session for renewal should only ask T3, without another read of history.
+      const check = route.health === 'offline' ? discover(signal(3500)) : discoverLocal(config, signal(3500));
+      const found = await check.catch(() => null);
+      return found !== null && (renew || found.target.origin !== route.origin);
     }
     // Reading local history: move to T3's interface once T3 answers.
     return (await discover(signal(3500)).catch(() => null)) !== null;
@@ -1104,7 +1106,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    */
   function registerLocal(force = false): Promise<void> {
     if (registering) return registering;
-    if (!deps.autoRegister?.() || (!force && Date.now() < nextAttempt)) return Promise.resolve();
+    // Setup only gates adding this device. A connection the person made survives Skip.
+    if ((!deps.autoRegister?.() && !localAdapter()) || (!force && Date.now() < nextAttempt)) return Promise.resolve();
     // Nothing is registered, paired or renewed on a T3 that is another profile or cannot be identified.
     if (t3ProfileProblem(config)) return Promise.resolve();
     if (config.t3EnvironmentId === 'local' && config.t3DataDir) adoptIdentity(readEnvironmentId(config.t3DataDir));

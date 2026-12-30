@@ -1552,6 +1552,7 @@ describe('This device joins Connections on its own', () => {
     expect((await finish({ skipped: true })).statusCode).toBe(200);
     await settle();
     expect(await machines()).toEqual([]);
+    expect(t3.args()).toEqual([]);
     expect((await finish({})).statusCode).toBe(200);
     await vi.waitFor(async () => expect((await machines())[0]).toMatchObject({ id: host.id, status: 'online' }), { timeout: 5000 });
   });
@@ -1685,6 +1686,29 @@ describe('This device joins Connections on its own', () => {
     }
   });
 
+  it('renews a connection made before Skip in its last week, and respects a disconnect', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    const { app, call, machines, environments } = await boot(path.join(t3.root, 'inbox.sqlite'), t3, { t3EnvironmentId: host.id });
+    expect((await call('POST', '/pair', { mode: 'local' })).status).toBe(200);
+    expect((await app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { skipped: true } })).json().state.status).toBe('skipped');
+    const now = Date.now.bind(Date);
+    const later = (days: number) => vi.spyOn(Date, 'now').mockImplementation(() => now() + days * 86_400_000);
+    const pairings = () => t3.args().filter((arg) => arg === 'create').length;
+    later(22);
+    await environments.checkLocal();
+    expect(pairings()).toBe(1);
+    later(24);
+    await environments.checkLocal();
+    expect(pairings()).toBe(2);
+    expect((await machines())[0]?.id).toBe(host.id);
+    expect((await call('DELETE', '/' + host.id)).status).toBe(200);
+    later(48);
+    await environments.checkLocal();
+    expect(await machines()).toEqual([]);
+    expect(pairings()).toBe(2);
+  });
+
   it('renews this device\'s session through the t3 command when it nears its end or is rejected, and keeps a long one', async () => {
     const host = await mockServer('dev-laptop');
     const t3 = localT3(host);
@@ -1705,11 +1729,11 @@ describe('This device joins Connections on its own', () => {
     // The first session ends within ten minutes, so the next start mints a new one.
     await (await restart()).close();
     expect(pairings()).toBe(1);
-    host.state.sessionSeconds = 3600;
+    host.state.sessionSeconds = 8 * 86_400;
     await (await restart()).close();
     expect(pairings()).toBe(2);
 
-    // A session with an hour left is kept.
+    // A session with eight days left is kept.
     await (await restart()).close();
     expect(pairings()).toBe(2);
 
@@ -1908,10 +1932,15 @@ describe('This device joins Connections on its own', () => {
     }), { timeout: 5000 });
   });
 
-  it('pairs with T3 again when it starts on another port while the session still holds', async () => {
+  it.each([false, true])('pairs with T3 again when it starts on another port, skipped setup %s', async (skipped) => {
     const first = await mockServer('dev-laptop');
     const t3 = localT3(first);
-    const { machines, environments, call } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: first.id });
+    const dbPath = skipped ? path.join(t3.root, 'inbox.sqlite') : existingDatabase(t3.root);
+    const { app, machines, environments, call } = await boot(dbPath, t3, { t3EnvironmentId: first.id });
+    if (skipped) {
+      expect((await call('POST', '/pair', { mode: 'local' })).status).toBe(200);
+      expect((await app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { skipped: true } })).json().state.status).toBe('skipped');
+    }
     await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
     // T3 stops, then starts again on another port with the same identity.
     await first.close();

@@ -104,7 +104,7 @@ describe('the plan for tidying', () => {
       box.flow = flow;
       read = (action) => setFlow((current) => flowReducer(current, action));
       return TidyingStep({
-        flow, touch, onCheckAgain, onContinue, onBack: vi.fn(),
+        flow, touch, onCheckAgain, onContinue, onWithoutPlan: vi.fn(), onBack: vi.fn(),
         onPick: (pick) => setFlow((current) => flowReducer(current, { type: 'pick', pick })),
       });
     });
@@ -129,8 +129,17 @@ describe('the plan for tidying', () => {
     expect(foot(screen)).toBe('off');
     // The cards answer to the sentence that asks.
     expect(byAttr(screen.view(), 'data-onb-tidy-ask').id).toBe(byType(screen.view(), PlanCards).labelledBy);
-    // There is no way to choose the fixed rules alone, nor to put it off while a plan is there.
+    expect(html).toContain('Go on without a plan');
+    expect(html).toContain('You can pick one later in Settings.');
     expect(html).not.toMatch(/rules only|Pick a plan later/i);
+  });
+
+  it('offers to go on without recommending the only plan when it may charge by use', async () => {
+    const [plan] = scanResult().maintenance.candidates;
+    const { screen } = await mountTidying({ scan: plans({ candidates: [{ ...plan, fixedPrice: false }] }) });
+    expect(screen.markup()).toContain('May be billed by use');
+    expect(screen.markup()).not.toContain('Recommended');
+    expect(screen.markup()).toContain('Go on without a plan');
   });
 
   it('names the picked plan on the button, with what tidying sends said once above it', async () => {
@@ -141,6 +150,7 @@ describe('the plan for tidying', () => {
     expect(foot(screen)).toBe('agree');
     const html = screen.markup();
     expect(html).toContain('Tidy with Claude');
+    expect(html).toContain('Go on without a plan');
     const said = html.split(TIDYING_DISCLOSURE.replace(/'/g, '&#x27;'));
     expect(said).toHaveLength(2);
     expect(said[0]).toMatch(/class="onb-float-foot"[^>]* data-stacked/);
@@ -154,12 +164,16 @@ describe('the plan for tidying', () => {
   it('marks the plan in use without picking it', async () => {
     const { screen } = await mountTidying({ scan: plans({ inUse: codexPick }) });
     expect(screen.markup()).toContain('In use now');
+    expect(screen.markup()).toContain('Keep the plan in use');
+    expect(screen.markup()).toContain('Tidying goes on as it does now.');
+    expect(screen.markup()).not.toContain('Go on without a plan');
     expect(button(screen).disabled).toBe(true);
   });
 
   it('keeps the button off while the plans are read, and reads them again when asked', async () => {
     const { screen } = await mountTidying({ scan: { ...idleScan, status: 'loading' }, pick: codexPick });
     expect(screen.markup()).toContain('Reading your plans');
+    expect(screen.markup()).not.toContain('data-onb-without-plan');
     expect(button(screen).disabled).toBe(true);
     await click(byAttr(screen.view(), 'data-onb-check-again', true));
     expect(onCheckAgain).not.toHaveBeenCalled();
@@ -176,6 +190,7 @@ describe('the plan for tidying', () => {
     expect(html).toContain('Set one up in T3, under Settings, Providers. Then press Check again.');
     expect(html).toContain('asks you in Needs You as soon as there is a plan.');
     expect(html).toContain('Pick a plan later');
+    expect(html).not.toContain('data-onb-without-plan');
     expect(html).not.toContain(TIDYING_DISCLOSURE.slice(0, 20));
     // Its own sentence is short, and stands beside the button.
     expect(html).not.toContain('data-stacked');
@@ -244,6 +259,7 @@ describe('the plan for tidying', () => {
     for (const gone of ['onb-skeleton', 'onb-cap', 'Tidy with']) expect(html).not.toContain(gone);
     expect(foot(screen)).toBe('agree');
     expect(button(screen).disabled).toBe(true);
+    expect(screen.markup()).not.toContain('data-onb-without-plan');
     // A card can be picked meanwhile, and the button goes by the new list once it is there.
     await call(byType(screen.view(), PlanCards).onPick, claudePick);
     expect(button(screen).disabled).toBe(true);
@@ -275,15 +291,17 @@ describe('the plan for tidying', () => {
 
   it('says when another window picked a plan, and what the button does about it', async () => {
     const same = await mountTidying({ pick: claudePick, elsewhere: { plan: 'claude-side' } });
-    expect(same.screen.markup()).toContain('You picked Claude in another window. Keep it with the button below, or pick another plan.');
+    expect(same.screen.markup()).toContain('You picked Claude in another window. Press Tidy with Claude to keep it, or pick another plan.');
     const other = await mountTidying({ pick: codexPick, elsewhere: { plan: 'claude-side' } });
-    expect(other.screen.markup()).toContain('You picked Claude in another window. Press the button below to use Codex instead.');
+    expect(other.screen.markup()).toContain('You picked Claude in another window. Press Tidy with Codex to use it instead.');
     const without = await mountTidying({ pick: codexPick, elsewhere: { plan: null } });
-    expect(without.screen.markup()).toContain('You went on without a plan in another window. Press the button below to use Codex.');
+    expect(without.screen.markup()).toContain('You went on without a plan in another window. Press Tidy with Codex to use it.');
     expect((await mountTidying({ elsewhere: { plan: null } })).screen.markup()).toContain('You went on without a plan in another window. Pick one here to use it.');
     // Picked with a model this list no longer has: the button is off, so it is not said to keep the plan.
+    const kept = await mountTidying({ elsewhere: { plan: null }, scan: plans({ inUse: codexPick }) });
+    expect(kept.screen.markup()).toContain('You kept the plan in use in another window.');
     const retired = await mountTidying({ pick: { ...claudePick, model: 'retired-model' }, elsewhere: { plan: 'claude-side' } });
-    expect(retired.screen.markup()).toContain('You picked Claude in another window. Pick a plan here to go on.');
+    expect(retired.screen.markup()).toContain('You picked Claude in another window. You can pick another plan here.');
   });
 
   it('says so too when the plan another window picked is not on this window\'s list, or there is no list', async () => {
@@ -313,6 +331,7 @@ describe('the plan for tidying', () => {
     const agreed = await mountTidying({ scan, prefs, pick: codexPick });
     expect(agreed.screen.markup()).toMatch(/data-onb-continue[^>]*><span class="onb-btn-label">Continue</);
     expect(agreed.screen.markup()).toContain('The plan you picked before stays.');
+    expect(agreed.screen.markup()).not.toContain('data-onb-without-plan');
     // A card picked here is agreed to with what tidying sends beside the button, as always.
     await call(byType(agreed.screen.view(), PlanCards).onPick, claudePick);
     expect(foot(agreed.screen)).toBe('agree');
@@ -333,10 +352,10 @@ describe('the plan for tidying', () => {
     }
   });
 
-  it('says that tidying stays on the plan it uses now, where it has one, rather than that it will ask', async () => {
+  it('keeps tidying as it is when the plan list could not be read', async () => {
     const { screen } = await mountTidying({ scan: plans({ candidates: [], inUse: codexPick, notes: ['T3 did not send its list of plans.'] }) });
     expect(foot(screen)).toBe('later');
-    expect(screen.markup()).toContain('You can go on. Tidying stays on the plan it uses now.');
+    expect(screen.markup()).toContain('You can go on. Tidying goes on as it does now.');
     expect(screen.markup()).not.toContain('asks you in Needs You');
     // Not where a row says that this very plan cannot tidy, whether T3 answered or not.
     for (const notes of [[], ['T3 did not send its list of plans.']]) {

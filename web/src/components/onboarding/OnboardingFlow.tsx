@@ -35,6 +35,7 @@ import {
   startStep,
   takeNewer,
   tidyingAnswer,
+  withoutPlanAnswer,
   TIDYING_STEP,
   TOOLS_STEP,
   WORK_STEP,
@@ -199,9 +200,13 @@ export function OnboardingFlow({
    */
   const applyNewer = useCallback((patch: OnboardingPreferencesPatch) => {
     if (Object.keys(patch).length === 0) return;
-    const { step } = flowRef.current;
+    const { step, elsewhere } = flowRef.current;
     flowRef.current = takeNewer(flowRef.current, patch);
-    if (mounted.current) dispatch({ type: 'newer', patch });
+    if (mounted.current) {
+      dispatch({ type: 'newer', patch });
+      // Start the read in the same render so the previous scan cannot offer a stale button.
+      if (flowRef.current.elsewhere !== elsewhere) void loadScanRef.current();
+    }
     if (flowRef.current.step !== step) queueRef.current({ currentStep: savedPlace(flowRef.current.step) });
   }, []);
   const queueRef = useRef<(patch: OnboardingStatePatch) => void>(() => undefined);
@@ -272,9 +277,8 @@ export function OnboardingFlow({
   // second click of a double-click there must not skip the screen that is on its way in.
   const next = useCallback((from: number) => void (flowRef.current.step === from && go(screenBeside(flowRef.current, from, 1))), [go]);
   const back = useCallback((from: number) => void (flowRef.current.step === from && go(screenBeside(flowRef.current, from, -1))), [go]);
-  // Leaving the tidying step by its button or Enter is the person's answer: the plan the button names,
-  // or going on without one where there is none to pick. `tidyingAnswer` decides which, from the plans
-  // on screen, for the button and for this. The consent names that plan and the T3 profile it was
+  // Only the main button or Enter can agree to a plan. Going on without one clears the draft.
+  // The consent names the plan on screen and the T3 profile it was
   // listed under. It also needs the foot's sentence and the button fully on screen at this moment. In
   // a narrow window the whole page scrolls, so the first Enter may only bring the foot into view and
   // focus the button; the next one answers. Nothing is recorded until then. Where the window can never
@@ -334,10 +338,12 @@ export function OnboardingFlow({
     flowRef.current = { ...flowRef.current, pick };
     dispatch({ type: 'pick', pick });
   }, []);
-  const leaveTidying = useCallback(() => {
-    const answer = flowRef.current.step === TIDYING_STEP ? tidyingAnswer(flowRef.current) : null;
+  const leaveTidying = useCallback((withoutPlan = false) => {
+    const current = flowRef.current;
+    if (current.step !== TIDYING_STEP) return;
+    const answer = withoutPlan ? withoutPlanAnswer(current) : tidyingAnswer(current);
     if (!answer) return;
-    const foot = tidyingFootInView();
+    const foot = withoutPlan ? null : tidyingFootInView();
     // Not on the page yet: nothing has been seen, so nothing is recorded and the step stays.
     if (foot && !foot.mounted) return;
     if (foot && !foot.inView && !footWontFit.current) {
@@ -348,7 +354,9 @@ export function OnboardingFlow({
     footWontFit.current = false;
     seenPlan.current = null;
     if (answer.kind === 'agree') updatePrefs({ maintenanceModel: answer.consent.plan, maintenanceConsent: answer.consent });
-    else if (answer.kind === 'later') updatePrefs({ maintenanceModel: null, maintenanceConsent: null });
+    else if (answer.kind === 'later') updatePrefs({
+      maintenanceModel: null, maintenanceConsent: null, ...(answer.declinedPlan && { declinedPlan: true }),
+    });
     dispatch({ type: 'tidying-settled', later: answer.kind === 'later' });
     go(TIDYING_STEP + 1);
   }, [go, updatePrefs]);
@@ -523,10 +531,12 @@ export function OnboardingFlow({
 
   const skip = useCallback(() => {
     if (done.current || finishing.current) return;
+    // Skip can beat the draft timer. Send the explicit no ahead of the queued Skip request.
+    if (pending.current?.declinedPlan) flush();
     done.current = true;
     cancelSave();
     onDoneRef.current({ outcome: firstRun ? 'skipped' : 'closed', state });
-  }, [cancelSave, firstRun, state]);
+  }, [cancelSave, firstRun, flush, state]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -662,7 +672,8 @@ export function OnboardingFlow({
           touch={touch}
           onPick={pickPlan}
           onCheckAgain={readAgain}
-          onContinue={leaveTidying}
+          onContinue={() => leaveTidying()}
+          onWithoutPlan={() => leaveTidying(true)}
           onBack={() => back(TIDYING_STEP)}
         />
       );

@@ -580,6 +580,23 @@ describe('onboarding scan preview', () => {
     for (const q of queries) expect(() => assertReadOnlySql(q)).not.toThrow();
   });
 
+  it('updates the plan in use when another window picks or clears it within the scan cache lifetime', async () => {
+    const plan = { providerInstanceId: 'studio', model: 'small-model', effort: null };
+    let inUse: typeof plan | null = null;
+    const scanner = new OnboardingScanner({
+      config: testConfig(), store: emptyStore, now: () => NOW, getCatalog: async () => [],
+      tidyingPlanInUse: () => inUse,
+      machineThreads: () => [{ environmentId: 'studio', label: 'Studio', state: 'read', threads: [] }],
+    });
+    expect((await scanner.preview()).maintenance.inUse).toBeNull();
+    expect((await scanner.preview()).source).toBe('cached');
+    inUse = plan;
+    expect((await scanner.preview()).maintenance.inUse).toEqual(plan);
+    expect((await scanner.preview()).source).toBe('cached');
+    inUse = null;
+    expect((await scanner.preview()).maintenance.inUse).toBeNull();
+  });
+
   it('serves a short-lived cache and refreshes on demand', async () => {
     let calls = 0;
     let nowMs = NOW.getTime();
