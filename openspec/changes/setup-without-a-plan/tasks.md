@@ -15,3 +15,4 @@
 - [x] 3.1 Distinguish clearing the current plan from keeping it. Check two windows and a lost finish response.
 - [x] 3.2 Preserve the answer through Skip, a scheduled run and a restart.
 - [x] 3.3 Describe what stays the same without promising which plan runs.
+- [x] 3.4 Check both plan reminders, Tidy now and setup with only a plan that may charge by use.

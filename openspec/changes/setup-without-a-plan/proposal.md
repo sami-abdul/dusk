@@ -22,4 +22,5 @@ Setup, its saved preferences, the Needs You reminder and local T3 pairing change
 - `packages/shared/src/contracts/onboarding.ts`, `packages/shared/src/contracts/onboarding.schema.ts` and `server/src/onboarding/` carry the choice between windows and across restarts.
 - `server/src/index.ts` and `server/src/services/automation.ts` check it before asking again. `server/src/t3-host/routes.ts` keeps a connection.
 - `server/src/__tests__/setup-consent-binding.test.ts`, `server/src/__tests__/onboarding.test.ts` and `server/src/__tests__/t3-host.test.ts` cover the saved answer, scan and connection.
+- `server/src/__tests__/maintenance-plans.test.ts` checks both reminders and Tidy now when the person declines.
 - `README.md` and `docs/settings.md` explain how to choose later.

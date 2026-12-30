@@ -134,6 +134,14 @@ describe('the plan for tidying', () => {
     expect(html).not.toMatch(/rules only|Pick a plan later/i);
   });
 
+  it('offers to go on without recommending the only plan when it may charge by use', async () => {
+    const [plan] = scanResult().maintenance.candidates;
+    const { screen } = await mountTidying({ scan: plans({ candidates: [{ ...plan, fixedPrice: false }] }) });
+    expect(screen.markup()).toContain('May be billed by use');
+    expect(screen.markup()).not.toContain('Recommended');
+    expect(screen.markup()).toContain('Go on without a plan');
+  });
+
   it('names the picked plan on the button, with what tidying sends said once above it', async () => {
     const { screen, box } = await mountTidying();
     await call(byType(screen.view(), PlanCards).onPick, claudePick);
