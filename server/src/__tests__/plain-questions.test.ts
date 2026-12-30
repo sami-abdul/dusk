@@ -1035,10 +1035,10 @@ describe.each(['link alone', 'local first', 'link first'])('Two questions on one
     const runs = initial.by ? [{ says: [status === 'closing' ? NEEDS('Choose the logo') : 'The page is ready.'] }, initial] : [initial];
     let pending = status === 'approval';
     let write = 0;
-    const save = () => {
+    const save = (linkWindow = Infinity) => {
       const thread = ran('page', 'Page', ...runs);
       thread[2].forEach((run, i) => { run.userMessageId = runs[i].by?.id ?? 'page-' + (i + 1); });
-      hold(t3, thread);
+      hold(t3, [thread[0], thread[1].slice(-linkWindow), thread[2]]);
       if (pending) {
         const request = { id: 'permission', kind: 'permission', status: 'pending', createdAt: at(2) };
         t3.hold({ ...thread[0], pendingRuntimeRequest: request }, thread[1], [request]);
@@ -1079,10 +1079,10 @@ describe.each(['link alone', 'local first', 'link first'])('Two questions on one
     };
     const approve = () => { pending = false; save(); t3.drop(); };
     const restart = async () => { await d.close(); d = await boot(); await check(); };
-    const offline = async (more: Run[]) => {
+    const offline = async (more: Run[], linkWindow?: number) => {
       await d.close();
       runs.push(...more);
-      save();
+      save(linkWindow);
       d = await boot();
       await check();
     };
@@ -1101,6 +1101,29 @@ describe.each(['link alone', 'local first', 'link first'])('Two questions on one
   const messages = (box: Box) => box.cards().map((card) => card.askMessageId).sort();
   const reminder = 'The prices are here. Still open: ' + original;
   const heading = 'The paint is here.\n\n## Still open\n\n' + original;
+
+  it('keeps Tuesday beside a long report missing its start and a scheduled question', async () => {
+    const box = await inbox({ says: [original] }, 'another day');
+    const [card] = box.cards();
+    await moveToTuesday(box);
+    // The link sends only its last page. Local history still has the start of the report.
+    const progress = Array.from({ length: 75 }, (_, i) => `Checked link ${i + 1}.`);
+    await box.offline([
+      { by: BY_ITSELF[4][1], says: [...progress, original] },
+      { by: BY_ITSELF[3][1], says: ['Which lamp do you want?'] },
+    ], 75);
+    const check = async () => {
+      await vi.waitFor(() => expect(messages(box)).toEqual(['page-1-1', 'page-3-76', 'page-4-1']));
+      expect(box.d.store.getCardById(card.id)).toMatchObject({ status: 'open', items: [{ needed: { day: TUESDAY } }] });
+    };
+    await check();
+    const lamp = box.cards().find((one) => one.askMessageId === 'page-4-1')!;
+    // With local history the lamp alert can wait until the next start.
+    const alerts = box.d.alerts;
+    await box.restart();
+    await check();
+    await vi.waitFor(() => expect([...alerts, ...box.d.alerts]).toEqual([lamp.id]));
+  });
 
   describe('After a reminder', () => {
     const lamp = 'The hall is painted. Which lamp do you want?';

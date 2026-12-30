@@ -1488,7 +1488,7 @@ export class EnvironmentAggregator {
         // Whatever a person writes sends a failed run on.
         const words = kind === 'failed' ? NO_WORDS : onWords(ask);
         if (words.waits) return null;
-        const moved = kind !== 'failed' && this.postponement(held, ask, words.read);
+        const moved = kind !== 'failed' && this.postponement(state, ask, words.read);
         if (moved) {
           const { later, card } = moved;
           if (!later) return null;
