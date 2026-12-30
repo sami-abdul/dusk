@@ -87,7 +87,7 @@ describe('nothing from one T3 profile is used under another', () => {
   it('the pick card tells the page to open the plan picker in Settings', async () => {
     folder('A');
     const store = new Store(':memory:');
-    const candidate = { providerInstanceId: 'first', recommendedModel: 'm', recommendedEffort: null, displayName: 'First', driver: 'codex',
+    const candidate = { providerInstanceId: 'first', fixedPrice: true, recommendedModel: 'm', recommendedEffort: null, displayName: 'First', driver: 'codex',
       models: [{ id: 'm', label: 'm', options: [] }], quota: { healthy: true, headroomPct: 50, exhausted: false, note: null, source: 't3' } };
     const auto = new AutomationService(store, config(), () => ({}) as never, { candidates: async () => ({ candidates: [candidate], leftOut: [], notes: [] }) } as never);
     await auto.choosePlan();

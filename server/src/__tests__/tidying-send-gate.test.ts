@@ -246,7 +246,7 @@ describe('offers that go out of date', () => {
     t3Folder(file('t3'), 'A');
     const store = new Store(':memory:');
     const candidate = (id: string) => ({
-      providerInstanceId: id, recommendedModel: 'm', recommendedEffort: null, displayName: id, driver: 'claudeAgent',
+      providerInstanceId: id, fixedPrice: true, recommendedModel: 'm', recommendedEffort: null, displayName: id, driver: 'claudeAgent',
       models: [{ id: 'm', label: 'm', options: [] }], quota: { healthy: true, headroomPct: 50, exhausted: false, note: null, source: 't3' },
     });
     let candidates = [candidate('first')];

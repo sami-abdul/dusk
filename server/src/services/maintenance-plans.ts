@@ -1,9 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
+import { canStandIn } from '@dusk/shared/types';
 import type {
   AutomationSettingsState, LeftOutPlan, MaintenanceModelCandidate, MaintenanceModelConfig, PlanProblem, T3Plan, T3Plans, TidyingFault,
   TidyingModel, TidyingPlans,
 } from '@dusk/shared/types';
-import { modelWindows, planWindows, type T3ProviderLimits, type T3UsageWindow } from '../t3-host/provider-limits.js';
+import { modelWindows, planWindows, unread, type T3ProviderLimits, type T3UsageWindow } from '../t3-host/provider-limits.js';
 import type { SubscriptionStatus } from '../types.js';
 import { formatOptionValueLabel, OTHER_AGENT, T3_OWN_PLANS, TURNED_OFF, UNCLEAR, type ProviderCatalogEntry } from './provider-catalog.js';
 
@@ -76,6 +77,16 @@ function inOrder(models: ProviderCatalogEntry['models'], driver: string): Provid
 }
 
 const finite = (v: number | null | undefined): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/** A budget or a limit on some models says nothing about the price of the whole plan. */
+function price(plan: T3ProviderLimits | undefined, sub: SubscriptionStatus | undefined) {
+  if (plan && unread(plan)) return { unread: true as const };
+  const fixedPrice = plan?.fixedPrice ?? (
+    plan?.limits?.windows.some((w) => !w.someModels && (w.kind === 'session' || w.kind === 'weekly')) ||
+    finite(sub?.fiveHourPct) || finite(sub?.sevenDayPct)
+  );
+  return { fixedPrice };
+}
 
 /** Off in T3, by its settings or by its own word. */
 const isOff = (entry: Pick<ProviderCatalogEntry, 'enabled'>, t3: T3ProviderLimits | undefined) =>
@@ -175,20 +186,31 @@ interface FaultInputs extends Pick<PlanInputs, 't3' | 'subscriptions' | 'problem
 export function tidyingFault({ settings, t3, subscriptions, problem, now = Date.now() }: FaultInputs): TidyingFault | null {
   const { enabled, intervalMinutes, provider, model, tasks } = settings;
   if (!t3?.length || !enabled || !intervalMinutes || !provider || !model || !tasks.some((task) => task.enabled)) return null;
-  const facts = (plan: T3ProviderLimits): PlanFacts =>
-    [{ driver: plan.driver, enabled: true, status: 'unknown' }, plan, true, subscriptions.find((s) => s.providerId === plan.instanceId)];
-  const quotaOf = (plan: T3ProviderLimits, id: string) => modelQuota(id, now, ...facts(plan));
-  // T3 may name no models for a plan. Then all there is to go by is the plan as a whole.
-  const canServe = (plan: T3ProviderLimits) =>
-    (plan.models ? plan.models.some((m) => quotaOf(plan, m.id).healthy) : planQuota(now, ...facts(plan)).healthy);
   const picked = t3.find((plan) => plan.instanceId === provider);
-  const quota = picked && quotaOf(picked, model);
+  const quota = picked && modelQuota(model, now, ...factsFor(picked, subscriptions));
   if (quota?.healthy) return null;
   return {
     plan: picked && quota
       ? { providerInstanceId: provider, displayName: picked.displayName ?? provider, driver: picked.driver, quota } : null,
-    covered: t3.some((plan) => plan !== picked && MAINTENANCE_DRIVERS.has(plan.driver) && canServe(plan) && !problem(plan.instanceId)),
+    covered: hasAlternative(provider, t3, subscriptions, now, problem),
   };
+}
+
+function factsFor(plan: T3ProviderLimits, subscriptions: readonly SubscriptionStatus[]): PlanFacts {
+  return [{ driver: plan.driver, enabled: true, status: 'unknown' }, plan, true, subscriptions.find((s) => s.providerId === plan.instanceId)];
+}
+
+/** Health and the maintenance agent must agree on whether tidying can move. */
+function hasAlternative(provider: string, t3: readonly T3ProviderLimits[], subscriptions: readonly SubscriptionStatus[], now: number, problem: PlanInputs['problem']) {
+  return t3.some((plan) => {
+    if (plan.instanceId === provider || !MAINTENANCE_DRIVERS.has(plan.driver)) return false;
+    const facts = factsFor(plan, subscriptions);
+    const billing = price(plan, facts[3]);
+    const ready = (quota: MaintenanceModelCandidate['quota']) => canStandIn({ ...billing, quota });
+    // T3 may name no models. Then all there is to go by is the plan as a whole.
+    const available = plan.models ? plan.models.some((m) => ready(modelQuota(m.id, now, ...facts))) : ready(planQuota(now, ...facts));
+    return available && !problem(plan.instanceId);
+  });
 }
 
 const effortOption = (model: ProviderCatalogEntry['models'][number]) =>
@@ -270,6 +292,7 @@ export function buildMaintenanceCandidates(inputs: PlanInputs): Required<Pick<Ti
     const quota = quotaOf(models.find((m) => m.id === picked?.model)?.id ?? model.id);
     candidates.push({
       ...about,
+      ...price(said, subs.get(id)),
       status: quota.healthy ? 'ok' : quota.note === 'Signed out in T3' ? 'signed_out' : 'limited',
       quota,
       models: models.map((m) => {
@@ -286,14 +309,15 @@ export function buildMaintenanceCandidates(inputs: PlanInputs): Required<Pick<Ti
 }
 
 function tier(c: MaintenanceModelCandidate): number {
-  if (!c.quota.healthy) return 3;
+  if (!c.quota.healthy) return 4;
+  if (!canStandIn(c)) return 3;
   if (c.quota.headroomPct === null) return 1;
   return c.quota.headroomPct >= LOW_ROOM_PCT ? 0 : 2;
 }
 
 /**
- * Plans in the order tidying tries them: known room of at least 25% by room left, then plans whose
- * room is unknown, then plans low on room, then plans that cannot serve. T3's order breaks ties.
+ * Fixed-price plans first, by room left, then unknown room, then low room. Plans that need a
+ * manual pick follow, then those that cannot serve. T3's order breaks ties.
  */
 export function rankPlans(candidates: readonly MaintenanceModelCandidate[]): MaintenanceModelCandidate[] {
   return candidates
@@ -481,11 +505,7 @@ export class MaintenancePlanner {
     const t3 = this.deps.t3Sent?.();
     if (!t3?.length || this.deps.profileProblem?.()) return false;
     const now = (this.deps.now ?? Date.now)();
-    const facts = (plan: T3ProviderLimits): PlanFacts =>
-      [{ driver: plan.driver, enabled: true, status: 'unknown' }, plan, true, subscriptions.find((s) => s.providerId === plan.instanceId)];
-    const canServe = (plan: T3ProviderLimits) =>
-      (plan.models ? plan.models.some((m) => modelQuota(m.id, now, ...facts(plan)).healthy) : planQuota(now, ...facts(plan)).healthy);
-    return t3.some((plan) => plan.instanceId !== provider && MAINTENANCE_DRIVERS.has(plan.driver) && canServe(plan) && !this.problem(plan.instanceId));
+    return hasAlternative(provider, t3, subscriptions, now, (id) => this.problem(id));
   }
 
   /** Why tidying cannot start a plan's program on this computer, or null when it can. */

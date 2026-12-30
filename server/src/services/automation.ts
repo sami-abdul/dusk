@@ -12,7 +12,7 @@ import type {
 import { alertKind, isOwnTool, passesByItself, PICK_PLAN, type AlertFix, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import {
-  SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE,
+  canStandIn, SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE,
   type AutomationSuggestedPlan, type MaintenanceModelCandidate, type MaintenanceModelConfig, type PlanProblem,
 } from '@dusk/shared/types';
 import type { AboutDeps } from '../comms/about.js';
@@ -673,7 +673,7 @@ export class AutomationService {
   /**
    * The subscription this run uses, or an empty plan when only the fixed rules may run. Nothing goes
    * to a model until the person has picked a plan: with none saved, one Needs You card names the plan
-   * with the most room, which Settings lists first. When the saved plan cannot serve, the next plan
+   * with a fixed price that Settings lists first. When the saved plan cannot serve, the next fixed-price plan
    * with room serves this run only. When none can, one Needs You card says why and closes once a plan
    * can serve. A plan T3 has by itself stays in use while T3 is not there to name it. While the T3
    * folder is another profile than this inbox's, tidying is paused.
@@ -710,14 +710,16 @@ export class AutomationService {
       return saved;
     }
     const ranked = rankPlans(candidates);
-    const best = ranked.find((c) => c.quota.healthy);
+    const best = ranked.find(canStandIn);
+    // In its first seconds T3 has not yet checked the sign-in. Wait without asking for a pick.
+    const checking = !best && ranked.some((c) => c.unread);
     if (!saved.provider || !saved.model) {
-      if (quiet) return rulesOnly;
+      if (quiet || checking) return rulesOnly;
       if (best) {
         const pick = candidateChoice(best);
         this.suggest({ provider: pick.providerInstanceId, model: pick.model, effort: pick.effort, displayName: best.displayName, profile: asked });
         this.closeCard(PLAN_CARD_ID);
-        this.raisePickCard(best, live);
+        this.raisePickCard(best, live, ranked);
         this.note(WAITING_NOTE);
       } else if (candidates.length) {
         this.suggest(null);
@@ -748,13 +750,14 @@ export class AutomationService {
     if (!row && candidates.length === 0) return saved;
     const left = row ?? (problem && this.planner.mayHave(saved.provider) ? { displayName: 'The saved plan', ...problem } : null);
     const current = !live || savedProvider?.models.some((m) => m.id === saved.model) ? savedProvider : undefined;
+    if (savedProvider?.unread) return rulesOnly;
+    if (current?.quota.healthy) return quiet ? saved : this.back(saved);
     if (!best) {
-      if (quiet) return rulesOnly;
+      if (quiet || checking) return rulesOnly;
       this.raisePlanCard(ranked, saved.provider, left);
       this.note(NONE_NOTE);
       return rulesOnly;
     }
-    if (current?.quota.healthy) return quiet ? saved : this.back(saved);
     if (!quiet) this.closeCard(PLAN_CARD_ID);
     const why = current ? planProblem(current, saved.provider)
       : savedProvider ? 'no longer offers the saved model' : left ? 'cannot tidy' : 'is no longer in T3';
@@ -773,11 +776,13 @@ export class AutomationService {
     return saved;
   }
 
-  private raisePickCard(best: MaintenanceModelCandidate, live: boolean) {
+  private raisePickCard(best: MaintenanceModelCandidate, live: boolean, ranked: readonly MaintenanceModelCandidate[]) {
     const title = 'Pick a plan for tidying';
     const summary = WAITING_NOTE;
     // How much is left is said only as T3 says it now: this card stays open for days.
-    const room = !live || best.quota.headroomPct === null ? 'is signed in and ready' : `has the most room (${best.quota.headroomPct}% left)`;
+    const room = !live || best.quota.headroomPct === null ? 'is signed in and ready'
+      : ranked.some((c) => c.quota.healthy && !canStandIn(c)) ? `has a fixed price and ${best.quota.headroomPct}% left`
+      : `has the most room (${best.quota.headroomPct}% left)`;
     this.upsertHealthCard(PICK_CARD_ID, 'health:pick-tidying-plan', 'pick-tidying-plan', title, summary,
       summary + `\n\n${TIDYING_DISCLOSURE} ` +
       `${best.displayName} ${room}, so Settings offers it first.`,
@@ -786,12 +791,14 @@ export class AutomationService {
 
   /** `left` is the saved plan when it is one that tidying cannot use. */
   private raisePlanCard(ranked: readonly MaintenanceModelCandidate[], saved: string, left?: (PlanProblem & { displayName: string }) | null) {
+    const manual = ranked.some((c) => c.quota.healthy && !canStandIn(c));
     const others = ranked.map((c) => `${c.displayName} ${planProblem(c, saved)}`).join('; ');
     const summary = joined(`${NONE_CAN}${others && `: ${others}`}.`, left ? `${left.displayName}: ${left.reason}` : null);
     // Only the picked model is full, so a pick in Settings helps at once and nobody has to wait.
     const other = ranked.find((c) => c.providerInstanceId === saved && c.models.some((m) => m.quota?.healthy));
     this.upsertHealthCard(PLAN_CARD_ID, 'health:maintenance-plan', 'maintenance-plan', 'Give tidying a plan', summary,
       summary + `\n\n${other ? `Another model of ${other.displayName} has room.`
+        : manual ? 'Pick a plan in Settings, or wait for a fixed-price plan to be ready.'
         : joined(left?.advice ?? null, others ? PUT_RIGHT : null, `Settings shows the plan ${BRAND.name} uses.`)}`,
       { text: other ? 'Pick another model' : 'See your plans', to: 'tidying-plan' });
   }
@@ -971,6 +978,8 @@ export function planProblem(c: MaintenanceModelCandidate, saved: string): string
   if (c.quota.note === 'T3 cannot find its program') return 'has no program that T3 can find';
   if (c.quota.note === 'T3 reports an error') return 'has an error in T3';
   if (c.quota.exhausted) return `is out of room${c.quota.oneModel && c.providerInstanceId === saved ? ' for the model you picked' : ''}`;
+  if (c.quota.healthy && !canStandIn(c)) return c.providerInstanceId === saved
+    ? 'no longer offers the saved model' : `may be billed by use, so ${BRAND.name} waits for your pick`;
   return 'cannot serve right now';
 }
 

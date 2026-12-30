@@ -3,8 +3,8 @@ import { z } from 'zod';
 /**
  * What T3 says about each provider, cut from `server.getConfig`: its name, its models, its status and
  * sign-in state, and `usageLimits`: windows such as the five-hour session and the week, each with the
- * share used. Nothing else in the config is kept, so no account detail, path or credential
- * fingerprint leaves this file.
+ * share used. From sign-in details only status and a price signal leave this file. No sign-in label,
+ * type, account detail, path or credential fingerprint leaves it.
  */
 export interface T3UsageWindow {
   /** T3's own name for it, such as `five_hour`. */
@@ -41,6 +41,8 @@ export interface T3ProviderLimits {
   status: string | null;
   /** `authenticated`, `unauthenticated` or `unknown`. */
   auth: string | null;
+  /** What the sign-in says about price. Absent when it does not say. */
+  fixedPrice?: boolean;
   /** How much its agents may do without asking, such as `full-access`, where it does not know every choice T3 has. */
   freedoms?: string[];
   /** Null when T3 sent no usage for this provider. */
@@ -93,7 +95,11 @@ const providerEntry = z.object({
   models: z.array(z.unknown()).max(500).optional().catch(undefined),
   enabled: z.boolean().optional(),
   status: z.string().max(40).optional(),
-  auth: z.object({ status: z.string().max(40).optional() }).optional(),
+  auth: z.object({
+    status: z.string().max(40).optional(),
+    type: z.string().max(80).optional().catch(undefined),
+    label: z.string().max(200).optional().catch(undefined),
+  }).optional(),
   supportedRuntimeModes: z.array(z.string().max(80)).max(20).optional().catch(undefined),
   usageLimits: z.object({
     windows: z.array(z.unknown()).max(64).optional(),
@@ -101,6 +107,21 @@ const providerEntry = z.object({
     unavailable: z.object({ reason: z.string().max(40) }).optional(),
   }).optional(),
 });
+
+/** Business and enterprise labels can cover both kinds of billing. Only trust names that settle it. */
+function signInPrice(driver: string, { type, label = '' }: { type?: string; label?: string } = {}): boolean | undefined {
+  if (driver === 'claudeAgent' || driver === 'claude') {
+    if (type && ['apiKey', 'bedrock', 'cloudProvider', 'customEndpoint'].includes(type)) return false;
+    if (/^Claude (Free|Pro|Max|Ultra) Subscription$/.test(label)) return true;
+  } else if (driver === 'codex') {
+    if (['OpenAI API Key', 'Amazon Bedrock', 'Google Cloud Vertex AI'].includes(label)) return false;
+    if (/^ChatGPT (Free|Go|Plus|Pro(?: [0-9]+)?) Subscription$/.test(label)) return true;
+  } else if (driver === 'antigravity') {
+    if (label === 'Gemini API key' || label === 'Agent Platform') return false;
+    if (label === 'Google account') return true;
+  }
+  return undefined;
+}
 
 /** Whether T3 has yet to look at this plan, as in its first seconds, so that it does not know who is signed in. See `installed` below. */
 export const unread = (plan: T3ProviderLimits) => plan.status === 'warning' && plan.installed === undefined;
@@ -135,6 +156,7 @@ export function parseProviderLimits(raw: unknown): T3ProviderLimits[] {
         ...(modelIds || providerIds || FOR_SOME_MODELS.test(id ?? '') ? { someModels: true as const } : {}),
       }];
     });
+    const fixedPrice = signInPrice(driver, auth);
     const reason = usageLimits?.unavailable?.reason;
     return [{
       instanceId,
@@ -145,6 +167,7 @@ export function parseProviderLimits(raw: unknown): T3ProviderLimits[] {
       enabled: enabled ?? null,
       status: status ?? null,
       auth: auth?.status ?? null,
+      ...(fixedPrice === undefined ? {} : { fixedPrice }),
       ...(freedoms?.length ? { freedoms } : {}),
       limits: usageLimits
         ? {
