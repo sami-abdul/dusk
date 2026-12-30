@@ -36,7 +36,7 @@ A reply waits in your browser while Dusk, or the computer it goes to, does not a
 
 Tables, code, pictures and small web pages that an agent sends look as they should. Nothing in a message runs by itself. A web page opens in a closed frame that reaches no network, and a picture from the internet loads only when you ask for it.
 
-Dusk closes a card by itself once it no longer needs you, such as a question that a newer one in the same thread replaces, or a review whose pull request is merged. The clear cases close as soon as Dusk sees them. Tidying looks for the rest, with the plan you picked. It runs as often as you choose in **Settings**, and at once when you press **Tidy now** at the bottom of the sidebar, or the broom at the top of the page on a phone. Dusk then says how many cards it closed, and **Undo** brings them back.
+Dusk closes a card by itself once it no longer needs you, such as a question that a newer one in the same thread replaces, or a review whose pull request is merged. The clear cases close as soon as Dusk sees them. The plan you picked for tidying looks for the rest. If it cannot run, only a fixed-price plan can take its place. Tidying runs as often as you choose in **Settings**, and at once when you press **Tidy now** at the bottom of the sidebar, or the broom at the top of the page on a phone. Dusk then says how many cards it closed, and **Undo** brings them back.
 
 You can put a card off until a time you pick, and it comes back by itself then. Tasks that are due stay away until then too, also when that is days ahead.
 
@@ -90,7 +90,7 @@ Whether your computers, your tools and your plans work, and how much is left of 
 
 ## Maintenance agent
 
-When something in your list is wrong, say so. Press the speech bubble next to **Tidy now**, or the key `T`, and write what is wrong or what you want changed, such as "Move Agents to Security". The plan you picked for tidying reads it, and Dusk does it.
+When something in your list is wrong, say so. Press the speech bubble next to **Tidy now**, or the key `T`, and write what is wrong or what you want changed, such as "Move Agents to Security". The maintenance agent uses your tidying plan to read your request. If that plan cannot run, only a fixed-price plan can take its place.
 
 The field names the card or the workstream that is open, so "this" is enough. **Tell the maintenance agent** opens the chat with one thing named: with a card from its head or from **More**, and with a workstream, a group, a repository or a project from its menu.
 

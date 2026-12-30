@@ -373,6 +373,8 @@ export const TIDYING_ASK = `${BRAND.name} sorts your work and clears asks that n
 export const LOOKING_DISCLOSURE = 'To find what a request leaves out, it can also search the tools you connected, such as tasks, pull requests, chats and mail, and the notes on this computer, and read what it finds. ' +
   'Nothing is changed or marked as read there.';
 
+export const TIDYING_MOVE_DISCLOSURE = "When it can't run, another of your plans gets them, but only one with a fixed price.";
+
 /**
  * All that tidying sends, in the same words wherever a plan is picked or offered. A task that sends
  * anything else needs new words here first, and a mark in the agreement, as `sorting` is one. What the
@@ -382,7 +384,7 @@ export const tidyingDisclosure = (discovery: boolean, looking = false) =>
   'The plan you pick gets what your agents ask and what you answer them, failed checks and conversations that wait for you, each message with its sender, channel, subject and day. ' +
   (discovery ? 'It also reads the last message of each finished run, to find questions that would be missed. It gets a few earlier messages for context. ' : '') +
   'What a request leaves out, it can look for in that conversation, back to its first message. ' + (looking ? `${LOOKING_DISCLOSURE} ` : '') +
-  "When it can't run, another of your plans gets them. " +
+  TIDYING_MOVE_DISCLOSURE + ' ' +
   'To sort your work, the plan you pick also gets the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, the account, team or initiative behind them, how much is open in each, and any context you add.';
 
 export const TIDYING_DISCLOSURE = tidyingDisclosure(true);
