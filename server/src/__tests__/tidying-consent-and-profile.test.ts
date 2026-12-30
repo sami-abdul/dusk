@@ -135,6 +135,22 @@ describe('tidying waits for the person to pick a plan', () => {
     expect(store.listCards().filter((c) => c.id === PICK_CARD_ID)).toHaveLength(1);
   });
 
+  it('says only a fixed-price plan can stand in, including on a saved pick card', async () => {
+    const { store, automation } = setup();
+    const sentence = "When it can't run, another of your plans gets them, but only one with a fixed price.";
+    const previous = "When it can't run, another of your plans gets them.";
+    await automation.choosePlan();
+    const body = store.getCardById(PICK_CARD_ID)!.body;
+    expect(body).toContain(sentence);
+
+    store.rewordCard(PICK_CARD_ID, (text) => text.replace(sentence, previous));
+    store.updateCardStatus(PICK_CARD_ID, 'done', { resolutionNote: 'marked_done_in_inbox' });
+    expect(store.getCardById(PICK_CARD_ID)?.body).toContain(previous);
+    new AutomationService(store, config(), () => ({}) as never);
+    expect(store.getCardById(PICK_CARD_ID)).toMatchObject({ status: 'done', body });
+    store.close();
+  });
+
   it('closes the card and clears the suggestion once the person picks', async () => {
     const { store, automation } = setup();
     await automation.choosePlan();
