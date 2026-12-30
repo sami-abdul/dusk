@@ -1319,10 +1319,13 @@ const dealsWithPlain = (closing: ParsedClosingBlock) =>
   closing.state === 'DONE' || (!closing.leavesOpen && (closing.state === 'NEEDS YOU' || closing.items.length > 0));
 
 /** Whether another agent started the run without a word from the person. Such questions stand beside the others. */
-export function isForAgent(mark: MessageMark, earlier: readonly MessageMark[], missingStart = false): boolean {
+export function isForAgent(mark: MessageMark, earlier: readonly MessageMark[], missingStart = false, start?: string): boolean {
   // Without the name of its run, the last message before it counts.
   const its = mark.runId ? earlier.filter((m) => m.sent && m.runId === mark.runId) : earlier.filter((m) => m.sent).slice(0, 1);
-  return its.length ? Boolean(its.at(-1)?.byAgent) && !its.some((m) => m.human) : missingStart;
+  if (its.some((m) => m.human)) return false;
+  // What comes in while the agent works, such as a report or the end of a test, does not say who began the turn.
+  const first = start ? its.find((m) => m.id === start) : its.at(-1);
+  return first ? Boolean(first.byAgent) : missingStart;
 }
 
 // T3 gives a typed message a plain UUID. A reply sent by command can have a prefix, so check our own records too.
@@ -1361,9 +1364,9 @@ export function plainAsks({ marks, runStatus = () => undefined, plainSince = -In
     if (!whole && !mark.plain!.sure) continue;
     if (agentTurn && time(mark.writtenAt) < agentSince) continue;
     // Only an unknown turn without its start must stand beside an unanswered question.
-    const start = mark.runId && begunBy?.get(mark.runId);
+    const start = mark.runId ? begunBy?.get(mark.runId) : undefined;
     const personal = start && (sent?.has(start) || TYPED_MESSAGE.test(start));
-    const extra = plainKinds?.get(mark.id) ?? isForAgent(mark, all.slice(at + 1), waitingPlain && !mark.handed && !personal);
+    const extra = plainKinds?.get(mark.id) ?? isForAgent(mark, all.slice(at + 1), waitingPlain && !mark.handed && !personal, start);
     if (agentTurn === extra) asks.add(mark);
   }
   return asks;

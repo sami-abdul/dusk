@@ -1702,6 +1702,56 @@ describe('What an agent does after its question', () => {
     else expect(ordered(d)).toEqual(['page-1-1', 'page-3-1']);
   });
 
+  it.each([
+    [true, 'worker', 'helper', 'page-1-1'],
+    [true, 'person', 'worker', 'page-2-81'],
+    [false, 'person', 'worker', 'page-2-81'],
+    [false, 'helper', 'worker', 'page-2-81'],
+    [true, 'worker', 'person', 'page-2-81'],
+  ] as const)('question waiting: %s, %s starts the turn and a %s writes midway', (waits, start, midway, kept) => {
+    const senders = {
+      worker: { ...BY_ITSELF[4][1], id: otherAgent },
+      helper: { ...BY_ITSELF[1][1], id: 'message:thread:page:helper-1' },
+      person: { id: typed, text: 'Please set up the shop.' },
+    };
+    const first = waits ? ASKED : { says: ['All is ready.'] };
+    const before = byHand();
+    const { store } = before;
+    const original = ran('page', 'Page', first);
+    before.list(original[0]);
+    before.read(original);
+    if (waits && start === 'person') {
+      const [card] = store.listCards('open');
+      const reply = store.recordDispatchedReply(card.threadId!, card.id, 'hash', at(2), typed, card.askMessageId);
+      store.leavesAskOpen(reply, card.askMessageId!);
+      store.noteReplyWritten(typed, at(2));
+    }
+    before.machines.stop();
+
+    const turn = { by: senders[start], says: [...progress(80), 'Should I order the lamps?'] };
+    const show = (d: ReturnType<typeof byHand>, ...more: Run[]) => {
+      const thread = ran('page', 'Page', first, turn, ...more);
+      const [row, messages, runs] = thread;
+      runs[1].userMessageId = senders[start].id;
+      const i = messages.findIndex((m) => m.id === 'page-2-60');
+      messages[i] = { ...said('midway', 'user', 'Here is an update.', 62), runId: runs[1].id, ...senders[midway] };
+      if (midway === 'person') row.latestUserAuthoredMessageAt = messages[i].createdAt;
+      d.list(row);
+      // Keep the worker's start in view when a person writes, so their words have to take precedence.
+      d.read(midway === 'person' ? thread : lastPage(thread));
+    };
+    const d = byHand(store);
+    show(d);
+    expect(ordered(d)).toEqual(kept === 'page-1-1' ? [kept, 'page-2-81'] : ['page-2-81']);
+    show(d, workerAsk);
+    expect(ordered(d)).toEqual([kept, 'page-3-1']);
+    d.machines.stop();
+    const again = byHand(store);
+    show(again, workerAsk);
+    expect(ordered(again)).toEqual([kept, 'page-3-1']);
+    expect(again.told).toEqual([]);
+  });
+
   it('keeps only the new question after the person starts a long turn, live and on restart', () => {
     const d = byHand();
     const own = ran('page', 'Page', ASKED);

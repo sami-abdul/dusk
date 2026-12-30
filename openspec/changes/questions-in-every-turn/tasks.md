@@ -23,3 +23,4 @@
 - [x] 4.1 Check questions after a reply from Dusk, a message in T3, a report and a run without a known starting message.
 - [x] 4.2 Use the starting message ID in the inbox and before a reply. Keep only IDs for the messages in view.
 - [x] 4.3 Skip the search for a replacement when checking only for an answer and verify the long threads.
+- [x] 4.4 Check that a report or helper notice during a long turn cannot stand in for the missing start. Keep the person's words decisive.
