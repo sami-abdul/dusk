@@ -114,7 +114,7 @@ export function alertWords(check: Pick<HealthCheck, 'id' | 'name' | 'summary' | 
   switch (check.id) {
     case 'wattson:logins':
       return words('A plan needs a new sign-in', SIGN_IN.line, {
-        who: 'Your plans', steps: `${SIGN_IN.steps} If it is a plan you no longer use, press Done.`,
+        who: 'Your plans', steps: `${SIGN_IN.steps} If it is a plan you no longer use, press Close.`,
       });
     case 't3:history-reader':
       return words("T3's history could not be read", `Some cards may be missing. ${AGAIN}`, { who: 'T3' });
