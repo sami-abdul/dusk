@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { BRAND, brandPageTitle } from '../packages/shared/dist/brand.js';
 import { dashboardSnapshotSchema, healthResponseSchema } from '../packages/shared/dist/schemas.js';
 import { answersFor, questionsMark, readQuestions, toldAnswers } from '../packages/shared/dist/t3-asks.js';
-import { bootSyntheticApp, FIXTURE, openBrowser, sleep } from './lib/synthetic-app.mjs';
+import { bootSyntheticApp, FIXTURE, longAnswerCard, openBrowser, sleep } from './lib/synthetic-app.mjs';
 
 /** The fixture cards by fingerprint. The store issues the ids, so the run reads them once. */
 const FINGERPRINT = {
@@ -2491,6 +2491,27 @@ async function main() {
       await cdp.press('Escape');
       await until(`!document.querySelector('[data-maintenance-chat]')`, 'chat closed');
       synthetic.store.updateCardStatus(target.id, 'done', { resolutionNote: 'smoke_cleanup' });
+    });
+
+    await section('long answers fit their buttons and their questions', async () => {
+      const card = longAnswerCard(synthetic.store);
+      await browser.navigate(synthetic.baseUrl);
+      await goTo('inbox');
+      await openCard(card.id);
+      const offered = '[data-decision-row] [data-choice-button^="offered:"]';
+      const labels = card.items.flatMap((item) => item.words.map(({ label }) => label));
+      for (const viewport of [{ width: 1440, height: 900 }, { width: 1100, height: 760 }, { width: 390, height: 844, mobile: true }]) {
+        await cdp.setViewport(viewport);
+        if (!(await count(offered))) await openCard(card.id);
+        await until(`document.querySelectorAll(${q(offered)}).length === ${labels.length}`, 'all offered answers');
+        const visible = await js(`Array.from(document.querySelectorAll(${q(offered)}), (button) => {
+          const row = button.closest('[data-decision-row]').getBoundingClientRect();
+          const box = button.getBoundingClientRect();
+          if (!box.width || box.left < row.left || box.right > row.right || button.scrollWidth > button.clientWidth) return null;
+          return button.innerText.replace(/\\s+Recommended$/, '');
+        })`);
+        equal(visible, labels, `each answer fits at ${viewport.width}px`);
+      }
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');

@@ -1,6 +1,6 @@
 import { putOffWords, type StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { afterEach, expect, it, vi } from 'vitest';
-import { askCard, item, plan, THREE, TUESDAY } from '../__tests__/fixtures/answers.js';
+import { askCard, dayIn, item, plan, THREE, TUESDAY } from '../__tests__/fixtures/answers.js';
 import { Store } from '../db.js';
 import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import type { InboxCard } from '../types.js';
@@ -732,7 +732,7 @@ it('keeps an ask put off once something of it was moved, until the words turn ou
 });
 
 it('keeps an ask put off that a button gave a day, and finds the day in the words of another computer', () => {
-  const day = `${new Date().getFullYear() + 1}-01-31`;
+  const day = dayIn(364); // Near the end of the year the picker offers, even in January.
   const [pressed, linked] = [reader(), reader()];
   const [card, copy] = [pressed.file('ask-1'), linked.file('ask-1')];
   const isPutOff = () => pressed.answers.isPutOff(card);
