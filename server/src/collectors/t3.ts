@@ -4812,6 +4812,8 @@ export interface LatestHumanMessageInfo {
 }
 
 export interface ThreadEvalMessage {
+  /** When T3 gave the agent the words, which can be later than when the person wrote them. */
+  run_started_at?: string | null;
   message_id: string;
   role: string;
   created_by: string | null;
@@ -4858,6 +4860,8 @@ export interface LaterCard {
 
 /** How the messages of a thread are read, beside what they say. */
 export interface ThreadReadingRules {
+  /** The key of the open card that already shows this message, if any. */
+  openKey?: (threadId: string, messageId: string) => string | undefined;
   ending?: AskReadings['ending'];
   /**
    * When this inbox first ran with the rule that a DONE closes only what it answers. A DONE from before
@@ -5005,6 +5009,7 @@ export interface LocallyClosedCardMeta {
 }
 
 export interface CollectFromT3Options {
+  openKey?: ThreadReadingRules['openKey'];
   ending?: AskReadings['ending'];
   reconcileCards?: boolean;
   /** Card fingerprints already closed locally (status IN ('done', 'hidden')). */
@@ -6346,17 +6351,13 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     cardMarks.some(({ open, atMs }) => !open && atMs === Date.parse(messages[i].created_at));
   /** The words of the person that were for one of several questions, by index. */
   const forOne = new Set<number>();
-  const putAway = new Set<EvaluatedThreadAsk>();
   /** Takes in what was done on the cards before this time. */
   const readCardMarks = (beforeMs: number): void => {
     while (cardMarks.length > 0 && cardMarks[0].atMs < beforeMs) {
       const mark = cardMarks.shift()!;
       const isMarked = (ask: EvaluatedThreadAsk): boolean => isMarkOf(mark, ask);
       if (!mark.open) {
-        for (const ask of [...apart(), ...openAsks].filter(isMarked)) {
-          if (!mark.said && !mark.thisMessageOnly && isPutOff(ask)) putAway.add(ask);
-          resolveAsk(ask, mark.at);
-        }
+        for (const ask of [...apart(), ...openAsks].filter(isMarked)) resolveAsk(ask, mark.at);
         if (openAsks.length === 0) resetCycleAsks();
         continue;
       }
@@ -6366,7 +6367,6 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       // Its card shows this very message, so what asked the same again has a card of its own.
       const ask = itself ?? wentOn.find(({ messageId }) => mark.askMessageId !== null && messageId === mark.askMessageId);
       if (!ask) continue;
-      putAway.delete(ask);
       if (!itself) for (const { mergedMessageIds } of known) for (const id of ask.mergedMessageIds) mergedMessageIds.delete(id);
       takeOut(ask);
       doneStepsByAsk.delete(ask);
@@ -6403,8 +6403,12 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     if (runId && role === 'assistant' && !spoke.has(runId)) spoke.set(runId, i);
   }
   /** Whether the agent had this message when it wrote that one: they stand in one run, or the run of the message came first. */
-  const hadRead = (message: number, said: number): boolean =>
-    inOneRun(message, said) || !(began.get(messages[said].run_id!)! < message) || spoke.get(messages[message].run_id!)! < said;
+  const hadRead = (message: number, said: number): boolean => {
+    if (inOneRun(message, said) || spoke.get(messages[message].run_id!)! < said) return true;
+    // Another turn can begin while these words still wait in the queue.
+    if (Date.parse(messages[message].run_started_at ?? '') >= Date.parse(messages[said].created_at)) return false;
+    return !(began.get(messages[said].run_id!)! < message);
+  };
 
   // ---- What the person's own words settle, where a plan can read them ----
 
@@ -7106,20 +7110,24 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     // A repeat written before the agent got the reply continues the same card, even with a different list.
     // Read the reply now so the next question in this read sees the new list and its day.
     if (answers && !isInPassing(asked) && !isFailureOnly(asked)) {
-      const moved = [...putAway, ...apart(), ...openAsks].filter((ask) => stoodBefore(ask, asked) && !isInPassing(ask) && isPutOff(ask));
+      const moved = [...apart(), ...openAsks].filter((ask) => stoodBefore(ask, asked) && !isInPassing(ask) && isPutOff(ask));
       const earlier = moved.length ? wordsFor(asked).filter(({ at }) => Date.parse(at) <= asked.createdAtMs) : [];
       if (earlier.length) {
-        const previous = moved.findLast((ask) => {
-          const shown = asShown(ask);
+        const own = asked.messageId && args.openKey?.(threadId, asked.messageId);
+        const again = asShown(asked);
+        for (const ask of moved.reverse()) {
+          const key = ask.messageId && args.openKey?.(threadId, ask.messageId);
+          if (!key && own !== ask.dedupKey) continue;
           const queued = earlier.filter(({ to }) => !to?.askMessageId || ask.mergedMessageIds.has(to.askMessageId));
-          if (!queued.length) return false;
+          if (!queued.length) continue;
+          const shown = asShown(ask);
           const read = answers.look(shown, queued);
-          return read.keepsOpen && repeatsOpenItems(shown, read.answered?.items ?? {}, asShown(asked));
-        });
-        if (previous) {
-          if (putAway.has(previous)) continue;
-          asked.dedupKey = previous.dedupKey;
-          answers.look(asShown(asked), earlier);
+          if (!read.keepsOpen || !repeatsOpenItems(shown, read.answered?.items ?? {}, again)) continue;
+          // Keep an existing card on upgrade. A new item gets its own alert.
+          if (own) asked.dedupKey = own;
+          else if (key && repeatsOpenItems(again, {}, shown)) asked.dedupKey = key;
+          answers.look(again, earlier);
+          break;
         }
       }
     }
@@ -8441,6 +8449,7 @@ async function filterInactiveAndQueuedT3Messages(
         }
       }
 
+      if (m.role === 'user' && run) m.run_started_at = run.started_at ?? run.work_started_at;
       filtered.push(m);
     }
     msgsByThread.set(tid, filtered);
@@ -9262,6 +9271,7 @@ async function readT3History(
     const prunedMarks = prunedClosed?.cardMarksByThread.get(th.thread_id) ?? [];
     const combinedMarks = prunedMarks.length ? [...liveMarks, ...prunedMarks] : liveMarks;
     const reading = {
+      openKey: options?.openKey,
       doneRuleFrom,
       cardMarks: combinedMarks.length
         ? combinedMarks.filter(({ open, askMessageId }) => open || !openAgain.has(askMessageId ?? ''))

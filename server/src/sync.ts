@@ -1134,6 +1134,7 @@ export class SyncEngine {
               ending: this.store.asksRead.ending,
               workspace: evalInput.workspace,
               waiting: evalInput.waiting,
+              openKey: evalInput.openKey,
               rules: evalInput.rules,
               nameDrafts: draftNames(tid, (threadId) => this.store.threadDrafts(threadId)),
             });
@@ -1499,6 +1500,10 @@ export class SyncEngine {
         rules: this.store.listRules(),
         laterCardsByThread: this.store.laterCards(),
         storedDrafts: (threadId) => this.store.threadDrafts(threadId),
+        openKey: (threadId, messageId) => {
+          const card = this.store.getCardByAsk(threadId, messageId);
+          return card?.status === 'open' ? card.fingerprint : undefined;
+        },
         isAsked: (threadId, messageId) => this.store.getWaitingCard(threadId, messageId) !== null,
         filedAs: (ask) => this.store.filedAs(ask),
         doneRuleFrom: this.store.doneRuleFrom(),

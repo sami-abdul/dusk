@@ -720,21 +720,50 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
     expect(rang.asks.slice(was)).toEqual([fresh]);
   });
 
-  it.each(repeats)('keeps a queued reply on the repeated items: $name, $when', async (row) => {
-    const { name, when, second, third } = row;
+  it.each(['queued', 'read'])('keeps a changed repeat that already has its own card on upgrade, reply %s', async (when) => {
     const { run, waiting } = await waitingReply();
-    if (name === 'done' || name === 'hidden') await sets(open()[0], name);
-    if (name === 'snoozed') {
+    // The earlier reader gave the repeat its own card even though the first one had a day.
+    const before = vi.spyOn(server.sync.answers!, 'isPutOff').mockReturnValue(false);
+    const second = [...original].reverse();
+    const id = await agent.asks(run, second);
+    await sync();
+    if (when === 'read') {
+      await queue.begins(waiting);
+      await agent.ends(waiting.run, 'I go on with the stand.');
+      await sync();
+    }
+    expect(open().map((card) => card.askMessageId)).toEqual([id]);
+    const saved = open()[0].id;
+    const was = rang.asks.length;
+    before.mockRestore();
+    await server.app.close();
+    await opens({ reads: false });
+    expect(open().map((card) => card.id)).toEqual([saved]);
+    expect(shown()).toEqual([{ open: second.slice(0, 2), settled: { [original[0]]: 'Done.' } }]);
+    expect(open()[0].items[1].needed?.day).toBe(movedTo);
+    expect(rang.asks.slice(was)).toEqual([]);
+  });
+
+  it.each(repeats)('keeps a queued reply on the repeated items: $name, $when', async (row) => {
+    const { name, when, second, third, state } = row;
+    const { run, waiting } = await waitingReply();
+    if (state === 'done' || state === 'hidden') await sets(open()[0], state);
+    if (state === 'snoozed') {
       const res = await server.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(open()[0].id)}/status`,
-        payload: { status: name, snoozedUntil: '2099-01-01T00:00:00.000Z' } });
+        payload: { status: state, snoozedUntil: '2099-01-01T00:00:00.000Z' } });
       expect(res.statusCode).toBe(200);
     }
     const was = rang.asks.length;
     if (when === 'restart') await server.app.close();
-    await agent.asks(run, second);
+    let nextRun = run;
+    if (name === 'another turn while queued') {
+      await agent.ends(run, 'The lights are fine.');
+      nextRun = (await sends('Look at the doors too.', { by: 'agent' })).run;
+    }
+    const repeatId = await agent.asks(nextRun, second);
     if (when === 'steps') await sync();
     await queue.begins(waiting);
-    const latest = await agent.asks(waiting.run, third);
+    const latest = third.length ? await agent.asks(waiting.run, third) : await agent.ends(waiting.run, 'I go on with the stand.');
     const approval = async (status: string) => {
       t3.seedTurnItem('req-approve', 'th-1', 'approval_request', status, await now(),
         { requestId: 'req-approve', title: 'Check the poster', detail: 'Allow the check' });
@@ -748,10 +777,8 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
       await approval('completed');
       await sync();
     }
-    checkRepeat(row, all());
     const alerts = rang.asks.slice(was).filter(Boolean);
-    expect(alerts.filter((id) => id !== latest)).toEqual([]);
-    expect(alerts.length).toBeLessThanOrEqual(1);
+    checkRepeat(row, all(), 'local', alerts, repeatId, latest);
   });
 
   const TASKS = ['Call the bank about the new card', 'Sign the lease of the hall', 'Pay the deposit for the band'];
