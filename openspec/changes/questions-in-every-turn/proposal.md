@@ -4,8 +4,8 @@ After a person answers a T3 form, the agent can ask a follow-up question in the 
 
 ## What Changes
 
-- Show plain questions in the person's threads whoever starts the turn.
-- In a thread that an agent or schedule opened, count only questions after the person first writes, answers a form or gives feedback with an approval.
+- Show plain questions in the person's threads whoever starts the turn. Keep the newest question from a run another agent started beside the existing cards.
+- In a thread that an agent or schedule opened, count these additional questions only after the person first writes, answers a form or gives feedback with an approval.
 - After an update, bring in the last three days of questions that the old rule skipped, without alerts.
 
 ## Capabilities

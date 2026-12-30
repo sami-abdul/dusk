@@ -154,18 +154,20 @@ export async function run({ report, rig, scene, minutes, out }) {
       await report.point(`A plain question has a card when another agent starts a turn in the person's thread on ${WHERE[machine]}`, async () => {
         const name = `Order the shelves on ${label(machine)}`;
         const question = 'Should I place the order today?';
-        const id = await scene.add(machine, name, [{ say: 'I am waiting for the price.' }], { alerts: 1 });
-        await scene.shows(name, 'thread');
+        const id = await scene.add(machine, name, [{ say: 'Should I order the oak shelves or the pine ones?' }], { alerts: 2 });
+        await scene.shows(name, 'card');
+        const first = await scene.cardOf(name);
         const { runs } = await (await rig.client(machine)).thread(id);
-        scene.threads.get(name).shows = null;
+        Object.assign(scene.threads.get(name), { shows: null, cardCount: 2 });
         rig.script(machine, id, [{ say: question }]);
         await rig.thread(machine, { title: `Price of the shelves on ${label(machine)}`, project: 'Docs', steps: [
           { tool: 't3_thread_send', input: { threadId: id, message: 'The shelves cost 40 euros.' } }, { say: 'I sent the price.' },
         ] });
         await rig.settled(machine, id, runs.at(-1).ordinal);
         const took = await scene.shows(name, 'card');
-        const { summary } = await scene.cardOf(name);
-        check(summary === question, `"${name}" asks: ${summary}`);
+        const cards = (await scene.look()).cards.filter((card) => card.threadId === first.threadId);
+        check(cards.some((card) => card.id === first.id) && cards.some((card) => card.summary === question),
+          `"${name}" asks: ${cards.map((card) => card.summary).join(', ')}`);
         await scene.alerted([name]);
         return `The card came after ${took.toFixed(1)} s.`;
       });

@@ -3,7 +3,7 @@ import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../ada
 import type { WordsRead } from '../answers/reader.js';
 import { closingCard, doneByWords, passingFingerprint, plainLines, readClosingAsk, readPlainQuestion, withItems, type ClosingAsk } from '../collectors/closing-card.js';
 import { asksAllOf, asksInPassing, goesOnWith, isAskedIn, planAsk, talkOf, REPLY_SHOWS_MS, type Plan, type Talk } from '../collectors/reports.js';
-import { parseClosingBlock } from '../collectors/t3.js';
+import { fingerprintAsk, parseClosingBlock } from '../collectors/t3.js';
 import { collected, draftFacts, draftNames } from '../collectors/thread-drafts.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
@@ -334,7 +334,8 @@ export class LinkedCards {
     const before = card && linkedSource(card);
     if (before && before.askId !== ask.askId) this.asks.resolve(shownAsk(before), 'superseded_in_t3');
     // An ask that alerted before, also under another name, or from before this inbox kept every ask, is no news.
-    const until = ask.kind === 'plain' ? this.oldUntil.plain
+    const until = ask.content.agentTurn ? Math.max(this.oldUntil.plain, this.oldUntil.agentTurns)
+      : ask.kind === 'plain' ? this.oldUntil.plain
       : ask.kind === 'closing' && tellsOfFailure(ask) ? this.oldUntil.reports : this.oldUntil.asks;
     const isFromBefore = ask.content.quietDiscovery || time(ask.askAt) <= until;
     const old = isFromBefore || this.store.hasPushBeenSent(byAsk);
@@ -408,6 +409,7 @@ export class LinkedCards {
    * the person moved it to. What it asks in passing goes on with the same question in plain words too.
    */
   private takenOver(ask: StoredAsk, words: NewCard, cards?: readonly InboxCard[], own: InboxCard | null = null): InboxCard[] {
+    if (ask.content.agentTurn) return [];
     const nextInLine = passingFingerprint(this.threadOf(ask));
     const isTaken = (card: InboxCard) => {
       const before = this.asks.get(shownAsk({ environmentId: ask.environmentId, threadId: ask.nativeThreadId,
@@ -627,6 +629,8 @@ export class LinkedCards {
       ? readClosingAsk(threadId, text, block, drafts)
       : ask.kind === 'plain' ? readPlainQuestion(threadId, text, { ask: summary, offer: Boolean(content.offer) }, drafts)
         : unread(ask, summary);
+    // Identical wording must not take over an ordinary card.
+    if (content.agentTurn) said.fingerprint = fingerprintAsk(threadId, 'agent-turn', textHash(ask.askId));
     return {
       ...closingCard(said, {
         threadId, threadTitle, threadLink: 't3-thread://v2/' + ask.environmentId + '/' + ask.nativeThreadId,

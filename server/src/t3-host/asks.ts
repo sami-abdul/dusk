@@ -89,6 +89,8 @@ export interface AskContent {
   quietDiscovery?: boolean;
   /** A reading of another card found this point by message ID. Both cards can wait together. */
   handed?: boolean;
+  /** A plain question from a turn another agent began. It stands beside the ordinary question. */
+  agentTurn?: boolean;
   /** For a question that T3 waits on: its words. Null while T3 has not sent them, or when a card cannot show all of them. */
   question?: KeptQuestion | null;
   /** For an approval that T3 waits on: which one it is, and which words it has. */
@@ -633,7 +635,8 @@ export class EnvironmentAskStore {
    * agent stopped for, a report on a failure from after that, a question in plain words, and what it asked in passing.
    */
   newestAsks(environmentId: string, nativeThreadId: string): StoredAsk[] {
-    const asks = [A_QUESTION, STOPPED, "kind = 'plain'", `kind IN ${IN_PASSING}`]
+    const plain = "kind = 'plain' AND coalesce(json_extract(content_json, '$.agentTurn'), 0)";
+    const asks = [A_QUESTION, STOPPED, plain + ' = 0', plain + ' = 1', `kind IN ${IN_PASSING}`]
       .flatMap((kind) => this.newest(environmentId, nativeThreadId, kind) ?? []);
     return asks.filter(({ id }, at) => asks.findIndex((ask) => ask.id === id) === at);
   }
@@ -860,6 +863,9 @@ export interface ThreadEvidence {
   runStatus?: (mark: MessageMark) => string | undefined;
   /** Since when a question in plain words is an ask there, in milliseconds. One from before is none, so it takes no other one's place. */
   plainSince?: number;
+  /** Only for the extra question. T3 may no longer send the message that began its run. */
+  agentSince?: number;
+  agentTurns?: ReadonlySet<string>;
   /** Since when a closing block that asks for nothing leaves a question open. Without it such a block closes the thread. */
   doneRuleFrom?: number;
   /** The messages there that went out from a card, by their ID, each with the message whose ask it is for. */
@@ -1288,7 +1294,7 @@ const CUT_SHORT: ReadonlySet<string | undefined> = new Set(['failed', 'interrupt
 const dealsWithPlain = (closing: ParsedClosingBlock) =>
   closing.state === 'DONE' || (!closing.leavesOpen && (closing.state === 'NEEDS YOU' || closing.items.length > 0));
 
-/** Whether another agent started the run without a word from the person. The old rule and the plan's search use this. */
+/** Whether another agent started the run without a word from the person. Such questions stand beside the others. */
 export function isForAgent(mark: MessageMark, earlier: readonly MessageMark[]): boolean {
   // Without the name of its run, the last message before it counts.
   const its = mark.runId ? earlier.filter((m) => m.sent && m.runId === mark.runId) : earlier.filter((m) => m.sent).slice(0, 1);
@@ -1300,26 +1306,21 @@ const newestFirst = (marks: readonly MessageMark[]): MessageMark[] =>
   marks.map((mark, index) => ({ mark, index })).filter(({ mark }) => !mark.streaming)
     .sort((a, b) => time(b.mark.writtenAt) - time(a.mark.writtenAt) || b.index - a.index).map(({ mark }) => mark);
 
-/** Use the old rule's order when deciding which questions an update brings in for the first time. */
-export function skippedBeforeUpdate(marks: readonly MessageMark[], askId: string): boolean {
-  const all = newestFirst(marks);
-  const at = all.findIndex((m) => m.id === askId);
-  return at >= 0 && isForAgent(all[at], all.slice(at + 1));
-}
-
 /**
  * The messages that ask the person something in plain words, whatever became of that since. A message counts whole
  * when its run got through and ended with it. When the agent went on after it in that run, or was cut short, only a
  * question that is surely for the person counts.
  */
-export function plainAsks({ marks, runStatus = () => undefined, plainSince = -Infinity }: ThreadEvidence): ReadonlySet<MessageMark> {
+export function plainAsks({ marks, runStatus = () => undefined, plainSince = -Infinity, agentSince = -Infinity, agentTurns }: ThreadEvidence,
+  agentTurn = false): ReadonlySet<MessageMark> {
   const asks = new Set<MessageMark>();
   const mayAsk = (mark: MessageMark) => mark.plain !== null && (mark.discovered || time(mark.writtenAt) >= plainSince);
   if (!marks.some(mayAsk)) return asks;
   /** The runs that wrote something. Without a name, a run is all since the last message sent. */
   const wroteIn = new Set<string>();
   let turn = 0;
-  for (const mark of newestFirst(marks)) {
+  const all = newestFirst(marks);
+  for (const [at, mark] of all.entries()) {
     if (mark.sent) turn++;
     if (!mark.agent || !mark.length) continue;
     const run = mark.runId ?? `turn ${turn}`;
@@ -1329,7 +1330,9 @@ export function plainAsks({ marks, runStatus = () => undefined, plainSince = -In
     const status = runStatus(mark);
     if (GOES_ON.has(status) || status === UNDONE) continue;
     const whole = ends && !CUT_SHORT.has(status);
-    if (whole || mark.plain!.sure) asks.add(mark);
+    if (!whole && !mark.plain!.sure) continue;
+    if (agentTurn && time(mark.writtenAt) < agentSince) continue;
+    if (agentTurn === (agentTurns?.has(mark.id) || isForAgent(mark, all.slice(at + 1)))) asks.add(mark);
   }
   return asks;
 }
@@ -1342,10 +1345,10 @@ export function plainAsks({ marks, runStatus = () => undefined, plainSince = -In
  * only with what its own run asked, as `settles` says. A question that the person asked back is no answer, and what the
  * agent replies to it is none either.
  */
-function searchPlain(evidence: ThreadEvidence, beside?: MessageMark[]): { ask: MessageMark | null; end: MessageMark | null } {
+function searchPlain(evidence: ThreadEvidence, agentTurn = false, beside?: MessageMark[]): { ask: MessageMark | null; end: MessageMark | null } {
   const { marks, doneRuleFrom = Infinity } = evidence;
   const wrote = Math.max(wroteAt(evidence) ?? -Infinity, evidence.formAt);
-  const asks = plainAsks(evidence);
+  const asks = plainAsks(evidence, agentTurn);
   /** Where the DONE next after a message stands. */
   let done = -1;
   let offer: MessageMark | null = null;
@@ -1373,9 +1376,9 @@ function searchPlain(evidence: ThreadEvidence, beside?: MessageMark[]): { ask: M
  * What a thread still asks the person in plain words, or null. While the agent has yet to hear a message of theirs,
  * or works on it, nothing: it wrote its question before it read that, and may get past it.
  */
-export function openPlainAsk(evidence: ThreadEvidence, beside?: MessageMark[]): MessageMark | null {
+export function openPlainAsk(evidence: ThreadEvidence, beside?: MessageMark[], agentTurn = false): MessageMark | null {
   const unheard = evidence.marks.some((m) => m.human && m.runId && GOES_ON.has(evidence.runStatus?.(m)));
-  return unheard ? null : searchPlain(evidence, beside).ask;
+  return unheard ? null : searchPlain(evidence, agentTurn, beside).ask;
 }
 
 /** The latest finished closing block, whatever it says. */
@@ -1538,7 +1541,7 @@ export const OVER: Closed = { note: 'superseded_in_t3' };
 /** The agent asked something after it, which took its place. */
 export const REPLACED: Closed = { note: ASKED_AGAIN };
 export type Closable = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & {
-  kind: Exclude<AskKind, 'request'>; content?: RunOf & Partial<Pick<AskContent, 'items' | 'body' | 'cardKind' | 'writtenAt' | 'offer'>>;
+  kind: Exclude<AskKind, 'request'>; content?: RunOf & Partial<Pick<AskContent, 'items' | 'body' | 'cardKind' | 'writtenAt' | 'offer' | 'agentTurn'>>;
   closure?: Closure | null; reopenedAt?: string | null;
 };
 
@@ -1616,7 +1619,7 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
     const began = time(own?.writtenAt ?? ask.content?.writtenAt ?? ask.askAt);
     const isLater = (mark: MessageMark) => time(mark.writtenAt) > began ||
       (time(mark.writtenAt) === began && index >= 0 && marks.indexOf(mark) > index);
-    const { ask: newest, end } = searchPlain(evidence);
+    const { ask: newest, end } = searchPlain(evidence, ask.content?.agentTurn);
     // It closes with what dealt with every question before it, with a newer one, which an offer is not, or with the
     // DONE of its own run.
     const isDealtWith = (end && !end.human && isLater(end)) || (newest && isLater(newest) && (!newest.plain?.offer || ask.content?.offer)) ||
@@ -1697,7 +1700,7 @@ export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { co
   // A question or an approval of T3's own is answered in T3.
   if (ask.kind === 'request') return NOT_PENDING;
   const evidence: ThreadEvidence = { ...emptyEvidence(known.threadId), ending: known.ending, plainSince: known.plainSince, doneRuleFrom: known.doneRuleFrom,
-    sent: known.sent, runStatus: ({ runId }) => runs.find((run) => run.id === runId)?.status };
+    agentSince: known.agentSince, agentTurns: known.agentTurns, sent: known.sent, runStatus: ({ runId }) => runs.find((run) => run.id === runId)?.status };
   const { marks } = noteRead(evidence, { messages, runs }, Infinity);
   const copies = copiesIn(evidence.marks, evidence.doneRuleFrom);
   const closed = stays ? null : closureOf({ ...ask, kind: ask.kind }, withAsides(withoutCopies(evidence), asides), true, runs);

@@ -32,7 +32,7 @@ import type { EnvironmentSource, HostStatus, RunFailure, ScanMachineState } from
 import {
   anchorOf, closedIn, closureOf, copiesIn, emptyEvidence, failedRunOf, finishedInTurn, holdsDraft, inOrder, isForAgent, isHeld, isTakenBack, isInPassing, isPlaceholder,
   lastSaid, latestClosing, laterHuman, newestAsking, newestOf, notAnswers, noteGap, noteHuman, noteMessage, noteRead, onOneRun, onRun, openClosingAsks,
-  openPlainAsk, replyCovers, resolveRun, runMovedOn, sameFailure, sameMomentBefore, saysDone, saysNothingNew, skippedBeforeUpdate, stands, stopped, takenBackBy, tellsOfFailure, time,
+  openPlainAsk, replyCovers, resolveRun, runMovedOn, sameFailure, sameMomentBefore, saysDone, saysNothingNew, stands, stopped, takenBackBy, tellsOfFailure, time,
   wasAnswered, withAsides, withoutCopies, wordedAt, BEHIND, LEFT_LIST, NOT_PENDING, RECOVERED, UNDONE,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
@@ -1001,11 +1001,14 @@ function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state:
   const since = { ...state.evidence, doneRuleFrom: Math.max(doneRuleFrom, connectedAt) };
   const beside: MessageMark[] = [];
   const question = openPlainAsk(since, beside);
+  const extra = openPlainAsk(since, undefined, true);
+  if (extra) beside.push(extra);
   for (const point of question ? [question, ...beside] : beside) {
     const { ask: summary, offer } = point.plain!;
     asks.push(make('plain', point.id, point.finishedAt, {
       cardKind: 'decision', summary, body: point.text || summary, items: [], priority: 'high', runId: point.runId, ...wrote(point),
       ...(point.handed && { handed: true }),
+      ...(point === extra && { agentTurn: true }),
       ...(offer ? { offer } : {}),
     }));
   }
@@ -1410,7 +1413,8 @@ export class EnvironmentAggregator {
       const gone = this.unheard(environmentId, held);
       // A form answer or approval feedback can be the person's first word. Count it before removing T3's copies.
       const firstWord = isOpenedByPerson(held.row) ? -Infinity : held.evidence.marks.find((m) => m.human)?.at ?? held.evidence.humanAt;
-      held.evidence.plainSince = Math.max(plainSince, firstWord);
+      held.evidence.plainSince = plainSince;
+      held.evidence.agentSince = Math.max(firstWord, this.cards.oldUntil.agentTurns - PLAIN_MS);
       // What they said to a request of T3's own counts from when T3 says how that ended, so this comes first.
       this.closeRequests(environmentId, threadId, held);
       const state = { ...held, evidence: this.evidenceOf(environmentId, threadId)! };
@@ -1420,6 +1424,7 @@ export class EnvironmentAggregator {
       const stillFailed = state.row.status === 'failed';
       this.takeBack(environmentId, held, state.evidence, runs, state.evidence.asides ?? [], gone);
       const stored = this.asks.standing(environmentId, threadId);
+      held.evidence.agentTurns = state.evidence.agentTurns = new Set(stored.filter((ask) => ask.content.agentTurn).map((ask) => ask.askId));
       const weighed = new Map<string, Weighed>();
       /** What the person's words are for an ask that waits, looked at before a rule closes it. */
       const onWords = (ask: AskInput): Weighed => {
@@ -1497,11 +1502,6 @@ export class EnvironmentAggregator {
         return own ? this.notFor(own) : [];
       };
       const found = liveAsks(host.adapter, host.providers, state, isInFront, onWords, isKept, extraAsides).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
-        // Only questions the old rule skipped get a new three-day window and arrive quietly on update.
-        if (ask.kind === 'plain' && time(ask.askAt) <= this.cards.oldUntil.agentTurns && skippedBeforeUpdate(state.evidence.marks, ask.askId)) {
-          if (time(ask.content.writtenAt) < this.cards.oldUntil.agentTurns - PLAIN_MS) return [];
-          ask.content.quietDiscovery = true;
-        }
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
         if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];
@@ -1590,9 +1590,10 @@ export class EnvironmentAggregator {
         } else if (named && closed) this.asks.fileAnswered(ask, closed);
       }
       const open = stored.filter((ask) => !ask.reopenedAt && !closures.get(ask) && !found.some(({ id }) => id === ask.id));
-      // Of a thread's questions in plain words one is on the list. A stored one counts as long as nothing dealt with
-      // it, also when T3 does not send its message any more.
-      const [question] = [...found, ...open].filter((ask) => ask.kind === 'plain' && !ask.content.handed).sort(firstPlain);
+      // Each search keeps its own newest question, including one that T3 no longer sends.
+      const plain = [...found, ...open].filter((ask) => ask.kind === 'plain' && !ask.content.handed).sort(firstPlain);
+      const question = plain.find((ask) => !ask.content.agentTurn);
+      const extra = plain.find((ask) => ask.content.agentTurn);
       // Closing lines that closed with their thread open again below, with a full read that shows the thread is back.
       const others = [...found.filter((ask) => ask.kind !== 'plain' && !answers.has(ask)),
         ...open.filter((ask) => ask.kind === 'closing' && (ask.status === 'open' || (fresh && !this.asks.isReplaced(ask))))];
@@ -1655,8 +1656,9 @@ export class EnvironmentAggregator {
       held.waitsBehind = (inFront[0] ?? found.find((ask) => ask.kind === 'request' && isInFront(ask.id)))?.id ?? null;
       // A run whose last messages are not here yet may have dealt with a question that has no card.
       const isSure = !held.behind.size;
-      const live = found.filter((ask) => ask.kind === 'plain' ? isSure && (ask.content.handed || (isUp && ask.id === question?.id)) : others.includes(ask));
-      for (const ask of live) if (ask.content.handed) record(ask);
+      const live = found.filter((ask) => ask.kind === 'plain' ? isSure &&
+        (ask.content.handed || ask.id === extra?.id || (isUp && ask.id === question?.id)) : others.includes(ask));
+      for (const ask of live) if (ask.content.handed || ask.content.agentTurn) record(ask);
       if (question && isSure && (isUp ? live.includes(question) : !known)) {
         record(question);
         // One that waits is kept as well: by the time it has its turn, T3 may not send it any more.
@@ -1685,10 +1687,10 @@ export class EnvironmentAggregator {
           const closed = closures.get(ask);
           const isMovable = ask.kind === 'plain' && !ask.content.handed && !ask.reopenedAt && !isKept(ask);
           if (closed) this.asks.resolve(ask.id, closed.note, closed);
-          else if (isMovable && ask.id !== question?.id) this.asks.resolve(ask.id, 'superseded_in_t3');
+          else if (isMovable && ask.id !== (ask.content.agentTurn ? extra : question)?.id) this.asks.resolve(ask.id, 'superseded_in_t3');
           // The thread waits for something else first. The question stands, and comes back after that. So does one whose
           // thread is back in the list, once a full read says that nothing dealt with it.
-          else if (isMovable && !isUp) {
+          else if (isMovable && !ask.content.agentTurn && !isUp) {
             if (ask.status === 'open' || (fresh && ask.resolutionNote === LEFT_LIST)) this.asks.resolve(ask.id, BEHIND);
           } else if (ask.kind === 'plain' && ask.status === 'done') {
             // Only a full read says what became of a question while its thread was not in the list.

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { readQuestions } from '@dusk/shared/t3-asks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
+import { plan, TUESDAY } from './fixtures/answers.js';
 import { Store } from '../db.js';
 import { askAlias, askPushAlias, pushKey } from '../services/push.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
@@ -1421,21 +1422,219 @@ describe('What an agent does after its question', () => {
     expect(await d.cards()).toEqual(['asked-0', 'asked-1', 'both-0', 'both-1', 'moved']);
   });
 
-  it('replaces an open question and alerts once when another agent starts the next run', async () => {
+  const report = (ask: string): Run => ({ by: BY_ITSELF[4][1], says: [ask] });
+  const workerAsk = report('Should I remove the redirect?');
+  const ordered = (d: ReturnType<typeof byHand>) => d.store.listCards('open').map((card) => linkedSource(card)!.askId).sort();
+
+  it.each(['live', 'while off'])('keeps the ordinary question beside the newest of ten reports, %s and after a restart', (when) => {
+    const store = new Store(':memory:');
+    const turns = [ASKED];
+    const show = (d: ReturnType<typeof byHand>) => {
+      const thread = ran('page', 'New start page', ...turns);
+      d.list(thread[0]);
+      d.read(thread);
+    };
+    const d = byHand(store);
+    show(d);
+    expect(d.told).toHaveLength(1);
+    if (when === 'while off') d.machines.stop();
+    for (let i = 1; i <= 10; i++) {
+      turns.push(report(`Should I order box ${i} today?`));
+      if (when === 'while off') continue;
+      show(d);
+      expect(ordered(d)).toEqual(['page-1-1', `page-${i + 1}-1`]);
+      expect(d.told).toHaveLength(i + 1);
+      if (i > 1) expect(d.asks()[`page/page-${i}-1`]).toBe('superseded_in_t3');
+    }
+    if (when === 'live') d.machines.stop();
+    for (let i = 0; i < 2; i++) {
+      const next = byHand(store);
+      show(next);
+      expect(ordered(next)).toEqual(['page-1-1', 'page-11-1']);
+      expect(next.told).toHaveLength(when === 'while off' && !i ? 1 : 0);
+      next.machines.stop();
+    }
+  });
+
+  it.each(['plain', 'closing', 'Later', 'done'])('leaves the first card as it was after a report, %s', (how) => {
+    for (const off of [false, true]) {
+      const d = byHand();
+      const first = how === 'closing' ? { says: [NEEDS('Choose the logo')] } : ASKED;
+      const start = ran('page', 'Page', first);
+      d.list(start[0]);
+      d.read(start);
+      const [card] = d.store.listCards('open');
+      if (how === 'Later') d.store.updateCardStatus(card.id, 'snoozed', { snoozedUntil: '2099-01-01T00:00:00.000Z' });
+      if (how === 'done') {
+        d.store.updateCardStatus(card.id, 'done');
+        d.store.movedByHand([card.id]);
+        d.machines.check();
+      }
+      const before = d.store.getCardById(card.id)!;
+      const both = ran('page', 'Page', first, workerAsk);
+      if (off) d.machines.stop();
+      for (const restart of [false, true]) {
+        const next = restart || off ? byHand(d.store) : d;
+        const sent = next.told.length;
+        next.list(both[0]);
+        next.read(both);
+        expect(next.told.length - sent).toBe(restart ? 0 : 1);
+        expect(ordered(next)).toEqual([...(before.status === 'open' ? ['page-1-1'] : []), 'page-2-1']);
+        const after = next.store.getCardById(card.id)!;
+        expect([after.status, after.snoozedUntil, after.metadata.answeredDecisions]).toEqual([before.status, before.snoozedUntil, before.metadata.answeredDecisions]);
+        next.machines.stop();
+      }
+    }
+  });
+
+  it.each([false, true])('keeps the day of the ordinary question when a report comes, offline: %s', async (off) => {
     const t3 = await anotherMachine();
-    hold(t3, ran('page', 'New start page', ASKED));
-    const d = await dusk(t3);
+    const dbPath = ruleSince(0);
+    const seed = new Store(dbPath);
+    seed.setMeta('answers_read_since', at(0));
+    seed.close();
+    const reads = plan();
+    const start = () => dusk(t3, dbPath, {}, undefined, { readAnswer: reads.readAnswer });
+    hold(t3, ran('page', 'Page', ASKED));
+    let d = await start();
     await open(d, 'page');
-    const first = await byThread(d, 'New start page');
-    await vi.waitFor(() => expect(d.alerts).toEqual([first.id]));
-    const next = ran('page', 'New start page', ASKED, { by: BY_ITSELF[4][1], says: ['Should I remove the redirect?'] });
-    hold(t3, next);
-    t3.send(t3.updated(next[0]));
-    await vi.waitFor(() => expect(d.asks()).toEqual({ 'page/page-1-1': 'superseded_in_t3', 'page/page-2-1': 'open' }));
-    expect(d.store.getCardById(first.id)).toMatchObject({ status: 'done', resolutionNote: 'superseded_in_t3' });
-    const second = await byThread(d, 'New start page');
-    expect(second.askMessageId).toBe('page-2-1');
-    await vi.waitFor(() => expect(d.alerts).toEqual([first.id, second.id]));
+    const card = await byThread(d, 'Page');
+    const move = { by: { text: 'Move it to Tuesday next week.' }, says: ['I noted the date.'] };
+    hold(t3, ran('page', 'Page', ASKED, move));
+    t3.drop();
+    await vi.waitFor(() => expect(reads.asked).toHaveLength(1));
+    reads.says({}, { moved: { 1: { words: 'Move it to Tuesday next week', day: TUESDAY } } });
+    const day = () => d.store.getCardById(card.id)?.items[0].needed?.day;
+    await vi.waitFor(() => expect(day()).toBe(TUESDAY));
+    if (off) await d.close();
+    hold(t3, ran('page', 'Page', ASKED, move, workerAsk));
+    if (off) d = await start();
+    else t3.drop();
+    await open(d, 'page', 'page');
+    expect(day()).toBe(TUESDAY);
+    await d.close();
+    d = await start();
+    await d.shows('Page');
+    await open(d, 'page', 'page');
+    expect(day()).toBe(TUESDAY);
+    expect(d.alerts).toEqual([]);
+  });
+
+  it.each(['form', 'approval'])('shows the worker question beside a pending %s', (how) => {
+    const thread = ran('page', 'Page', workerAsk, { by: BY_ITSELF[0][1], status: 'running' });
+    const request = how === 'form' ? FORM : { ...FORM, kind: 'permission' };
+    const store = new Store(':memory:');
+    for (const restart of [false, true]) {
+      const d = byHand(store);
+      d.list({ ...thread[0], pendingRuntimeRequest: request, updatedAt: at(4) });
+      d.read(thread, [request], how === 'form' ? [WORDS] : []);
+      expect(ordered(d)).toEqual(['form', 'page-1-1']);
+      expect(d.told).toEqual(restart ? [] : [['Studio', ['page', 'page']]]);
+      d.machines.stop();
+    }
+  });
+
+  it.each(['first', 'second', 'T3'])('answers only the selected card after a report, %s', async (where) => {
+    const t3 = await anotherMachine();
+    const both = ran('page', 'Page', ASKED, workerAsk);
+    hold(t3, both);
+    let d = await dusk(t3, ruleSince(0));
+    await open(d, 'page', 'page');
+    const cards = (await d.feed()).cards.sort((a, b) => a.askMessageId!.localeCompare(b.askMessageId!));
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    const expected = where === 'T3' ? [] : [cards[where === 'first' ? 1 : 0].id];
+    let by: Run['by'];
+    if (where !== 'T3') {
+      const card = cards[where === 'first' ? 0 : 1];
+      const response = await d.call('POST', `/cards/${encodeURIComponent(card.id)}/reply`, { message: 'Go ahead.', clientRequestId: 'answer' });
+      expect(response.status).toBe(200);
+      const [{ messageId, text }] = t3.state.commands;
+      by = { id: messageId, text };
+    }
+    hold(t3, ran('page', 'Page', ASKED, workerAsk, { by, says: ['I did that.'] }));
+    t3.drop();
+    for (const restart of [false, true]) {
+      if (restart) d = await dusk(t3, d.dbPath);
+      await d.shows('Page');
+      await vi.waitFor(async () => expect((await d.feed()).cards.map((card) => card.id)).toEqual(expected), { timeout: 5000 });
+      expect(d.alerts).toHaveLength(restart ? 0 : 1);
+      await d.close();
+    }
+  });
+
+  it('keeps the ordinary question even when both ask the same thing', () => {
+    const d = byHand();
+    const both = ran('page', 'Page', ASKED, report(QUESTION));
+    d.list(both[0]);
+    d.read(both);
+    expect(ordered(d)).toEqual(['page-1-1', 'page-2-1']);
+    const again = ran('page', 'Page', ASKED, report(QUESTION), report(QUESTION));
+    d.list(again[0]);
+    d.read(again);
+    expect(ordered(d)).toEqual(['page-1-1', 'page-3-1']);
+    expect(d.told).toHaveLength(2);
+    expect(d.asks()['page/page-2-1']).toBe('superseded_in_t3');
+  });
+
+  it('keeps the worker question when its message drops out, and chooses a question over a later offer', () => {
+    const store = new Store(':memory:');
+    const both = ran('page', 'Page', ASKED, workerAsk, report(OFFER));
+    const d = byHand(store);
+    d.list(both[0]);
+    d.read(both);
+    expect(ordered(d)).toEqual(['page-1-1', 'page-2-1']);
+    d.machines.stop();
+    const next = byHand(store);
+    next.list(both[0]);
+    next.read([both[0], both[1].slice(-2), both[2]]);
+    expect(ordered(next)).toEqual(['page-1-1', 'page-2-1']);
+    expect(next.told).toEqual([]);
+  });
+
+  it('remembers a worker question without its sender and checks both cards again before sending', () => {
+    const both = ran('page', 'Page', ASKED, workerAsk);
+    const d = byHand();
+    d.list(both[0]);
+    d.read(both);
+    d.machines.stop();
+    const next = byHand(d.store);
+    next.list(both[0]);
+    const cut = both[1].slice(-1);
+    next.read([both[0], cut, both[2]]);
+    expect(ordered(next)).toEqual(['page-1-1', 'page-2-1']);
+    const checks = next.store.listCards('open').map((card) => linkedSource(card)!).sort((a, b) => a.askId.localeCompare(b.askId))
+      .map((source) => next.machines.closedBy(source, 'my-reply', false));
+    const status = ([, messages, runs]: ReturnType<typeof ran>) => checks.map((check) => check({ messages, runs } as unknown as Projection));
+    expect(status(both)).toEqual([null, null]);
+    expect(status(ran('page', 'Page', ASKED, workerAsk, report('Should I order more paint?')))).toEqual([null, 'superseded_in_t3']);
+    const stop = ran('page', 'Page', ASKED, workerAsk, report(NEEDS('Choose the logo')));
+    next.list(stop[0]);
+    next.read(stop);
+    expect(ordered(next)).toEqual(['page-3-1']);
+  });
+
+  it('keeps the newest worker offer only while no worker question waits', () => {
+    const d = byHand();
+    const offers = ran('page', 'Page', ASKED, report(OFFER), report(OFFER));
+    d.list(offers[0]);
+    d.read(offers);
+    expect(ordered(d)).toEqual(['page-1-1', 'page-3-1']);
+    const later = ran('page', 'Page', ASKED, report(OFFER), report(OFFER), workerAsk);
+    d.list(later[0]);
+    d.read(later);
+    expect(ordered(d)).toEqual(['page-1-1', 'page-4-1']);
+  });
+
+  it('keeps a helper question when the first word is out of view and only approval feedback remains', () => {
+    const [row, messages, runs] = ran('worker', 'Worker', ASKED, { by: BY_ITSELF[3][1], says: [QUESTION] }, report('I saw the prices.'));
+    const answer = { ...said('approval-feedback:request', 'user', 'Use the previous build.', 4.5), runId: runs[2].id };
+    messages.splice(-1, 0, answer);
+    const store = new Store(':memory:');
+    store.setMeta('done_rule_from', at(0));
+    const d = byHand(store);
+    d.list({ ...row, createdBy: 'agent', creationSource: 'mcp', latestUserAuthoredMessageAt: answer.createdAt });
+    d.read([row, messages.slice(2), runs], [{ id: 'request', kind: 'command', status: 'resolved', createdAt: at(4), resolvedAt: answer.createdAt }]);
+    expect(ordered(d)).toEqual(['worker-2-1']);
   });
 
   it('shows only questions after the first word of the person in a thread an agent opened', async () => {
@@ -1497,6 +1696,10 @@ describe('What an agent does after its question', () => {
     await vi.waitFor(() => expect(d.alerts.filter((one) => one === followUp.id)).toHaveLength(1));
     await d.close();
 
+    const offline = await dusk(t3, ruleSince(0));
+    await open(offline, id);
+    await vi.waitFor(() => expect(offline.alerts).toEqual([followUp.id]));
+    await offline.close();
     t3.hold(done, [start, ask]);
     const next = await dusk(t3, d.dbPath);
     await next.shows('Worker');
@@ -2000,6 +2203,38 @@ describe('A T3 with 300 finished threads', () => {
     for (let n = 0; n < 300; n++) t3.hold(...ended(n, Math.floor(n / 3) + 0.5, ENDS[n % 3]));
     return t3;
   };
+
+  it.each([4, 1])('keeps the ordinary question on both starts when the age of the report in days is %i', async (days) => {
+    const t3 = await anotherMachine();
+    const dbPath = database();
+    const paired = new Date(Date.now() - 10 * DAY).toISOString();
+    pair(dbPath, { local: t3 }, paired);
+    const phone = new Store(dbPath);
+    phone.db.prepare('UPDATE push_subscriptions SET created_at = ?').run(paired);
+    phone.close();
+    const [row, messages] = ended(1, 6, QUESTION);
+    t3.hold(row, messages);
+    const before = await dusk(null, dbPath);
+    await open(before, row.id);
+    const card = await byThread(before, row.title);
+    await vi.waitFor(() => expect(before.alerts).toEqual([card.id]));
+    await before.close();
+    const db = new Store(dbPath);
+    db.db.prepare('DELETE FROM kv_meta WHERE key = ?').run('agent_turns_quiet_before');
+    db.close();
+    const [laterRow, [start, ask]] = ended(2, days, 'Should I remove the redirect?');
+    t3.hold({ ...laterRow, id: row.id, title: row.title, createdAt: row.createdAt, latestUserAuthoredMessageAt: row.latestUserAuthoredMessageAt },
+      [...messages, { ...start, ...BY_ITSELF[4][1] }, ask]);
+    for (let n = 0; n < 2; n++) {
+      const d = await dusk(null, dbPath);
+      await d.shows(row.title);
+      await later();
+      expect((await d.feed()).cards.map((one) => one.askMessageId).sort()).toEqual(days === 4 ? ['old-1-end'] : ['old-1-end', 'old-2-end']);
+      expect(d.store.getCardById(card.id)?.status).toBe('open');
+      expect(d.alerts).toEqual([]);
+      await d.close();
+    }
+  });
 
   it('quietly adds only the last three days of questions from turns another agent began on update', async () => {
     const t3 = await anotherMachine();

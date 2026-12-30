@@ -1,7 +1,7 @@
-The thread already records who it belongs to. In `server/src/t3-host/asks.ts`, let plain questions follow that rule. Checking who began a run loses questions when the history omits an answer. Keep the separate check for a plan's search.
+In `server/src/t3-host/asks.ts`, use the same search separately for ordinary questions and those from turns that another agent began. Save the distinction in optional ask content. A missing field means an ordinary question. Apply the date limits during selection so an excluded question can never close an existing one. Check the same rule when sending an answer.
 
-Exercise the rule in `server/src/__tests__/plain-questions.test.ts` and on two linked T3 servers in `scripts/t3-check/parts/stay.mjs`.
+In `server/src/t3-host/aggregator.ts`, count the person's first words before removing the copies of form answers and approval feedback. Use that limit only for the additional question. A thread the person or T3's command opened has no such limit. Show this card alongside the others as for a point found by a reading. Keep the plan search unchanged.
 
-In `server/src/t3-host/aggregator.ts`, check for the person's first words before removing the copies of form answers and approval feedback. A thread the person or T3's command opened has no such limit. Keep the plan search unchanged.
+Use the existing first-start markers in `server/src/t3-host/asks.ts`, `server/src/t3-host/routes.ts` and `server/src/t3-host/linked-cards.ts`. Apply the three-day limit and silent arrival only to the additional questions.
 
-Use the existing first-start markers in `server/src/t3-host/asks.ts`, `server/src/t3-host/routes.ts` and `server/src/t3-host/linked-cards.ts`. Apply the three-day limit and silent arrival only to questions that the earlier rule skipped. A general limit would drop ordinary questions after a long disconnection.
+Exercise the rule in `server/src/__tests__/plain-questions.test.ts` and on two linked T3 servers in `scripts/t3-check/parts/stay.mjs`. Let `scripts/t3-check/lib/scene.mjs` check the number of cards for a thread throughout the trial.
