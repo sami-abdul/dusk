@@ -5,12 +5,12 @@ How Dusk puts the inbox in order in the background: fixed rules first, and one o
 
 ## Requirements
 
-### Requirement: Tidying Always Runs on a Subscription
-Background tidying SHALL always be set to one T3 subscription, and Dusk SHALL offer no rules-only choice in setup, Settings or the API. On every pass the fixed rules SHALL run first, and the subscription SHALL be asked only about the cases the rules leave unclear. A stored rules-only choice SHALL load as no choice.
+### Requirement: Tidying Runs the Fixed Rules First
+On every pass Dusk SHALL run the fixed rules first. Setup SHALL let the person go on without a plan. Until the person picks a plan, tidying SHALL run only the fixed rules. After a pick, tidying SHALL ask a plan only about cases the rules leave unclear. A rules-only choice from an earlier build SHALL count as no choice, not an explicit refusal.
 
 #### Scenario: Old rules-only record
 - **WHEN** a setup record saved by an earlier build holds a rules-only choice
-- **THEN** it loads with no maintenance choice, and the planner picks a subscription
+- **THEN** Dusk loads no pick from that record and asks the person to choose when a plan is available
 
 #### Scenario: Rules run first
 - **WHEN** a tidying pass runs
@@ -185,7 +185,7 @@ T3 has a Codex and a Claude plan without any settings of the person's, and names
 - **THEN** "Change model" does not offer it for tidying
 
 ### Requirement: Setup Consent Names The Picked Plan
-The tidying step SHALL show the sentence on what tidying sends in its fixed foot, above the button that names the picked plan, so both are on screen whenever the button is pressed, and SHALL show the sentence once. Pressing the button SHALL store consent as the plan on screen and the T3 profile the scan read it under. Picking a card alone SHALL store nothing. Finishing setup SHALL record the pick only while that plan is still the saved plan and that profile is still the one on disk. Consent stored as a bare true or false SHALL count as none. When setup finishes without a pick, Dusk SHALL raise the Needs You card at once when a plan can be named, and the card SHALL name the Settings tab that holds the picker by the name that tab shows.
+The tidying step SHALL show the sentence on what tidying sends in its fixed foot, above the button that names the picked plan, so both are on screen whenever the button is pressed, and SHALL show the sentence once. Pressing the button SHALL store consent as the plan on screen and the T3 profile the scan read it under. Picking a card alone SHALL store nothing. Finishing setup SHALL record the pick only while that plan is still the saved plan and that profile is still the one on disk. Consent stored as a bare true or false SHALL count as none. When setup finishes with no active plan and the person has neither picked nor declined one, Dusk SHALL ask for a choice as described in “Pick, Move On, Then Ask”. The pick card SHALL name the Settings tab that holds the picker. An explicit refusal SHALL silence both plan requests.
 
 #### Scenario: Many plans
 - **WHEN** T3 has ten plans and the person picks the last one
@@ -200,7 +200,7 @@ The tidying step SHALL show the sentence on what tidying sends in its fixed foot
 - **THEN** that consent counts for neither plan
 
 #### Scenario: Setup finishes without a pick
-- **WHEN** the person finishes setup with no plan agreed to
+- **WHEN** the person finishes setup with no active plan, has neither picked nor declined one and a fixed-price plan can run
 - **THEN** the pick card appears in Needs You right away and names Settings, then General
 
 #### Scenario: Enter while the foot is off screen
@@ -558,7 +558,7 @@ A call that failed and an answer that could not be used SHALL hold only for the 
 - **THEN** the picked plan is asked about the same messages
 
 ### Requirement: No T3 Is No Missing Plan
-Tidying runs on a plan of T3 on the computer that Dusk runs on. While no T3 was ever set up there, that is no fault: no card, no alert, no notice and no page SHALL ask the person to pick a plan. Settings SHALL say in the place of the plans that they come from T3 on this computer, and that a plan on another computer cannot tidy here. When the person comes back to that window, the list SHALL be read again. As soon as T3 names a plan with room, tidying SHALL ask for the pick as it does for everybody.
+When tidying uses a plan, it SHALL use one from T3 on this computer. While no T3 was ever set up there, that is no fault: no card, no alert, no notice and no page SHALL ask the person to pick a plan. Settings SHALL say in the place of the plans that they come from T3 on this computer, and that a plan on another computer cannot tidy here. When the person comes back to that window, the list SHALL be read again. When T3 first offers a plan, Dusk SHALL ask for a pick only if the person has neither picked nor declined one.
 
 #### Scenario: Settings without T3
 - **WHEN** somebody without T3 opens the tidying settings
@@ -574,7 +574,7 @@ Tidying runs on a plan of T3 on the computer that Dusk runs on. While no T3 was 
 - **THEN** the notice says what was tidied, and nothing of a plan
 
 #### Scenario: T3 comes later
-- **WHEN** T3 is connected on this computer after setup and has a plan with room
+- **WHEN** the person connects T3 here after setup without picking or declining a plan and T3 offers a fixed-price plan with room
 - **THEN** the card that asks for a plan appears
 
 #### Scenario: T3 was here before
