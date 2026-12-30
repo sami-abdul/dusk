@@ -130,6 +130,7 @@ type Thread = {
  */
 interface Weighed { read: WordsRead | null; asides: readonly Aside[]; waits?: boolean }
 const NO_WORDS: Weighed = { read: null, asides: [] };
+const awaitingWords = ({ waits, read }: Weighed) => waits || [...read?.words.values() ?? []].includes('wait');
 /** What a thread shows of its messages, and of how far the agent got with them. */
 type Talk = Pick<Thread, 'evidence' | 'runStarts' | 'runStates' | 'unbegun' | 'unseen'>;
 let lastNews = 0;
@@ -1477,8 +1478,7 @@ export class EnvironmentAggregator {
         const evidence = withAsides(state.evidence, words.asides);
         const closed = by(evidence);
         // While a plan reads what they wrote, only a newer ask takes its place: they may have moved it to another day.
-        const isBeingRead = [...words.read?.words.values() ?? []].includes('wait');
-        if (isBeingRead && closed && !closed.answered && kind !== 'plain' && closed.note !== ASKED_AGAIN) return null;
+        if (awaitingWords(words) && closed && !closed.answered && kind !== 'plain' && closed.note !== ASKED_AGAIN) return null;
         // What a person wrote since can be their reply to something else.
         return closed?.answered ? by(withAsides(evidence, this.notFor({ ...ask, kind }))) : closed;
       };
@@ -1680,7 +1680,8 @@ export class EnvironmentAggregator {
           return card?.status === 'open' || card?.status === 'snoozed';
         });
         if (question && waits(question)) waiting.unshift(question);
-        if (waiting.some((ask) => repeatsPlain(extra.content, ask.content))) {
+        // The person's earlier words may already answer the original. A later reminder then needs its own card.
+        if (waiting.some((ask) => !awaitingWords(onWords(ask)) && repeatsPlain(extra.content, ask.content))) {
           record(extra);
           this.asks.resolve(extra.id, 'repeated_question');
           // Each pass rules out one new message. Find the previous report before closing any waiting card.

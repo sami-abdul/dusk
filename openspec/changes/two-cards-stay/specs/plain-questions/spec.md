@@ -47,3 +47,7 @@ A repeat SHALL have the same words in the same order, apart from capitals, punct
 #### Scenario: The person opened a report question again
 - **WHEN** the person opens a closed question again, then a report reminds them about it and another asks something else
 - **THEN** the reopened card and the new question both stay on the list
+
+#### Scenario: A reminder arrives while Dusk reads an answer
+- **WHEN** a report asks again while the person's earlier words are on their way or a plan is reading them
+- **THEN** the report gets its own card and stays open when the earlier answer closes the original

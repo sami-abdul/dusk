@@ -1238,6 +1238,21 @@ describe.each(['link alone', 'local first', 'link first'])('Two questions on one
       expect(box.d.alerts).toEqual([]);
     });
 
+  it.each(['answered', 'not read'])('keeps a reminder that arrives while a plan reads an earlier answer: %s', async (verdict) => {
+    const box = await inbox({ says: [original] }, 'another day');
+    await box.say({ by: { text: 'Not on Tuesday next week, please remove it today.', id: 'typed-1' }, says: ['I am on it.'] });
+    await vi.waitFor(() => expect(box.reads.asked).toHaveLength(1));
+    const newest = await box.report(reminder);
+    expect(messages(box)).toEqual(['page-1-1', newest]);
+    if (verdict === 'answered') box.reads.says({ 1: 'please remove it today' });
+    else box.reads.asked[0].answer(null);
+    const check = () => vi.waitFor(() => expect(messages(box)).toEqual([newest]));
+    await check();
+    await box.restart();
+    await check();
+    expect(box.d.alerts).toEqual([]);
+  });
+
   it.each(['Close', 'Dusk', 'T3'])('covers only the repeats seen before an answer or Close, %s', async (how) => {
     const box = await inbox({ says: [original] });
     const [card] = box.cards();
