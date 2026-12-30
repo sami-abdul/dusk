@@ -242,7 +242,7 @@ export class LinkedCards {
     // The run's report got a card of its own before anything tied the two.
     if (card && reported) card = this.unite(card, reported);
     card ??= this.store.getCardByAsk(threadId, ask.askId) ?? reported ?? this.sameTurn(ask);
-    // Two reports asking the same thing share the waiting card, including its snooze and the day the person chose.
+    // Two reports asking the same thing share the waiting card, including its snooze.
     if (!card && ask.content.agentTurn) {
       card = this.store.listThreadCards(threadId, 'waiting').find((c) => c.metadata.agentTurn &&
         !c.reopenedAt && repeatsPlain(ask.content, c)) ?? null;
@@ -255,10 +255,6 @@ export class LinkedCards {
     }
     // What the history reader said on the card is of the approval before this one.
     let words = this.words(ask, threadId, card && isNewUnderItsId(ask, card) ? null : card);
-    if (card?.metadata.answeredDecisions && ask.content.agentTurn && card.askMessageId !== ask.askId) {
-      const progress = extractDecisionProgress({ ...card, items: words.items }, card.items, true);
-      words.metadata.answeredDecisions = { ...progress, askMessageId: ask.askId };
-    }
     const read = this.read(ask);
     if (read?.answered) Object.assign(words.metadata, { answeredDecisions: read.answered, ...(read.askReading && { askReading: read.askReading }) });
     if (read?.closed) words.metadata.closedByWords = read.closed;

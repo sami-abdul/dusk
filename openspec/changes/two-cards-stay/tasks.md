@@ -6,3 +6,7 @@
 ## 2. Keep one card for a repeat
 - [x] 2.1 Test repeated questions with and without a local reader, including moves, answers, closure and updates.
 - [x] 2.2 Keep the waiting card and one alert. Check a different question and a new request after an answer.
+
+## 3. Leave other questions alone
+- [x] 3.1 Require an explicit reminder with no other request and no change below the question.
+- [x] 3.2 Ignore reminders when looking for the latest question, including after a restart. Keep moved and reopened cards.

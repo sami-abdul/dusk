@@ -8,9 +8,9 @@ The ordinary question and the additional question from a turn another agent bega
 - **THEN** the original and third questions remain, including after a restart
 
 ### Requirement: A repeated plain question waits once
-When another agent starts a turn that repeats a waiting question, Dusk SHALL keep one card and send no further alert. The waiting card SHALL keep its answers, day and Later setting. An ordinary question waiting behind another card SHALL keep its place. A repeated report question SHALL follow its newest message. An answer or manual close SHALL cover every repeat Dusk has seen at that time.
+When another agent starts a turn that repeats a waiting question, Dusk SHALL keep one card and send no further alert. The waiting card SHALL keep its answers, day and Later setting. An ordinary question waiting behind another card SHALL keep its place. A repeat SHALL leave every other waiting question unchanged. A question the person moved to another day or opened again SHALL keep its original message. Other report questions SHALL follow their newest message. An answer or manual close SHALL cover every repeat Dusk has seen at that time.
 
-A repeat SHALL have the same words in the same order, apart from capitals, punctuation and a reminder such as “Still open”. The new question SHALL either say it is a repeat in its own line, the sentence or heading immediately above it, or match the entire earlier message word for word. A label such as “Waiting on you:” SHALL drop out of the comparison but SHALL NOT by itself signal a repeat. A list of choices below the question SHALL match or be absent. A cut-off question or one with a new point SHALL count as a different question.
+A repeat SHALL have the same words in the same order, apart from capitals, punctuation and a reminder such as “Still open”. The report SHALL say that the question still waits in its own line or the sentence or heading immediately above it. “Again” or “Same question” alone SHALL NOT suffice. A label such as “Waiting on you:” SHALL drop out of the comparison but SHALL NOT by itself signal a repeat. All text below the question SHALL match or be absent, including lists and separate paragraphs. A cut-off question or a report that asks for anything else SHALL count as a different question.
 
 #### Scenario: A report repeats a question in Later
 - **WHEN** a report asks the waiting question again
@@ -37,5 +37,13 @@ A repeat SHALL have the same words in the same order, apart from capitals, punct
 - **THEN** Dusk keeps one card and sends no new alert
 
 #### Scenario: The same words without a reminder
-- **WHEN** the report says “The prices are here. Should I remove the redirect?” while “Should I remove the redirect?” waits
-- **THEN** Dusk adds a second card and alerts because the message differs and the agent did not say it was a repeat
+- **WHEN** two turns about different changes both end with the single message “Should I merge it?”
+- **THEN** Dusk adds a second card and alerts because the agent did not say the question still waits
+
+#### Scenario: A reminder follows another report
+- **WHEN** the person has a question about a page and a report asks about chairs, then a later report reminds them about the page
+- **THEN** both original cards stay open without another alert, even after a restart
+
+#### Scenario: The person opened a report question again
+- **WHEN** the person opens a closed question again, then a report reminds them about it and another asks something else
+- **THEN** the reopened card and the new question both stay on the list

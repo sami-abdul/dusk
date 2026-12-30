@@ -162,6 +162,7 @@ export interface StoredAsk {
 export type AskInput = Pick<StoredAsk, 'id' | 'environmentId' | 'nativeThreadId' | 'askId' | 'kind' | 'askAt' | 'content'>;
 
 type Row = Record<string, unknown>;
+type PlainKind = 'ordinary' | 'report' | 'repeated_question';
 
 /**
  * How an ask closes for what the agent wrote since or for a run that was undone, not for an answer. A later
@@ -365,10 +366,10 @@ export class EnvironmentAskStore {
   }
 
   /** Even a replaced or answered question keeps its kind when T3 leaves out who started the run. */
-  plainKinds(environmentId: string, threadId: string): Map<string, boolean> {
-    const rows = this.db.prepare(`SELECT ask_id, json_extract(content_json, '$.agentTurn') AS extra FROM environment_asks
+  plainKinds(environmentId: string, threadId: string): Map<string, PlainKind> {
+    const rows = this.db.prepare(`SELECT ask_id, resolution_note, json_extract(content_json, '$.agentTurn') AS extra FROM environment_asks
       WHERE environment_id = ? AND native_thread_id = ? AND kind = 'plain'`).all(environmentId, threadId);
-    return new Map(rows.map((row) => [String(row.ask_id), Boolean(row.extra)]));
+    return new Map(rows.map((row) => [String(row.ask_id), row.resolution_note === 'repeated_question' ? row.resolution_note : row.extra ? 'report' : 'ordinary']));
   }
 
   /** A thread's asks that nothing shows were dealt with, oldest first: open, or only put away. */
@@ -872,8 +873,8 @@ export interface ThreadEvidence {
   plainSince?: number;
   /** Only for the extra question. T3 may no longer send the message that began its run. */
   agentSince?: number;
-  /** By message ID, whether a stored question came from a turn another agent began. */
-  plainKinds?: ReadonlyMap<string, boolean>;
+  /** A reminder belongs to neither search. Otherwise, whether another agent began the turn. */
+  plainKinds?: ReadonlyMap<string, PlainKind>;
   /** An ordinary question still waits, so a turn whose start is missing cannot replace it. */
   waitingPlain?: boolean;
   /** The message that began each run still in view. T3 can name it without sending its words. */
@@ -1366,7 +1367,9 @@ export function plainAsks({ marks, runStatus = () => undefined, plainSince = -In
     // Only an unknown turn without its start must stand beside an unanswered question.
     const start = mark.runId ? begunBy?.get(mark.runId) : undefined;
     const personal = start && (sent?.has(start) || TYPED_MESSAGE.test(start));
-    const extra = plainKinds?.get(mark.id) ?? isForAgent(mark, all.slice(at + 1), waitingPlain && !mark.handed && !personal, start);
+    const kind = plainKinds?.get(mark.id);
+    if (kind === 'repeated_question') continue;
+    const extra = kind ? kind === 'report' : isForAgent(mark, all.slice(at + 1), waitingPlain && !mark.handed && !personal, start);
     if (agentTurn === extra) asks.add(mark);
   }
   return asks;

@@ -435,7 +435,7 @@ function actOf({ words, question }: Sentence, next: string, heading: boolean, be
 }
 
 /** `isDone`: the agent says that its work is done. A look at that is what it is there for, so the wish for one asks for nothing. */
-export function readPlainAsk(text: string, { isDone = false } = {}): (PlainAsk & { question: string; above: string; choices: string }) | null {
+export function readPlainAsk(text: string, { isDone = false } = {}): (PlainAsk & { question: string; above: string; below: string; wishes: string[] }) | null {
   const parts = partsOf(text);
   const sentences = parts.flatMap((part, at) => sentencesOf(part, at));
   if (!sentences.length) return null;
@@ -516,7 +516,10 @@ export function readPlainAsk(text: string, { isDone = false } = {}): (PlainAsk &
     const items = parts.slice(last.part + 1);
     const length = items.findIndex(({ kind }) => kind !== 'item');
     const list = items.slice(0, length < 0 ? undefined : length);
-    const detail = { question, above: above?.raw ?? '', choices: list.map((item) => item.raw).join(' ') };
+    // A reminder can follow news, but it cannot hide another request elsewhere in the report.
+    const wishes = sentences.filter((other) => other.act && !said.includes(other) && !rest.includes(other)
+      && !(other.part > last.part && other.part <= last.part + list.length));
+    const detail = { question, above: above?.raw ?? '', below: items.map((item) => item.raw).join(' '), wishes: wishes.map(({ raw }) => raw) };
     const ask = inOneLine(said.map(({ raw }) => raw));
     // "I need two things from you:" says little without them.
     if (leadsList(sentence) && (sentence.act === 'needs' || /[:：]$/.test(ask))) {

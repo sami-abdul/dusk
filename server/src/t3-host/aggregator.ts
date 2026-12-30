@@ -1405,7 +1405,8 @@ export class EnvironmentAggregator {
     read: readonly MessageMark[] | null = null) {
     const environmentId = host.adapter.host.id;
     const plainSince = this.plainSince(host);
-    for (const threadId of new Set(ids)) {
+    const threads = [...new Set(ids)];
+    for (const threadId of threads) {
       const held = host.threads.get(threadId);
       if (!held) {
         for (const ask of this.asks.open(environmentId, threadId)) this.leave(ask);
@@ -1443,7 +1444,7 @@ export class EnvironmentAggregator {
       // First those that were here before: what the person wrote is for them, and an ask that says the same again goes by that.
       for (const ask of stored) onWords(ask);
       /** Whether the person moved something of an ask to another day. It stays then, whatever the agent does until it asks anew. */
-      const isKept = (ask: AskInput) => this.isPutOff(held, ask, onWords(ask).read);
+      const isKept = (ask: AskInput) => this.isPutOff(state, ask, onWords(ask).read);
       // T3's order in a full read decides between messages of one moment: the people's messages it
       // lists before a message of the same moment answered something earlier. Nothing else decides.
       const first = (askId: string | null) => (fresh && window && askId ? sameMomentBefore(window, askId) : new Set<string>());
@@ -1602,7 +1603,7 @@ export class EnvironmentAggregator {
       // Each search keeps its own newest question, including one that T3 no longer sends.
       const plain = [...found, ...open].filter(replacesPlain).sort(firstPlain);
       const question = plain.find((ask) => !ask.content.agentTurn);
-      let extra = plain.find((ask) => ask.content.agentTurn);
+      const extra = plain.find((ask) => ask.content.agentTurn);
       // Closing lines that closed with their thread open again below, with a full read that shows the thread is back.
       const others = [...found.filter((ask) => ask.kind !== 'plain' && !answers.has(ask)),
         ...open.filter((ask) => ask.kind === 'closing' && (ask.status === 'open' || (fresh && !this.asks.isReplaced(ask))))];
@@ -1670,10 +1671,16 @@ export class EnvironmentAggregator {
         const prior = storedById.get(ask.id);
         return prior ? !closures.get(prior) && isInFront(prior.id) : !this.asks.get(ask.id);
       };
-      if (isSure && extra && question && !this.asks.get(extra.id) && waits(question) && repeatsPlain(extra.content, question.content)) {
-        record(extra);
-        this.asks.resolve(extra.id, 'repeated_question');
-        extra = undefined;
+      if (isSure && extra && !this.asks.get(extra.id)) {
+        const waiting: AskInput[] = stored.filter((ask) => ask.status === 'open' && replacesPlain(ask) && !closures.get(ask) && (ask.reopenedAt || isKept(ask)));
+        if (question && waits(question)) waiting.unshift(question);
+        if (waiting.some((ask) => repeatsPlain(extra.content, ask.content))) {
+          record(extra);
+          this.asks.resolve(extra.id, 'repeated_question');
+          // Each pass rules out one new message. Find the previous report before closing any waiting card.
+          threads.push(threadId);
+          continue;
+        }
       }
       const live = found.filter((ask) => ask.kind === 'plain' ? isSure &&
         (ask.content.agentTurn ? ask.id === extra?.id : ask.content.handed || (isUp && ask.id === question?.id)) : others.includes(ask));
@@ -2012,10 +2019,12 @@ export class EnvironmentAggregator {
     const onCard = card?.askMessageId === askId ? extractDecisionProgress({ ...card, items: shown.items }, card.items, card.body === shown.body).items : {};
     const settled = { ...onCard, ...read?.answered?.items };
     const open = itemsOf(shown).filter(({ index }) => !settled[index]);
-    const reports = plainAsks(evidence, true);
+    const plainKinds = evidence.plainKinds ?? this.asks.plainKinds(environmentId, nativeThreadId);
+    const reports = plainAsks({ ...evidence, plainKinds }, true);
     return !marks.some((later) => {
       // What the agent asks in passing comes with every report, so it takes the place of nothing that waits for a day.
-      if (later.id === askId || !isAsking(later) || later.passing !== null || reports.has(later) || time(later.writtenAt) <= began) return false;
+      if (later.id === askId || !isAsking(later) || later.passing !== null || time(later.writtenAt) <= began) return false;
+      if (reports.has(later) || plainKinds.get(later.id) === 'repeated_question') return false;
       const asked = new Set(itemsOf(this.cards.asShown(askIn(later, ask))).map(({ mark }) => mark));
       return open.every(({ mark }) => asked.has(mark));
     });

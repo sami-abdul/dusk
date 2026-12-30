@@ -20,7 +20,7 @@ describe('What an agent asks in plain words', () => {
     ['I found 14 log files older than 30 days. ', 'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.'],
     ['', 'I will rotate the staging API keys in 30 minutes unless you object first.'],
   ])('finds a direct invitation to object in %s%s', (lead, ask) => {
-    expect(readPlainAsk(lead + ask)).toEqual({ ask, question: ask, above: lead.trim(), choices: '', offer: false, sure: true });
+    expect(readPlainAsk(lead + ask)).toEqual({ ask, question: ask, above: lead.trim(), below: '', wishes: [], offer: false, sure: true });
   });
 
   it.each(['object', 'stop me', 'disagree', 'veto', 'tell me not to', 'tell me otherwise', 'say otherwise'])(
@@ -217,7 +217,7 @@ describe('A report repeats the same question', () => {
 
   it('keeps the heading and the choices apart from the question', () => {
     expect(readPlainAsk('The prices are here.\n\n# Still open\n\nWhich colour should the menu have?\n\n- Green\n- Blue')).toMatchObject({
-      above: 'Still open', question: 'Which colour should the menu have?', choices: 'Green Blue',
+      above: 'Still open', question: 'Which colour should the menu have?', below: 'Green Blue',
     });
   });
 
@@ -233,18 +233,18 @@ describe('A report repeats the same question', () => {
   it('keeps the choices below the question apart', () => {
     const ask = 'Which chairs should I order?';
     const body = ask + '\n\n- Oak\n- Pine';
-    expect(repeatsPlain({ body }, { body: ask + '\n\n- Oak\n- Bamboo' })).toBe(false);
+    expect(repeatsPlain({ body: 'Still open: ' + body }, { body: ask + '\n\n- Oak\n- Bamboo' })).toBe(false);
   });
 
   it('keeps a question that the title cut short apart even with matching words', () => {
     const body = 'Should I remove the redirect ' + 'and the second redirect '.repeat(14) + 'today?';
     expect(readPlainAsk(body)?.ask).toMatch(/…$/);
-    expect(repeatsPlain({ body }, { body })).toBe(false);
+    expect(repeatsPlain({ body: 'Still open: ' + body }, { body })).toBe(false);
   });
 
   it('does not drop another question in its own paragraph', () => {
     const body = 'Should I remove the redirect?';
-    expect(repeatsPlain({ body: 'Should I paint the gate?\n\n' + body }, { body })).toBe(false);
+    expect(repeatsPlain({ body: 'Should I paint the gate?\n\nStill open: ' + body }, { body })).toBe(false);
   });
 
   it.each([
@@ -252,7 +252,7 @@ describe('A report repeats the same question', () => {
     ['Should I remove the redirect?', '**Still open:** should I remove the redirect?', true],
     ['Should I remove the redirect?', '# Still open\n\nShould I remove the redirect?', true],
     ['Should I remove the redirect?', 'I still need your answer.\n\nShould I remove the redirect?', true],
-    ['Should I remove the redirect?', 'The prices are here.\n\nAgain, should I remove the redirect?', true],
+    ['Should I remove the redirect?', 'The prices are here.\n\nAgain, should I remove the redirect?', false],
     ['Should I remove the redirect?', 'The prices are here.\n\nSame question as before: should I remove the redirect?', true],
     ['Should I remove the redirect?', 'The prices are here.\n\nStill waiting on you – should I remove the redirect?', true],
     ['Should I order the oak chairs or the pine ones?', 'The price list is here.\n\nStill open: should I order the oak chairs or the pine ones?', true],
@@ -262,8 +262,20 @@ describe('A report repeats the same question', () => {
     ['Which colour should the menu have?\n\n- green\n- blue', 'The prices are here.\n\nStill open: which colour should the menu have?', true],
     ['Which colour should the menu have?\n\n- green\n- blue', 'The prices are here.\n\nStill open: which colour should the menu have?\n\n- green\n- blue', true],
     ['The offer is ready.\n\nShould I send it today, or wait until Monday?', 'The prices are here.\n\nStill open: should I send it today, or wait until Monday?', true],
-    ['The page is ready.\n\nShould I publish it?', 'The page is ready.\n\nShould I publish it?', true],
-    ['OK?', 'OK?', true],
+    ['The page is ready.\n\nShould I publish it?', 'The page is ready.\n\nShould I publish it?', false],
+    ['OK?', 'OK?', false],
+    ['Should I remove the redirect?', 'Want me to add a note to the changelog as well?\n\nStill open: should I remove the redirect?', false],
+    ['Should I remove the redirect?', 'Please sign in to the till.\n\nStill open: should I remove the redirect?', false],
+    ['Should I remove the redirect?', 'I need the password for the till from you.\n\nStill open: should I remove the redirect?', false],
+    ['Should I remove the redirect?', 'The lamp is up to you.\n\nStill open: should I remove the redirect?', false],
+    ['Should I remove the redirect?', 'Still open: should I remove the redirect?\n\nPlease sign in to the till too.', false],
+    ['Should I remove the redirect?', 'The till works again.\n\nStill open: should I remove the redirect?', true],
+    ['The invoice for Harbour is ready. Should I send it today?', 'The invoice for Mill is ready. Same question for this one: should I send it today?', false],
+    ['The footer is ready. Shall I publish it today?', 'The header is ready. The same again: shall I publish it today?', false],
+    ['The footer is ready. Shall I publish it today?', 'The prices are here. As asked before, shall I publish it today?', true],
+    ['Which colour should the menu have?\n\nGreen or blue.', 'Still open: which colour should the menu have?\n\nGreen or blue.', true],
+    ['Which colour should the menu have?\n\nGreen or blue.', 'Still open: which colour should the menu have?', true],
+    ['Which colour should the menu have?\n\nGreen or blue.', 'Still open: which colour should the menu have?\n\nBlue is sold out, so it is green or red.', false],
     ['Should I remove the redirect?', 'The prices are here.\n\nShould I remove the redirect?', false],
     ['Should I order the oak chairs or the pine ones?', 'Still open: should I order the oak chairs or the pine ones, and which lamp do you want?', false],
     ['Should I order the oak chairs or the pine ones?', 'Still open: should I order the oak tables or the pine ones?', false],
