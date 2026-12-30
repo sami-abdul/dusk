@@ -166,6 +166,8 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
     });
 
     const explicitAnswerAsks = [
+      'One yes for all three, or tell me which to leave off',
+      'Confirm 9 am or 9 pm for the call.',
       'Which region should I use?',
       'In which region should the demo live?',
       'Tell me the budget for the ads.',
@@ -239,6 +241,9 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
     });
 
     const permissionAsks = [
+      'Your yes to the wording.',
+      'A go on option 1.',
+      'Confirm whether to close the old ticket.',
       'May I enable logging?',
       'Can I proceed with a local rehearsal?',
       'Should I run the rehearsal now?',

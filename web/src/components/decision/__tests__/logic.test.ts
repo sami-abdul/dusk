@@ -96,6 +96,43 @@ describe('row models', () => {
     item(ask, { defaultAction: '', hasDefault: false, reversible: false, defaultNote, ...extra });
 
   it.each([
+    'Give me the day for the call', 'Give me a name for the shop', 'Send me your user ID',
+    'Let me know the day of the move', 'Tell me the number', 'Could you send me the counts?',
+    'A day for the test.', 'The date of the next call, so the switch can move to the day after it.',
+    'A time for the call', 'Your user ID', 'Your answer on the three points.', 'Your decision on the price',
+    'The counts from Friday onward.', 'Set a day for the call.', 'Suggest a time for the call',
+    'Fix the date of the move', 'By 18:30, please propose a date for the test.',
+    'Confirm which cards to update.', 'Confirm 9 am or 9 pm for the call.', 'Confirm whether to use red or blue.',
+    'One yes for all three, or tell me which to leave off', 'Your yes to this, or a different date.',
+  ])('asks for words without Done or approval for "%s"', (ask) => {
+    const [row] = buildRowModels(card([waits(ask, undefined)]));
+    expect(labels(row)).toEqual(['Answer', 'Not now']);
+  });
+
+  it.each([
+    'A yes to this text, so I can send it on.', 'Your yes to the wording.', 'A go on option 1.',
+    'Confirm whether to close the old ticket.',
+  ])('offers Yes only on the ordinary item for "%s"', (ask) => {
+    const [ordinary, sensitive] = buildRowModels(card([waits(ask, undefined), waits(ask, undefined, { sensitive: true })]));
+    expect(labels(ordinary)).toEqual(['Yes', 'Answer', 'Not now']);
+    expect(ordinary.presses[0]).toMatchObject({ choice: 'approve', label: 'Yes', unread: true });
+    expect(labels(sensitive)).toEqual(['Answer', 'Not now']);
+  });
+
+  it.each([
+    'Set the date on the server to UTC', 'Set a limit of 20 euros in the console',
+    'Set the NPM_TOKEN secret in the repository settings', 'Book a room for the 14th',
+    'Agree a time with Dana for the call on Thursday.', 'Give me write access to the repository',
+    'Send me an invite to the workspace', 'Send me the signed contract', 'Send Dana the link',
+    'The reply to Dana about 10:15 PM, if you have not sent it.', 'The call with Dana, then one line to me on what was said.',
+    'A test mail and a sign-in at the registrar.', 'The sign-in at the registrar', 'A review of #12', 'The approval on #12',
+    'Confirm the grant is approved and shows under Active access', 'Before 23 December, 12:00: file the request, and send your user ID',
+  ])('keeps Done for the first step of "%s"', (ask) => {
+    const [row] = buildRowModels(card([waits(ask, undefined)]));
+    expect(labels(row)).toContain('Done');
+  });
+
+  it.each([
     // These do something later, so the agent goes on with its own words.
     ['wait until 18:00, then use the small plan', 'Go with your default: wait until 18:00, then use the small plan'],
     ['use the defaults above', 'Go with your default: use the defaults above'],

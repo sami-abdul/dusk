@@ -20,6 +20,7 @@ import {
   proposedDefaultAction,
   putOffWords,
   readDefaultNote,
+  requestedReply,
   requiresExplicitAnswer,
   shownNumber,
   stepAsksForWords,
@@ -663,9 +664,10 @@ const APPROVE_DEFAULT = 'Approve default';
 /** What a choice is called on its row. An answer that was read has the agent's own words, on its press. */
 export function choiceLabel(
   choice: DecisionChoice,
-  row: Pick<RowModel, 'hasDefault' | 'own' | 'sensitive' | 'requiresAnswer' | 'presses' | 'reading'>
+  row: Pick<RowModel, 'ask' | 'hasDefault' | 'own' | 'sensitive' | 'requiresAnswer' | 'presses' | 'reading'>
 ): string {
   if (choice === 'default' || (choice === 'approve' && (row.hasDefault || isOwnPlan(row)))) return APPROVE_DEFAULT;
+  if (choice === 'approve' && requestedReply(row.ask) === 'yes') return 'Yes';
   // Beside "Approve default" a bare "Approve" could be read as the same thing.
   if (choice === 'approve') return row.own && !row.own.rests ? 'Go ahead' : 'Approve';
   if (choice === 'override') {

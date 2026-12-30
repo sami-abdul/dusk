@@ -397,6 +397,8 @@ export function requiresExplicitAnswer(ask: string): boolean {
   });
 
   if (mainClauses.some((clause) => isExplicitValueSeeking(clause))) return true;
+  const reply = requestedReply(normalized);
+  if (reply) return reply === 'words';
   if (hasExplicitYesNo) return false;
 
   // Allow bare Approve only when the ask reads as a yes/no permission or concrete authorization.
@@ -511,6 +513,31 @@ function stripAskLeadIn(sentence: string): string {
   return rest;
 }
 
+// Match the thing requested, not a later mention of it after a step such as "file the request".
+const REPLY_VALUE = /^(?:(?:give|send|tell) (?:me|us) |let (?:me|us) know )?(?:an?|the|your|our|one) (?:days?|dates?|times?|names?|(?:user )?ids?|numbers?|counts?|answers?|decisions?)(?=$|[.,?!;:]| (?:for|of|on|from|to|about|by|so|and|or)\b)/i;
+const REQUEST_TIME = /^(?:set|fix|suggest|propose) (?:a|the) (?:day|date|time)(?=$|[.,?!;:]| (?:for|of)\b)/i;
+const REQUEST_YES = /^(?:(?:a|one|your) (?:yes|go)(?=$|[.,?!;:]| (?:to|for|on|or)\b)|confirm whether\b)/i;
+const CONFIRM_QUESTION = new RegExp(`^confirm ${WH_WORDS}\\b`, 'i');
+
+function firstRequest(sentence: string): string {
+  const first = stripAskLeadIn(sentence);
+  const afterCondition = first.replace(SUBORDINATE_CONDITION_PREFIX, '').trim() || first;
+  return afterCondition.replace(POLITE_REQUEST_PREFIX, '').trim();
+}
+
+/** The kind of reply the first request names. Leave uncertain cases to the existing step and approval rules. */
+export function requestedReply(ask: string): 'yes' | 'words' | null {
+  const body = firstRequest(ask.trim().replace(/\s+/g, ' ').split(/(?<=[.!?;]) /, 1)[0]);
+  return replyFor(body, ask);
+}
+
+function replyFor(body: string, ask: string): 'yes' | 'words' | null {
+  if (REQUEST_YES.test(body)) return /\bor\b/i.test(ask) ? 'words' : 'yes';
+  if (REPLY_VALUE.test(body) || REQUEST_TIME.test(body) || CONFIRM_QUESTION.test(body) ||
+      (/^confirm /i.test(body) && /\bor\b/i.test(body))) return 'words';
+  return null;
+}
+
 /**
  * Whether an ask should NOT offer "Done": a question ending with "?" (other than a polite order like
  * "Can you send ...?" or a step check like "Signed in to the portal?"), an ask starting with a question word,
@@ -535,9 +562,8 @@ export function isPlainQuestion(ask: string): boolean {
     }
     return true;
   }
-  const first = stripAskLeadIn(sentences[0] ?? normalized);
-  const afterCondition = first.replace(SUBORDINATE_CONDITION_PREFIX, '').trim() || first;
-  const body = afterCondition.replace(POLITE_REQUEST_PREFIX, '').trim();
+  const body = firstRequest(sentences[0] ?? normalized);
   if (!body) return false;
-  return QUESTION_WORD_START_RE.test(body) || PREP_WH_PREFIX_RE.test(body) || SAY_OR_CHOOSE_FIRST_STEP_RE.test(body);
+  return QUESTION_WORD_START_RE.test(body) || PREP_WH_PREFIX_RE.test(body) ||
+    SAY_OR_CHOOSE_FIRST_STEP_RE.test(body) || replyFor(body, normalized) !== null;
 }
