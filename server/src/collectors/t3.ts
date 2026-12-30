@@ -7,7 +7,7 @@ import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import { movesAway } from '@dusk/shared/moves';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
 import { numberedAnswers } from '../answers/numbered.js';
-import { itemsOf, ownWords } from '../answers/question.js';
+import { itemsOf, ownWords, repeatsOpenItems } from '../answers/question.js';
 import type { AnswerReader, OpenAsk, PersonsWords, WordsRead } from '../answers/reader.js';
 import {
   classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, NON_ROOT_THREAD_PREFIXES, threadOwner, type ThreadOrigin,
@@ -6346,13 +6346,17 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     cardMarks.some(({ open, atMs }) => !open && atMs === Date.parse(messages[i].created_at));
   /** The words of the person that were for one of several questions, by index. */
   const forOne = new Set<number>();
+  const putAway = new Set<EvaluatedThreadAsk>();
   /** Takes in what was done on the cards before this time. */
   const readCardMarks = (beforeMs: number): void => {
     while (cardMarks.length > 0 && cardMarks[0].atMs < beforeMs) {
       const mark = cardMarks.shift()!;
       const isMarked = (ask: EvaluatedThreadAsk): boolean => isMarkOf(mark, ask);
       if (!mark.open) {
-        for (const ask of [...apart(), ...openAsks].filter(isMarked)) resolveAsk(ask, mark.at);
+        for (const ask of [...apart(), ...openAsks].filter(isMarked)) {
+          if (!mark.said && !mark.thisMessageOnly && isPutOff(ask)) putAway.add(ask);
+          resolveAsk(ask, mark.at);
+        }
         if (openAsks.length === 0) resetCycleAsks();
         continue;
       }
@@ -6362,6 +6366,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       // Its card shows this very message, so what asked the same again has a card of its own.
       const ask = itself ?? wentOn.find(({ messageId }) => mark.askMessageId !== null && messageId === mark.askMessageId);
       if (!ask) continue;
+      putAway.delete(ask);
       if (!itself) for (const { mergedMessageIds } of known) for (const id of ask.mergedMessageIds) mergedMessageIds.delete(id);
       takeOut(ask);
       doneStepsByAsk.delete(ask);
@@ -7098,6 +7103,26 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     }
     if (!asked) continue;
 
+    // A repeat written before the agent got the reply continues the same card, even with a different list.
+    // Read the reply now so the next question in this read sees the new list and its day.
+    if (answers && !isInPassing(asked) && !isFailureOnly(asked)) {
+      const moved = [...putAway, ...apart(), ...openAsks].filter((ask) => stoodBefore(ask, asked) && !isInPassing(ask) && isPutOff(ask));
+      const earlier = moved.length ? wordsFor(asked).filter(({ at }) => Date.parse(at) <= asked.createdAtMs) : [];
+      if (earlier.length) {
+        const previous = moved.findLast((ask) => {
+          const shown = asShown(ask);
+          const queued = earlier.filter(({ to }) => !to?.askMessageId || ask.mergedMessageIds.has(to.askMessageId));
+          if (!queued.length) return false;
+          const read = answers.look(shown, queued);
+          return read.keepsOpen && repeatsOpenItems(shown, read.answered?.items ?? {}, asShown(asked));
+        });
+        if (previous) {
+          if (putAway.has(previous)) continue;
+          asked.dedupKey = previous.dedupKey;
+          answers.look(asShown(asked), earlier);
+        }
+      }
+    }
     const others = [...apart(), ...openAsks].filter((ask) => stoodBefore(ask, asked) && (isPassing(asked) || ask.dedupKey !== asked.dedupKey));
     // "Nothing new" is a question of its own only while nothing from before it waits. The next one takes its place.
     if (isNothingNew(asked) && others.some((ask) => !isFailureOnly(ask) && !isNothingNew(ask))) {
@@ -7150,12 +7175,6 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     if (askedAgain && takeOut(askedAgain)) addToTalk(askedAgain);
     const existingOpen = openAsks.find((a) => a.dedupKey === asked.dedupKey);
     if (existingOpen) {
-      // Carry the postponement to the repeat before the next question can replace it in this same read.
-      // wordsFor leaves out replies the agent already had when it asked again.
-      if (answers && isPutOff(existingOpen)) {
-        const earlier = wordsFor(asked).filter(({ at }) => Date.parse(at) <= asked.createdAtMs);
-        if (earlier.length) answers.look(asShown(asked), earlier);
-      }
       for (const id of asked.mergedMessageIds) existingOpen.mergedMessageIds.add(id);
       const { mergedMessageIds } = existingOpen;
       Object.assign(existingOpen, asked, { mergedMessageIds, typedUnder: undefined, openedAtMs: undefined, draftIds: undefined });

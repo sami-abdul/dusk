@@ -8,6 +8,7 @@ import { extractDecisionProgress } from '../services/decisions.js';
 import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import type { InboxCard } from '../types.js';
 import { dayIn, LAST, TUESDAY } from './fixtures/answers.js';
+import { checkRepeat, movedTo, original, queuedReply, repeats } from './fixtures/repeated-questions.js';
 import { createHarness } from './fixtures/inbox-harness.js';
 
 vi.mock('../collectors/health.js', () => ({
@@ -21,19 +22,22 @@ vi.mock('../collectors/trackers.js', () => ({
   collectPlaneTrackers: vi.fn(async () => ({ items: [], error: null })),
 }));
 /** The cards that rang, by what they are called for an alert. */
-const rang = vi.hoisted(() => ({ keys: new Set<string>(), titles: [] as string[] }));
-vi.mock('../services/push.js', () => ({
-  PushService: class {
+const rang = vi.hoisted(() => ({ keys: new Set<string>(), titles: [] as string[], asks: [] as (string | null)[] }));
+vi.mock('../services/push.js', async (original) => {
+  const { pushKey } = await original<typeof import('../services/push.js')>();
+  class PushService {
     getPublicKey() { return null; }
-    wouldNotify(card: { fingerprint: string }) { return !rang.keys.has(card.fingerprint); }
-    async notifyForCard(card: { fingerprint: string; title: string }) {
-      if (rang.keys.has(card.fingerprint)) return false;
-      rang.keys.add(card.fingerprint);
+    wouldNotify(card: InboxCard) { return !rang.keys.has(pushKey(card)); }
+    async notifyForCard(card: InboxCard) {
+      if (rang.keys.has(pushKey(card))) return false;
+      rang.keys.add(pushKey(card));
       rang.titles.push(card.title);
+      rang.asks.push(card.askMessageId ?? null);
       return true;
     }
-  },
-}));
+  }
+  return { pushKey, PushService };
+});
 
 /** Dusk as it was when it showed a list below "Needs operator:" as one question. */
 const older = vi.hoisted(() => ({ is: false, stops: false }));
@@ -229,6 +233,7 @@ beforeEach(async () => {
   runs.clear();
   rang.keys.clear();
   rang.titles = [];
+  rang.asks = [];
   t3 = createHarness();
   t3.seedThread('th-1');
 });
@@ -692,6 +697,63 @@ describe('what the agent asks in passing, while it goes on or once it is done', 
 });
 
 describe('an item that the person moves to another day', { timeout: 60_000 }, () => {
+  const waitingReply = async () => {
+    await start(original, { reads: false });
+    vi.spyOn(server.sync, 'weighAgain').mockImplementation(() => {});
+    const { run } = await sends('Look at the lights too.', { by: 'agent' });
+    const waiting = await sends(queuedReply, { waits: true });
+    await sync();
+    expect(open()[0].items[1].needed?.day).toBe(movedTo);
+    return { run, waiting };
+  };
+
+  it('opens and rings again after the agent reads the reply, even if the person closed the card', async () => {
+    const { run, waiting } = await waitingReply();
+    await sets(open()[0], 'done');
+    const was = rang.asks.length;
+    await agent.done(run);
+    await queue.begins(waiting);
+    const fresh = await agent.asks(waiting.run, original);
+    await sync();
+    expect(shown()).toEqual([{ open: original, settled: {} }]);
+    expect(open()[0].items[1].needed).toBeFalsy();
+    expect(rang.asks.slice(was)).toEqual([fresh]);
+  });
+
+  it.each(repeats)('keeps a queued reply on the repeated items: $name, $when', async (row) => {
+    const { name, when, second, third } = row;
+    const { run, waiting } = await waitingReply();
+    if (name === 'done' || name === 'hidden') await sets(open()[0], name);
+    if (name === 'snoozed') {
+      const res = await server.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(open()[0].id)}/status`,
+        payload: { status: name, snoozedUntil: '2099-01-01T00:00:00.000Z' } });
+      expect(res.statusCode).toBe(200);
+    }
+    const was = rang.asks.length;
+    if (when === 'restart') await server.app.close();
+    await agent.asks(run, second);
+    if (when === 'steps') await sync();
+    await queue.begins(waiting);
+    const latest = await agent.asks(waiting.run, third);
+    const approval = async (status: string) => {
+      t3.seedTurnItem('req-approve', 'th-1', 'approval_request', status, await now(),
+        { requestId: 'req-approve', title: 'Check the poster', detail: 'Allow the check' });
+      changed();
+    };
+    if (name === 'approval') await approval('waiting');
+    if (when === 'restart') await opens({ reads: false });
+    else await sync();
+    if (name === 'approval') {
+      expect(open().some((card) => card.kind === 'auth_grant')).toBe(true);
+      await approval('completed');
+      await sync();
+    }
+    checkRepeat(row, all());
+    const alerts = rang.asks.slice(was).filter(Boolean);
+    expect(alerts.filter((id) => id !== latest)).toEqual([]);
+    expect(alerts.length).toBeLessThanOrEqual(1);
+  });
+
   const TASKS = ['Call the bank about the new card', 'Sign the lease of the hall', 'Pay the deposit for the band'];
   const MOVED = ['1. Move to Tuesday next week.', '2. Move to Tuesday next week.', `3. Move to ${LAST}.`];
   /** The day of each item on the only card, as its row says it. */
