@@ -114,7 +114,7 @@ An answer that waited for a connection SHALL NOT reach the agent after something
 - **THEN** the older answer is not sent, and the phone shows the newer words and asks the person to look again
 
 ### Requirement: Words for One of Several Asks
-An answer from a card SHALL count for the ask of that card alone, and for the same ask once more. The ID of its message in T3 SHALL name that ask, so that Dusk on every other computer knows it too, whatever the words say and whatever stands above them. What the person types in T3 itself SHALL count for what the agent had asked last by then, in closing lines or in plain words. What the agent asked without stopping for it SHALL be that only for lines with its numbers, as long as a question that it stopped for waits. Numbers in the words SHALL be the numbers of that ask.
+An answer from a card SHALL count for the ask of that card alone, and for the same ask once more. The ID of its message in T3 SHALL name that ask, so that Dusk on every other computer knows it too, whatever the words say and whatever stands above them. What the person types in T3 itself SHALL count for the last question the agent stopped for, in closing lines or in plain words. When an ordinary plain question and a plain question from a turn another agent started both wait, a message in T3 SHALL answer both. What the agent asked without stopping for it SHALL be that only for lines with its numbers, as long as a question that it stopped for waits. Numbers in the words SHALL be the numbers of that ask.
 
 A message that has the line of a card above it and names no ask in its ID, as an older Dusk and the `t3` command send it, SHALL settle nothing. Neither SHALL an answer to an ask that is not known here. When such words move something, each ask that may be meant SHALL stay.
 
@@ -147,7 +147,7 @@ When the person's words put an item off to a day that they name, the item SHALL 
 
 Such words are no answer when the person types them on the item itself either: the item SHALL stay open, and the agent SHALL get them behind the number of the item.
 
-Of several days for one item the one that was written last SHALL count. An answer to the item SHALL take the day away, `Not now` SHALL leave it as it is, and "later" without a day SHALL leave the day as it is and keep the item for the person's own next words. Neither the agent's closing words nor the word rules SHALL close a moved item, also when the agent is done before the plan has read the words. A newer ask of the agent for the same SHALL take its place.
+Of several days for one item the one that was written last SHALL count. An answer to the item SHALL take the day away, `Not now` SHALL leave it as it is, and "later" without a day SHALL leave the day as it is and keep the item for the person's own next words. Neither the agent's closing words nor the word rules SHALL close a moved item, also when the agent is done before the plan has read the words. A newer request for all the open items SHALL take its place, except that a reminder leaves it in place and a repeat before the agent reads the reply keeps the day.
 
 A day SHALL count only when the calendar has it, when it is no earlier than the words and no more than a year after them, and when the words that move the item stand in the message and name that day: by its date, its weekday, or its distance, as in "tomorrow" or "in two weeks". Words in letters that Dusk cannot check SHALL count as the plan reads them. When the words name no day or another one, the item SHALL stay open without a new day. Without a plan an exact date in a line with the item's number SHALL count, and any other wording SHALL leave the item open as it was. Words that never reach the agent SHALL move nothing.
 
@@ -208,6 +208,13 @@ A card that the words closed SHALL stay in the window where the person is still 
 When the agent repeats a settled item in a message that it wrote before it had read the person's answer, that item SHALL stay closed. What it asks for the first time in that message SHALL be open, whatever the person had written before: words settle nothing that is newer than they are. An ask is there once its message is finished. Words that the person changes while they wait in T3's queue are from when they changed them.
 
 A settled item SHALL come back when the agent asks for it again after it had read the answer, and when the answer never reaches the agent, because it was taken out of T3's queue or failed there.
+
+When the agent repeats every open point before reading a partial answer or a change of day, Dusk SHALL match the points by their words, even in a different order or without an answered point. On this computer and on a linked machine, the open list SHALL keep each answer and day with its point. Only a new point SHALL trigger another alert, once. A separate plain question from a turn another agent started SHALL keep its own card.
+
+#### Scenario: The agent changes the order
+- **WHEN** the person answers the first of three points and moves the second to Tuesday, and before reading that reply the agent lists them in reverse order
+- **THEN** one list shows the first point as answered in its new position and the second under Tuesday, without another alert, also after a restart
+- **AND** if the repeat adds a fourth point, only that point brings a new alert
 
 #### Scenario: The agent was at work
 - **WHEN** the person's words wait in T3's queue, and the agent ends its run with the same five items

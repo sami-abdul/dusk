@@ -5,19 +5,19 @@ How Dusk puts the inbox in order in the background: fixed rules first, and one o
 
 ## Requirements
 
-### Requirement: Tidying Always Runs on a Subscription
-Background tidying SHALL always be set to one T3 subscription, and Dusk SHALL offer no rules-only choice in setup, Settings or the API. On every pass the fixed rules SHALL run first, and the subscription SHALL be asked only about the cases the rules leave unclear. A stored rules-only choice SHALL load as no choice.
+### Requirement: Tidying Runs the Fixed Rules First
+On every pass Dusk SHALL run the fixed rules first. Setup SHALL let the person go on without a plan. Until the person picks a plan, tidying SHALL run only the fixed rules. After a pick, tidying SHALL ask a plan only about cases the rules leave unclear. A rules-only choice from an earlier build SHALL count as no choice, not an explicit refusal.
 
 #### Scenario: Old rules-only record
 - **WHEN** a setup record saved by an earlier build holds a rules-only choice
-- **THEN** it loads with no maintenance choice, and the planner picks a subscription
+- **THEN** Dusk loads no pick from that record and asks the person to choose when a plan is available
 
 #### Scenario: Rules run first
 - **WHEN** a tidying pass runs
 - **THEN** the fixed rules close what they can before any subscription is asked
 
 ### Requirement: Quota and Health From T3
-Dusk SHALL read each subscription's quota and health from the paired local T3: the provider's status and sign-in state, and the `usedPercent` of each `usageLimits` window in `server.getConfig`. The kit's usage readings SHALL be used only for a provider T3 gave no windows for. A subscription whose numbers Dusk cannot see SHALL NOT be called out of room, and when T3 says why it has no numbers, Dusk SHALL say so in plain words. While T3 does not answer, its last answer SHALL stand in for it, without the usage windows that have reset since, and the Needs You card SHALL NOT name how much was left then.
+Dusk SHALL read each subscription's quota and health from the paired local T3: the provider's status and sign-in state, and the `usedPercent` of each `usageLimits` window in `server.getConfig`. The kit's usage readings SHALL be used only for a provider T3 gave no windows for. A subscription whose numbers Dusk cannot see SHALL NOT be called out of room, and when T3 says why it has no numbers, Dusk SHALL say so in plain words. While T3 does not answer, its last answer SHALL stand in for it, keeping the price those windows established but dropping stale usage readings, and the Needs You card SHALL NOT name how much was left then.
 
 #### Scenario: Host without the kit
 - **WHEN** T3 reports a signed-in provider with a weekly window at 40% used and the kit has no readings
@@ -28,19 +28,48 @@ Dusk SHALL read each subscription's quota and health from the paired local T3: t
 - **THEN** the plan says T3 needs usage access instead of "Quota unknown", and it can still be picked
 
 #### Scenario: T3 offline since a plan ran out
-- **WHEN** T3 said that a plan is out of room until 12:00 and does not answer any more
-- **THEN** tidying uses another plan until 12:00, and after that the plan can run again
+- **WHEN** T3 said that the picked plan is out of room until 12:00 and a fixed-price plan has room, then stops answering
+- **THEN** tidying uses the fixed-price plan until 12:00, and after that the plan can run again
 
 #### Scenario: No numbers at all
 - **WHEN** neither T3 nor the kit gives numbers for any plan
 - **THEN** setup lists the plans with that reason, marks none Recommended, and never says no subscription has room
 
 ### Requirement: Pick, Move On, Then Ask
-Dusk SHALL pick no subscription for the person, and SHALL send no stored conversation to any subscription until the person has picked one. When the chosen subscription cannot serve, tidying SHALL use the next one with room for that pass. When none can serve, the fixed rules SHALL still run and Dusk SHALL raise one Needs You card, which closes once a subscription can serve again. An install with no subscription set SHALL NOT get one saved for it: Dusk SHALL raise one Needs You card that names the subscription with the most room and says tidying sends the text of waiting conversations to it, Settings SHALL list that subscription first, and until the person picks only the fixed rules SHALL run.
+Dusk SHALL pick no subscription for the person, and SHALL send no stored conversation to any subscription until the person has picked one. When the chosen subscription cannot serve, tidying SHALL use the next fixed-price plan with room for that pass. When neither the pick nor a fixed-price replacement can serve, the fixed rules SHALL still run. Once T3 finishes checking, Dusk SHALL raise one Needs You card, which closes when the pick or a fixed-price replacement can serve again. When nobody has picked a plan, Dusk SHALL save nothing and run only the fixed rules. Unless the person has explicitly declined a plan, Dusk SHALL ask for a choice as follows. If a fixed-price plan can run, the pick card SHALL name the first such plan in Settings and say tidying sends the text of waiting conversations to it. When only plans that may charge by use can run, Dusk SHALL explain why it waits for a pick instead of suggesting one.
+
+Dusk SHALL treat a plan as fixed-price only when its sign-in says so or, if unclear, a session or weekly limit covers the whole plan. A sign-in billed by use SHALL override any limit. Setup and Settings SHALL list runnable fixed-price plans before other runnable plans, mark only fixed-price plans as Recommended and label only checked plans without fixed-price evidence "May be billed by use". When T3 says nothing about a runnable plan and the kit has no reading, Dusk SHALL leave its price unknown, never switch to it and explain the missing information if the picked plan fails. If no fixed-price plan can run and the person has neither picked nor declined a plan, Dusk SHALL ask for a first pick without a suggestion.
+
+Dusk SHALL treat a custom destination as billed by use even on a subscription, and an unverified destination or sign-in as unknown. Before each send after an automatic move, Dusk SHALL check the replacement against the last list from T3 and stop if it no longer qualifies. A manual pick still runs while T3 starts.
+
+#### Scenario: Explicitly going on without a plan
+- **WHEN** the person chooses "Go on without a plan" and finishes setup
+- **THEN** Dusk SHALL clear any plan now in use for this profile, including one saved by a finish whose reply was lost. It SHALL ask no model and show no plan request, including after restart or a scheduled run. Settings still offers the plans
+
+#### Scenario: Skip after going on without a plan
+- **WHEN** the person chooses "Go on without a plan" and skips a later step
+- **THEN** Dusk SHALL remember the refusal and show no plan request, including after a scheduled run and restart
+
+#### Scenario: Tidying after an explicit no
+- **WHEN** the person declines a plan and presses "Tidy now" while T3 checks a plan or offers only one that may charge by use
+- **THEN** Dusk SHALL close any open plan request and raise neither "Pick a plan for tidying" nor "Give tidying a plan". It SHALL say "Tidying has no plan yet" and "It can find more once you pick one."
+
+#### Scenario: Only a plan billed by use is left
+- **WHEN** the picked plan runs out and the remaining plan may charge by use
+- **THEN** the fixed rules still run, no plan receives a question and Give tidying a plan explains why Dusk waits for a pick
+- **AND** the card closes when a fixed-price plan can run again
+
+#### Scenario: Picked by hand
+- **WHEN** the person picks a plan billed by use
+- **THEN** tidying uses it while it can and may move only to a fixed-price plan if it fails
+
+#### Scenario: T3 is still checking
+- **WHEN** T3 has yet to check the only alternative
+- **THEN** tidying waits without raising a card
 
 #### Scenario: Upgrade with no plan
-- **WHEN** an install upgrades with no tidying subscription saved
-- **THEN** nothing is saved, no model is asked, and one Needs You card names the subscription with the most room and says what tidying sends to it
+- **WHEN** an install upgrades with no tidying subscription saved and a fixed-price plan available
+- **THEN** nothing is saved, no model is asked, and one Needs You card names the first available fixed-price plan and says what tidying sends to it
 
 #### Scenario: The person picks
 - **WHEN** the person picks a subscription in Settings or setup
@@ -48,11 +77,11 @@ Dusk SHALL pick no subscription for the person, and SHALL send no stored convers
 
 #### Scenario: Chosen plan runs out
 - **WHEN** the chosen subscription's window reaches 100%
-- **THEN** the next pass uses another subscription with room and Settings says so
+- **THEN** the next pass uses another fixed-price plan with room and Settings says so
 
 #### Scenario: Chosen plan turned off
 - **WHEN** the person turns the chosen subscription off in T3
-- **THEN** the next pass uses another subscription with room, and Settings says that the chosen one is turned off in T3
+- **THEN** the next pass uses another fixed-price plan with room, and Settings says that the chosen one is turned off in T3
 
 #### Scenario: No models named for the chosen plan
 - **WHEN** the chosen plan is off or signed out in T3, and T3 then names no models for it
@@ -63,7 +92,7 @@ Dusk SHALL pick no subscription for the person, and SHALL send no stored convers
 - **THEN** one Needs You card says that none of the plans can tidy right now, with the reason for each, and it closes when one can serve again
 
 #### Scenario: First plan appears later
-- **WHEN** setup finished without a plan because T3 had none, and one appears in T3
+- **WHEN** setup finished without a plan because T3 had none, and a fixed-price plan appears in T3
 - **THEN** the next pass raises the pick card and sends nothing
 
 ### Requirement: Tidying Keeps to the Bound T3 Profile
@@ -74,7 +103,7 @@ While the T3 data folder belongs to another profile than the one this Dusk is bo
 - **THEN** a tidying pass runs only the fixed rules, no provider command starts, and Settings shows the profile message
 
 ### Requirement: One Send Check Before Every Model Call
-Every model call SHALL pass one check right before its process starts, after all preparation, and again before each batch. A call SHALL go out only when the plan is the person's current recorded pick, or a move from that pick to another of their plans, the pick was recorded under the T3 profile on disk now, the T3 folder is still this inbox's profile when read again after preparation, the run has not been stopped, and every conversation, card or check in the prompt is still stored and still waiting. Otherwise nothing SHALL start and the run SHALL end quietly with a plain reason. Setup SHALL record a pick only when the person pressed the tidying step's button while the plan's name and the sentence on what tidying sends were on screen. Wherever a plan is picked or offered, Dusk SHALL say that tidying sends open asks, failed checks and conversations that wait for the person, each message with its sender, channel, subject and day, to the plan picked, and to another of the person's plans when that one can't run.
+Every model call SHALL pass one check right before its process starts, after all preparation, and again before each batch. A call SHALL go out only when the plan is the person's current recorded pick, or a move from that pick to another of their plans known to have a fixed price, the pick was recorded under the T3 profile on disk now, the T3 folder is still this inbox's profile when read again after preparation, the run has not been stopped, and every conversation, card or check in the prompt is still stored and still waiting. Otherwise nothing SHALL start and the run SHALL end quietly with a plain reason. Setup SHALL record a pick only when the person pressed the tidying step's button while the plan's name and the sentence on what tidying sends were on screen. Wherever a plan is picked or offered, Dusk SHALL say that tidying sends open asks, failed checks and conversations that wait for the person, each message with its sender, channel, subject and day, to the plan picked. It SHALL say that only a fixed-price plan can take its place.
 
 #### Scenario: Plan changed during a run
 - **WHEN** the person picks another plan while a run is in progress
@@ -97,8 +126,13 @@ Every model call SHALL pass one check right before its process starts, after all
 - **THEN** the tidying step lists the plans, picks none, and records nothing until its button is pressed
 
 #### Scenario: Card picked, button not pressed
-- **WHEN** the person picks a plan's card and leaves setup without pressing the button
-- **THEN** setup records no pick, and Needs You asks after setup
+- **WHEN** the person picks a plan's card and leaves setup without pressing either button
+- **THEN** setup records no pick. Only an explicit choice to go without a plan silences the reminder
+
+#### Scenario: What the person reads before picking a plan
+- **WHEN** setup, Settings or the Needs You card offers a plan
+- **THEN** the disclosure says "When it can't run, another of your plans gets them, but only one with a fixed price."
+- **AND** an existing card shows the same sentence after upgrade without reopening a closed card
 
 ### Requirement: Setup And Settings Ask The Same Way
 Settings, General SHALL ask for the tidying plan with the same sentence, cards, "Change model", sentence on what tidying sends, and button as setup's tidying step. The plan in use SHALL be picked and marked as in use. A change SHALL be saved only by the button, which names the plan, together with the T3 profile its list was read under. A plan in use that no card shows SHALL be named as missing in words, and stays until the person picks another. A list that could not be read again SHALL keep its cards and say so. When a change could not be saved, the note about it and its Retry SHALL stay in sight at the top of the window for as long as the person is below the place where it stands on the page.
@@ -109,7 +143,7 @@ Settings, General SHALL ask for the tidying plan with the same sentence, cards, 
 
 #### Scenario: No plan yet
 - **WHEN** no plan is recorded and the person opens Settings from the Needs You card
-- **THEN** the cards are in view, none is picked, and the plan with the most room is marked Recommended
+- **THEN** the cards are in view and none is picked. With at least two cards, only the first plan in tidying order can say Recommended, and only if it can run, has a fixed price and shows its room
 
 #### Scenario: Setting without a thinking level
 - **WHEN** the plan in use was saved without a thinking level
@@ -151,7 +185,7 @@ T3 has a Codex and a Claude plan without any settings of the person's, and names
 - **THEN** "Change model" does not offer it for tidying
 
 ### Requirement: Setup Consent Names The Picked Plan
-The tidying step SHALL show the sentence on what tidying sends in its fixed foot, above the button that names the picked plan, so both are on screen whenever the button is pressed, and SHALL show the sentence once. Pressing the button SHALL store consent as the plan on screen and the T3 profile the scan read it under. Picking a card alone SHALL store nothing. Finishing setup SHALL record the pick only while that plan is still the saved plan and that profile is still the one on disk. Consent stored as a bare true or false SHALL count as none. When setup finishes without a pick, Dusk SHALL raise the Needs You card at once when a plan can be named, and the card SHALL name the Settings tab that holds the picker by the name that tab shows.
+The tidying step SHALL show the sentence on what tidying sends in its fixed foot, above the button that names the picked plan, so both are on screen whenever the button is pressed, and SHALL show the sentence once. Pressing the button SHALL store consent as the plan on screen and the T3 profile the scan read it under. Picking a card alone SHALL store nothing. Finishing setup SHALL record the pick only while that plan is still the saved plan and that profile is still the one on disk. Consent stored as a bare true or false SHALL count as none. When setup finishes with no active plan and the person has neither picked nor declined one, Dusk SHALL ask for a choice as described in “Pick, Move On, Then Ask”. The pick card SHALL name the Settings tab that holds the picker. An explicit refusal SHALL silence both plan requests.
 
 #### Scenario: Many plans
 - **WHEN** T3 has ten plans and the person picks the last one
@@ -166,7 +200,7 @@ The tidying step SHALL show the sentence on what tidying sends in its fixed foot
 - **THEN** that consent counts for neither plan
 
 #### Scenario: Setup finishes without a pick
-- **WHEN** the person finishes setup with no plan agreed to
+- **WHEN** the person finishes setup with no active plan, has neither picked nor declined one and a fixed-price plan can run
 - **THEN** the pick card appears in Needs You right away and names Settings, then General
 
 #### Scenario: Enter while the foot is off screen
@@ -205,7 +239,7 @@ The tidying step SHALL show the sentence on what tidying sends in its fixed foot
 What a person reads about tidying in Settings, in Needs You and in the list of runs SHALL NOT mention the rules that run without a plan. While no plan is picked, it SHALL say that tidying waits for the pick and sends nothing until then. While no plan can serve, it SHALL say so with the reason for each plan. What an earlier version stored in other words, a note, a run, the reason why one failed or a card, SHALL be shown in today's words, and a card that a person closed SHALL stay closed. A run that failed or ended early SHALL say why in plain words, with the plan and the program it runs on, and nothing about providers, subscriptions or structured responses. A run that failed because of this computer SHALL NOT send the person to T3 or to another plan.
 
 #### Scenario: No plan picked
-- **WHEN** no plan is picked and one could tidy
+- **WHEN** the person has neither picked nor declined a plan and a fixed-price plan could tidy
 - **THEN** Settings and the Needs You card both say "Tidying waits for you to pick a plan. It sends nothing until you do."
 
 #### Scenario: No plan can serve
@@ -213,7 +247,7 @@ What a person reads about tidying in Settings, in Needs You and in the list of r
 - **THEN** Settings says that none of the plans can tidy right now, and the Needs You card names both plans with their reasons
 
 #### Scenario: A plan can serve again
-- **WHEN** one of those plans has room again
+- **WHEN** the picked plan or a fixed-price replacement can run again
 - **THEN** the card closes and the note goes away
 
 #### Scenario: A run gets no answer
@@ -258,7 +292,7 @@ Until the person picks a model, a plan SHALL start with one model on medium effo
 ### Requirement: Room Is That of the Model on the Card
 The room a card shows, and whether tidying can run on that plan, SHALL go by the limits that count for the model on the card: those of the plan as a whole, and the week that T3 counts for this model alone. A used-up week of another model SHALL NOT count, nor SHALL a limit on spending beside the plan while the plan has limits of its own. A limit that has reset since T3 read it SHALL count as unused.
 
-While the model a plan starts with has no room and another model of the plan has some, the plan SHALL start with that other one, the next in T3's list first. A model picked under "Change model" SHALL show its own room at once. When only that model is out of room, the card SHALL say so, and SHALL NOT call the plan out of room. When no other plan can tidy meanwhile, the card in Needs You SHALL say that another model of the plan has room and lead to where it is picked. A pick SHALL close that card at once.
+While the model a plan starts with has no room and another model of the plan has some, the plan SHALL start with that other one, the next in T3's list first. A model picked under "Change model" SHALL show its own room at once. When only that model is out of room, the card SHALL say so, and SHALL NOT call the plan out of room. When no other fixed-price plan can tidy meanwhile, the card in Needs You SHALL say that another model of the plan has room and lead to where it is picked. A pick SHALL close that card at once.
 
 Health SHALL go by the same limits. The plan picked for tidying is out of room there only while the model picked has none, and the button then says "Pick another model". A plan in Health's list SHALL show what is left of the plan as a whole, and SHALL say when some of its models have less.
 
@@ -272,7 +306,7 @@ Health SHALL go by the same limits. The plan picked for tidying is out of room t
 
 #### Scenario: The picked model is out of room
 - **WHEN** the person picks Claude Fable 5.2 under "Change model" and its week is used up until Sunday
-- **THEN** the card says "This model is out of room" and when it has room again, and tidying uses another of the person's plans until then
+- **THEN** the card says "This model is out of room" and when it has room again, and tidying uses another fixed-price plan with room until then or waits if none can run
 
 #### Scenario: Health while another model's week is full
 - **WHEN** tidying runs on Claude Opus 5.6, 45% of the plan's week is used and the week for Fable is used up
@@ -305,7 +339,7 @@ Dusk SHALL give a question to a plan's program in a form that every program pass
 ### Requirement: Every Plan Is In The List
 Every plan that is on in T3 SHALL be in the list where the person picks the plan for tidying. A plan that tidying can use SHALL have a card. Any other SHALL stand in a row below the cards, with its logo, its name, the reason in a few words, and what to do when something helps. A row SHALL NOT be pickable. Without any card, the rows SHALL also name the Claude, Codex and Antigravity plans that are turned off in T3 or whose program T3 cannot find, and the text above them SHALL say that none of the plans can tidy yet. It SHALL say that there is no plan to pick only when T3 names none at all.
 
-While the plan the person picked stands in such a row, Dusk SHALL say that it cannot tidy, and SHALL NOT say that it is gone from T3. Tidying SHALL use another plan that can run, or raise the Needs You card with the reason when none can. The list SHALL hold no email address, no folder and no value of a variable.
+While the plan the person picked stands in such a row, Dusk SHALL say that it cannot tidy, and SHALL NOT say that it is gone from T3. Tidying SHALL use another fixed-price plan that can run, or raise the Needs You card with the reason when none can. The list SHALL hold no email address, no folder and no value of a variable.
 
 #### Scenario: Only T3 is signed in
 - **WHEN** the only plan in T3 is a ChatGPT account connected in T3 itself
@@ -324,7 +358,7 @@ While the plan the person picked stands in such a row, Dusk SHALL say that it ca
 - **THEN** setup and Settings name that plan with the reason, and do not say "No plan to pick yet"
 
 #### Scenario: Picked plan cannot tidy any more
-- **WHEN** tidying runs on "Studio Max" and Dusk no longer finds its program, while another plan has room
+- **WHEN** tidying runs on "Studio Max" and Dusk no longer finds its program, while another fixed-price plan has room
 - **THEN** the next pass uses the other plan, and Settings says that "Studio Max" cannot tidy, with the reason in its row
 
 #### Scenario: T3 is silent
@@ -524,7 +558,7 @@ A call that failed and an answer that could not be used SHALL hold only for the 
 - **THEN** the picked plan is asked about the same messages
 
 ### Requirement: No T3 Is No Missing Plan
-Tidying runs on a plan of T3 on the computer that Dusk runs on. While no T3 was ever set up there, that is no fault: no card, no alert, no notice and no page SHALL ask the person to pick a plan. Settings SHALL say in the place of the plans that they come from T3 on this computer, and that a plan on another computer cannot tidy here. When the person comes back to that window, the list SHALL be read again. As soon as T3 names a plan with room, tidying SHALL ask for the pick as it does for everybody.
+When tidying uses a plan, it SHALL use one from T3 on this computer. While no T3 was ever set up there, that is no fault: no card, no alert, no notice and no page SHALL ask the person to pick a plan. Settings SHALL say in the place of the plans that they come from T3 on this computer, and that a plan on another computer cannot tidy here. When the person comes back to that window, the list SHALL be read again. When T3 first offers a plan, Dusk SHALL ask for a pick only if the person has neither picked nor declined one.
 
 #### Scenario: Settings without T3
 - **WHEN** somebody without T3 opens the tidying settings
@@ -540,7 +574,7 @@ Tidying runs on a plan of T3 on the computer that Dusk runs on. While no T3 was 
 - **THEN** the notice says what was tidied, and nothing of a plan
 
 #### Scenario: T3 comes later
-- **WHEN** T3 is connected on this computer after setup and has a plan with room
+- **WHEN** the person connects T3 here after setup without picking or declining a plan and T3 offers a fixed-price plan with room
 - **THEN** the card that asks for a plan appears
 
 #### Scenario: T3 was here before

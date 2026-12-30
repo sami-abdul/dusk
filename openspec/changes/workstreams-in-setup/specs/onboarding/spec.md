@@ -1,14 +1,14 @@
 ## ADDED Requirements
 
 ### Requirement: The Plan Comes Before The Work
-Setup SHALL show its screens in this order: the sample inbox, T3, the plan for tidying, the tools, the person's work, then alerts and phone. No screen after the plan SHALL open before the person picked a plan or went on without one where there was none to pick. The plans SHALL be read as soon as this device's T3 is connected, or once the person goes on without it.
+Setup SHALL show its screens in this order: the sample inbox, T3, the plan for tidying, the tools, the person's work, then alerts and phone. When setup shows the plan step, it SHALL wait for the person to confirm a pick, keep the current plan or go on without one, even when plans are available. Without T3 it SHALL skip that step. The plans SHALL be read as soon as this device's T3 is connected, or once the person goes on without it.
 
 #### Scenario: First run
 - **WHEN** the person connects their T3 and goes on
 - **THEN** the next screen asks for the plan, and the tools and the work come after it
 
 #### Scenario: A later screen without a plan
-- **WHEN** plans are listed, none is picked, and the person presses the marker of the tools, the work or the alerts
+- **WHEN** plans are listed, the person has given no answer on that step and presses the marker of the tools, the work or the alerts
 - **THEN** nothing opens and nothing is recorded
 
 ### Requirement: A Half Done Setup Continues On A Fitting Screen

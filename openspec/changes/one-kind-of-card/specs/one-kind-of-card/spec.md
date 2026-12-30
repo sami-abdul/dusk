@@ -97,7 +97,7 @@ A card SHALL open with the conversation of its thread and with its ask marked, w
 - **THEN** the card shows the path and the machine that has it, and no file of this computer
 
 ### Requirement: What a Person Does to a Card Stays
-Done, Snooze, Later, Hide, Priority and Undo SHALL work on every card, alone and with Select, whatever machine it came from and whether that machine can be reached. News from the machine about the same ask SHALL NOT undo them. A new ask on the thread SHALL show.
+Done, Snooze, Later, Hide, Priority and Undo SHALL work on every card, alone and with Select, whatever machine it came from and whether that machine can be reached. News from the machine about the same ask SHALL NOT undo them. A new ask on the thread SHALL show. A plain question from a turn another agent began SHALL stand beside an ordinary question, even with the same words, unless the report identifies it as a reminder of the waiting question. A reminder SHALL keep the waiting card and send no second alert.
 
 #### Scenario: Done on a linked card
 - **WHEN** a person marks a linked card done and the machine sends the same ask again, also after a restart
@@ -108,11 +108,11 @@ Done, Snooze, Later, Hide, Priority and Undo SHALL work on every card, alone and
 - **THEN** each card is back as it was
 
 #### Scenario: Snoozed card and a repeated question
-- **WHEN** a person snoozes a linked card and the agent then asks the same question in a new message
+- **WHEN** a person snoozes a linked card and the agent repeats the same request in closing lines
 - **THEN** there is one card, still snoozed
 
 #### Scenario: Hidden card and a repeated question
-- **WHEN** a person hides a linked card, the agent asks the same question in a new message, and the person presses Undo or Reopen
+- **WHEN** a person hides a linked card, the agent repeats the same request in closing lines, and the person presses Undo or Reopen
 - **THEN** the card is back, stays on the list, and its answer goes to the question that is open now
 
 #### Scenario: New question
@@ -131,12 +131,16 @@ An answer given in Dusk SHALL go to the thread and the ask the card shows, over 
 - **THEN** the second press is refused because an answer is on its way, and T3 holds one message
 
 #### Scenario: Same question again before the answer is written down
-- **WHEN** an answer went out, and the agent asks the same question again before Dusk has written the answer down
+- **WHEN** the agent reads the answer and asks the same question again before Dusk has written the answer down
 - **THEN** the card opens again with the new question, on every machine
 
 #### Scenario: Ask changed meanwhile
-- **WHEN** the thread asked something newer before the answer left
+- **WHEN** a newer ask replaced the one on the card before the answer left
 - **THEN** nothing is sent, the card says that the ask changed, and the typed text stays
+
+#### Scenario: Another question alongside the first
+- **WHEN** a turn another agent started adds a different plain question before the answer leaves
+- **THEN** the answer can still go to the first question and leaves the second open
 
 #### Scenario: Machine asleep
 - **WHEN** a person answers a card whose machine cannot be reached
