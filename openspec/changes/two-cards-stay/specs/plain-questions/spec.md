@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Independent questions survive both readers
-The ordinary question and the additional question from a turn another agent began SHALL remain separate when the history reader checks old cards or when Dusk checks for duplicates. The additional question SHALL NOT close or take over the ordinary one.
+The ordinary question and the additional question from a turn another agent began SHALL remain separate when the history reader checks old cards, when Dusk checks for duplicates or when a plan finds the question on a later card. The additional question SHALL NOT close or take over the ordinary one.
 
 #### Scenario: A report follows an unanswered question
 - **WHEN** a report asks a different question, the readers check the thread again and another report asks a third question
