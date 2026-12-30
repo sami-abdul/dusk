@@ -21,6 +21,7 @@ export interface RawMsgRow {
 }
 
 export interface RawCollectedMsgRow extends RawMsgRow {
+  run_started_at?: string | null;
   run_id?: string | null;
   is_streaming?: number;
   msg_started_at?: string | null;

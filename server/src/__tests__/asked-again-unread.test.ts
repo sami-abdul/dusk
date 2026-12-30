@@ -8,6 +8,7 @@ import { extractDecisionProgress } from '../services/decisions.js';
 import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import type { InboxCard } from '../types.js';
 import { dayIn, LAST, TUESDAY } from './fixtures/answers.js';
+import { changedLists, checkLater, checkRepeat, movedTo, original, queuedReply, repeats } from './fixtures/repeated-questions.js';
 import { createHarness } from './fixtures/inbox-harness.js';
 
 vi.mock('../collectors/health.js', () => ({
@@ -21,19 +22,22 @@ vi.mock('../collectors/trackers.js', () => ({
   collectPlaneTrackers: vi.fn(async () => ({ items: [], error: null })),
 }));
 /** The cards that rang, by what they are called for an alert. */
-const rang = vi.hoisted(() => ({ keys: new Set<string>(), titles: [] as string[] }));
-vi.mock('../services/push.js', () => ({
-  PushService: class {
+const rang = vi.hoisted(() => ({ keys: new Set<string>(), titles: [] as string[], asks: [] as (string | null)[] }));
+vi.mock('../services/push.js', async (original) => {
+  const { pushKey } = await original<typeof import('../services/push.js')>();
+  class PushService {
     getPublicKey() { return null; }
-    wouldNotify(card: { fingerprint: string }) { return !rang.keys.has(card.fingerprint); }
-    async notifyForCard(card: { fingerprint: string; title: string }) {
-      if (rang.keys.has(card.fingerprint)) return false;
-      rang.keys.add(card.fingerprint);
+    wouldNotify(card: InboxCard) { return !rang.keys.has(pushKey(card)); }
+    async notifyForCard(card: InboxCard) {
+      if (rang.keys.has(pushKey(card))) return false;
+      rang.keys.add(pushKey(card));
       rang.titles.push(card.title);
+      rang.asks.push(card.askMessageId ?? null);
       return true;
     }
-  },
-}));
+  }
+  return { pushKey, PushService };
+});
 
 /** Dusk as it was when it showed a list below "Needs operator:" as one question. */
 const older = vi.hoisted(() => ({ is: false, stops: false }));
@@ -229,6 +233,7 @@ beforeEach(async () => {
   runs.clear();
   rang.keys.clear();
   rang.titles = [];
+  rang.asks = [];
   t3 = createHarness();
   t3.seedThread('th-1');
 });
@@ -692,6 +697,112 @@ describe('what the agent asks in passing, while it goes on or once it is done', 
 });
 
 describe('an item that the person moves to another day', { timeout: 60_000 }, () => {
+  const waitingReply = async () => {
+    await start(original, { reads: false });
+    vi.spyOn(server.sync, 'weighAgain').mockImplementation(() => {});
+    const { run } = await sends('Look at the lights too.', { by: 'agent' });
+    const waiting = await sends(queuedReply, { waits: true });
+    await sync();
+    expect(open()[0].items[1].needed?.day).toBe(movedTo);
+    return { run, waiting };
+  };
+
+  it.each(changedLists)('stays in Later after a repeat with $name until the day comes', async ({ second }) => {
+    const { run } = await waitingReply();
+    const id = await agent.asks(run, second);
+    await sync();
+    const [card] = open();
+    expect(card.askMessageId).toBe(id);
+    expect(card.items.map((item) => item.ask)).toEqual(second);
+    const was = rang.asks.length;
+    const res = await server.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/status`,
+      payload: { status: 'snoozed', snoozedUntil: '2099-01-01T00:00:00.000Z' } });
+    expect(res.statusCode).toBe(200);
+    await sync();
+    checkLater(server.store, card, 'snoozed');
+    await server.app.close();
+    await opens({ reads: false });
+    checkLater(server.store, card, 'snoozed');
+    expect.soft(rang.asks.slice(was)).toEqual([]);
+    server.store.updateCardStatus(card.id, 'snoozed', { snoozedUntil: new Date(Date.now() - 1000).toISOString() });
+    await sync();
+    checkLater(server.store, card, 'open');
+  });
+
+  it('opens and rings again after the agent reads the reply, even if the person closed the card', async () => {
+    const { run, waiting } = await waitingReply();
+    await sets(open()[0], 'done');
+    const was = rang.asks.length;
+    await agent.done(run);
+    await queue.begins(waiting);
+    const fresh = await agent.asks(waiting.run, original);
+    await sync();
+    expect(shown()).toEqual([{ open: original, settled: {} }]);
+    expect(open()[0].items[1].needed).toBeFalsy();
+    expect(rang.asks.slice(was)).toEqual([fresh]);
+  });
+
+  it.each(['queued', 'read'])('keeps a changed repeat that already has its own card on upgrade, reply %s', async (when) => {
+    const { run, waiting } = await waitingReply();
+    // The earlier reader gave the repeat its own card even though the first one had a day.
+    const before = vi.spyOn(server.sync.answers!, 'isPutOff').mockReturnValue(false);
+    const second = [...original].reverse();
+    const id = await agent.asks(run, second);
+    await sync();
+    if (when === 'read') {
+      await queue.begins(waiting);
+      await agent.ends(waiting.run, 'I go on with the stand.');
+      await sync();
+    }
+    expect(open().map((card) => card.askMessageId)).toEqual([id]);
+    const saved = open()[0].id;
+    const was = rang.asks.length;
+    before.mockRestore();
+    await server.app.close();
+    await opens({ reads: false });
+    expect(open().map((card) => card.id)).toEqual([saved]);
+    expect(shown()).toEqual([{ open: second.slice(0, 2), settled: { [original[0]]: 'Done.' } }]);
+    expect(open()[0].items[1].needed?.day).toBe(movedTo);
+    expect(rang.asks.slice(was)).toEqual([]);
+  });
+
+  it.each(repeats)('keeps a queued reply on the repeated items: $name, $when', async (row) => {
+    const { name, when, second, third, state } = row;
+    const { run, waiting } = await waitingReply();
+    if (state === 'done' || state === 'hidden') await sets(open()[0], state);
+    if (state === 'snoozed') {
+      const res = await server.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(open()[0].id)}/status`,
+        payload: { status: state, snoozedUntil: '2099-01-01T00:00:00.000Z' } });
+      expect(res.statusCode).toBe(200);
+    }
+    const was = rang.asks.length;
+    if (when === 'restart') await server.app.close();
+    let nextRun = run;
+    if (name === 'another turn while queued') {
+      await agent.ends(run, 'The lights are fine.');
+      nextRun = (await sends('Look at the doors too.', { by: 'agent' })).run;
+    }
+    const repeatId = await agent.asks(nextRun, second);
+    if (when === 'steps') await sync();
+    await queue.begins(waiting);
+    const latest = third.length ? await agent.asks(waiting.run, third) : await agent.ends(waiting.run, 'I go on with the stand.');
+    const approval = async (status: string) => {
+      t3.seedTurnItem('req-approve', 'th-1', 'approval_request', status, await now(),
+        { requestId: 'req-approve', title: 'Check the poster', detail: 'Allow the check' });
+      changed();
+    };
+    if (name === 'approval') await approval('waiting');
+    if (when === 'restart') await opens({ reads: false });
+    else await sync();
+    if (name === 'approval') {
+      expect(open().some((card) => card.kind === 'auth_grant')).toBe(true);
+      await approval('completed');
+      await sync();
+    }
+    const alerts = rang.asks.slice(was).filter(Boolean);
+    checkRepeat(row, all(), 'local', alerts, repeatId, latest);
+  });
+
   const TASKS = ['Call the bank about the new card', 'Sign the lease of the hall', 'Pay the deposit for the band'];
   const MOVED = ['1. Move to Tuesday next week.', '2. Move to Tuesday next week.', `3. Move to ${LAST}.`];
   /** The day of each item on the only card, as its row says it. */
@@ -912,6 +1023,57 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
     await opens();
     expect(shown()).toContainEqual({ open: [LABEL, BAND], settled: {} });
     expect(shown()).toContainEqual({ open: TASKS.slice(1), settled: { [TASKS[0]]: 'It is called.' } });
+  });
+
+  // The repeat was written before the agent saw the person's words. The next ask was written after it did.
+  const times = ['both together', 'while the agent finishes', 'after the repeat', 'when the queue starts', 'after both'] as const;
+  const cases = times.flatMap((when) => [false, true].flatMap((reads) =>
+    (['postponed', 'partly answered', 'untouched'] as const).map((state) => ({ when, reads, state }))));
+
+  it.each(cases)('reads the two asks $when, with the first $state and a plan available: $reads', async ({ when, reads, state }) => {
+    await start(TASKS, { reads });
+    // An answer normally schedules another read. Let this test choose exactly when it happens.
+    const again = vi.spyOn(server.sync, 'weighAgain').mockImplementation(() => {});
+    const look = async (at: typeof when) => {
+      if (when === at) expect((await server.sync.syncT3Fast({ force: true })).ran).toBe(true);
+    };
+    const { run } = await sends('Look at the lights too.', { by: 'agent' });
+    const later = reads ? MOVED[1] : `2. Move to ${LAST}.`;
+    const waiting = state === 'untouched' ? await sends('Check the doors too.', { by: 'agent', waits: true })
+      : await sends(state === 'postponed' ? later : `1. Done.\n${later}`, { waits: true });
+    await sync();
+    t3.seedMessage(next('m'), 'th-1', 'assistant', `Here is where it stands.\n\n${block(TASKS)}`, await now(), { runId: run });
+    await look('while the agent finishes');
+    setRun(run, { status: 'completed' }, await now());
+    await look('after the repeat');
+    await queue.begins(waiting);
+    await look('when the queue starts');
+    const newer = [TASKS[0], TASKS[2]];
+    await agent.asks(waiting.run, newer);
+    await look('after both');
+    again.mockRestore();
+    await sync();
+
+    const latest = { open: newer, settled: {} };
+    if (state === 'untouched') {
+      expect(shown()).toEqual([latest]);
+      return;
+    }
+    const earlier = state === 'postponed' ? { open: TASKS, settled: {} } : { open: TASKS.slice(1), settled: { [TASKS[0]]: 'Done.' } };
+    expect(shown()).toHaveLength(2);
+    expect(shown()).toEqual(expect.arrayContaining([earlier, latest]));
+    expect(days().find((card) => TASKS[1] in card)).toEqual({ ...NONE, [TASKS[1]]: reads ? TUESDAY : LAST });
+  });
+
+  it('leaves the old day behind when the agent had the reply before asking again', async () => {
+    await start(TASKS, { reads: false });
+    const { run } = await sends(`2. Move to ${LAST}.`);
+    await sync();
+    expect(days()).toEqual([{ ...NONE, [TASKS[1]]: LAST }]);
+    await agent.asks(run, TASKS);
+    await agent.asks((await sends('Check the doors too.', { by: 'agent' })).run, [HALL]);
+    await sync();
+    expect(shown()).toEqual([{ open: [HALL], settled: {} }]);
   });
 
   it.each([true, false].flatMap((reads) => [[reads, 'first'], [reads, 'second']] as const))(

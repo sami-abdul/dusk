@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { hashDecisionItem, type ClosedByWords, type StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { AnswerReader } from '../answers/reader.js';
 import { Store } from '../db.js';
+import { extractDecisionProgress } from '../services/decisions.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { EnvironmentAskStore } from '../t3-host/asks.js';
@@ -12,8 +14,9 @@ import { linkedSource } from '../t3-host/linked-source.js';
 import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import type { StreamEvent } from '../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
+import { changedLists, checkLater, checkRepeat, movedTo, original, queuedReply, repeats } from './fixtures/repeated-questions.js';
 import { plan, TUESDAY } from './fixtures/answers.js';
-import { anotherMachine, at, cleanup, cleanUp, database, dusk as server, listed, said, type Said } from './fixtures/linked-machine.js';
+import { anotherMachine, at, cleanup, NEEDS, cleanUp, database, dusk as server, listed, ownHistory, said, type Said } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
 
@@ -733,7 +736,7 @@ describe('An ask with a message to somebody among its items', () => {
 });
 
 describe('An ask that the person moves to another day', () => {
-  const POINTS = ['Answer the offer of the printer', 'Sign the lease', 'Book the stand at the fair'];
+  const POINTS = original;
   /** The day so many days after the thread began, as T3 and a card write it, and as a person does. */
   const day = (ahead: number) => new Date(Date.parse(at(0)) + ahead * 86_400_000).toISOString().slice(0, 10);
   /** The next Tuesday that is not tomorrow. */
@@ -955,6 +958,413 @@ describe('An ask that the person moves to another day', () => {
     };
     return { t3, d, sends };
   };
+
+  it('opens and rings again after the agent reads the reply, even if the person closed the card', async () => {
+    const { t3, d } = asking({ withPlan: false });
+    t3.begins('run-2', 15);
+    t3.queues('typed', queuedReply, 20, 'run-3');
+    await soon(() => expect(days(d)).toEqual([[2, movedTo]]));
+    d.move(d.card('ask-1')!.id, 'done');
+    const was = d.alerts.length;
+    t3.ends('done', 'Done.', 21, 'run-2');
+    t3.run({ id: 'run-3', status: 'running', startedAt: at(22) });
+    t3.lists();
+    t3.ends('ask-3', ASKS(...POINTS), 23);
+    expect(d.list()).toEqual([['ask-3', [1, 2, 3]]]);
+    expect(days(d)).toEqual([]);
+    expect(d.alerts.slice(was)).toEqual(['ask-3']);
+  });
+
+  it('keeps the moved item beside a newer question when the thread returns to the list', async () => {
+    const { d, t3 } = await beside([POINTS[0], POINTS[1]], { withPlan: false });
+    const before = [d.list().sort(), days(d)];
+    d.hears({ type: 'snapshot', threads: [] });
+    expect(d.list()).toEqual([]);
+    d.hears(t3.snapshot());
+    t3.shows();
+    expect([d.list().sort(), days(d)]).toEqual(before);
+  });
+
+  it.each(['steps', 'together', 'restart'])('keeps the open list when a repeat also asks for a closed list, %s', async (when) => {
+    const store = new Store(':memory:');
+    const { t3, d } = asking({ withPlan: false, store });
+    t3.begins('run-2', 15);
+    t3.queues('typed', queuedReply, 20, 'run-3');
+    await soon(() => expect(days(d)).toEqual([[2, movedTo]]));
+    const other = ['Pick a colour', 'Pick a size'];
+    t3.ends('ask-b', ASKS(...other), 21);
+    t3.begins('run-4', 22);
+    t3.queues(answerTo('ask-b'), `1. Move to ${movedTo}.`, 23, 'run-5');
+    await soon(() => expect(d.card('ask-b')?.items[0].needed?.day).toBe(movedTo));
+    d.move(d.card('ask-b')!.id, 'done');
+    const was = d.alerts.length;
+    if (when === 'restart') d.stop();
+    const go = () => t3.ends('ask-2', ASKS(...POINTS, ...other), 24);
+    if (when === 'steps') go();
+    else t3.away(go);
+    const now = when === 'restart' ? dusk(t3, { withPlan: false, store }) : d;
+    if (when === 'together') { t3.lists(); t3.shows(); }
+    expect(now.list()).toEqual([['ask-2', [2, 3, 4, 5]]]);
+    expect(now.card('ask-2')!.items[1].needed?.day).toBe(movedTo);
+    expect(now.alerts.slice(now === d ? was : 0)).toEqual(['ask-2']);
+  });
+
+  /** T3 on this computer, with or without its history reader. */
+  async function onThisComputer(talk: Thread, first: string, dbPath = database(), readers: Parameters<typeof server>[4] = {}) {
+    const t3 = await anotherMachine('studio');
+    const history = ownHistory();
+    let write = 0;
+    const hold = () => {
+      const [row] = talk.snapshot().threads;
+      t3.hold(row, [...talk.messages]);
+      t3.state.runs.set(talk.id, talk.runs.map((run) => ({ ...run })));
+      history.hold(row, talk.messages, talk.runs);
+      history.stores(++write * 5000);
+      return row;
+    };
+    hold();
+    if (first === 'history returns') history.breaks();
+    const config = first === 'link alone' ? { t3EnvironmentId: 'studio' } : history.config;
+    const d = await server(t3, dbPath, config, undefined, readers);
+    const heard = vi.spyOn(EnvironmentAggregator.prototype, 'update');
+    await d.sync.syncNow(true);
+    await d.environments.checkLocal();
+    await d.shows('New shop');
+    const both = async (messageId?: string) => {
+      const row = hold();
+      const send = async () => {
+        const update = t3.updated(row);
+        t3.send(update);
+        await soon(() => expect(heard).toHaveBeenCalledWith('studio', expect.objectContaining({
+          type: 'thread.updated', sequence: update.sequence,
+        })));
+        if (messageId) await soon(() => expect(heard.mock.calls.some(([, event]) =>
+          event.type === 'projection' && event.projection.messages.some((m) => m.id === messageId))).toBe(true));
+      };
+      if (first === 'local first') await d.sync.syncNow(true);
+      await send();
+      if (first !== 'local first') await d.sync.syncNow(true);
+    };
+    const cards = () => d.store.listCards('open').filter((one) => one.threadTitle === 'New shop');
+    return { t3, history, d, both, cards };
+  }
+
+  const monday = [1, 2, 3, 4, 5, 6, 7].map(day).find((date) => new Date(date).getUTCDay() === 1)!;
+  const plain = 'Should I remove the redirect?';
+  const orders = ['link alone', 'local first', 'link first'];
+
+  async function beforeReport(first: string, initial: 'list' | 'ordinary' | 'report') {
+    const list = initial === 'list';
+    const talk = thread();
+    talk.ends('ask-1', list ? ASKS(...POINTS) : initial === 'ordinary' ? plain : 'The page is ready.', 1);
+    const dbPath = database();
+    const seed = new Store(dbPath);
+    for (const key of ['done_rule_from', 'answers_read_since', 'agent_turns_quiet_before', 'plain_questions_quiet_before', 'discovery_start']) {
+      seed.setMeta(key, at(0));
+    }
+    seed.close();
+    const reads = plan();
+    const { d, both, cards } = await onThisComputer(talk, first, dbPath, list ? {} : { readAnswer: reads.readAnswer });
+    const start = (id: string, minute: number) => {
+      talk.says({ ...said(id, 'user', 'Check the page too.', minute), createdBy: 'agent', senderThreadId: 'lead', runId: id });
+      talk.run({ id, startedAt: at(minute), userMessageId: id });
+    };
+    // The thread can appear before the link delivers its first question and alert.
+    if (initial !== 'report') await soon(() => expect(d.alerts).toEqual([cards()[0]?.id]));
+    if (list) {
+      start('repeat', 4);
+      talk.queues(answerTo('ask-1'), queuedReply, 5, 'reply');
+      await both();
+      await soon(() => expect(cards()[0]?.items[1].needed?.day).toBe(movedTo));
+      talk.ends('ask-2', ASKS(...[...POINTS].reverse()), 7);
+      await both();
+      talk.run({ id: 'reply', status: 'running', startedAt: at(8) });
+      talk.ends('on', 'I noted the day.', 9);
+      await both();
+      await soon(() => expect(cards()[0]?.askMessageId).toBe('ask-2'));
+    }
+    const moveToMonday = async (ask: string, minute: number) => {
+      const id = answerTo(ask);
+      talk.says({ ...said(id, 'user', 'Wait until Monday.', minute), runId: 'reply' });
+      talk.run({ id: 'reply', userMessageId: id, startedAt: at(minute) });
+      talk.ends('on', 'I noted the day.', minute + 1);
+      await both();
+      await soon(() => expect(reads.asked).toHaveLength(1));
+      reads.says({}, { moved: { 1: { words: 'Wait until Monday', day: monday } } });
+      await soon(() => expect(cards()[0]?.items[0].needed?.day).toBe(monday));
+    };
+    return { d, talk, both, cards, moveToMonday, start };
+  }
+
+  function filePlainAtOnce() {
+    // The history reader never files a plain question. Let the link file it straight away.
+    const { askWaitMs } = READER_BOUNDS;
+    Object.assign(READER_BOUNDS, { askWaitMs: 0 });
+    cleanup.push(() => { Object.assign(READER_BOUNDS, { askWaitMs }); });
+  }
+
+  async function withReport(first: string, list: boolean) {
+    const { d, talk, both, cards, moveToMonday, start } = await beforeReport(first, list ? 'list' : 'report');
+    filePlainAtOnce();
+    start('report', 10);
+    talk.ends('plain', plain, 11);
+    await both();
+    await soon(() => expect(cards().some((card) => card.askMessageId === 'plain')).toBe(true));
+    expect(new EnvironmentAskStore(d.store.db).get('@studio/shop/plain')?.content.agentTurn).toBe(true);
+    return { d, talk, both, cards, moveToMonday };
+  }
+
+  it.each(orders.flatMap((first) => [false, true].map((another) => ({ first, another }))))(
+    'keeps Monday after a Still open reminder, $first, later question: $another', async ({ first, another }) => {
+      filePlainAtOnce();
+      const { d, talk, both, cards, moveToMonday, start } = await beforeReport(first, 'ordinary');
+      await soon(() => expect(cards()[0]?.askMessageId).toBe('ask-1'));
+      const [card] = cards();
+      await moveToMonday('ask-1', 3);
+      start('report', 6);
+      talk.ends('reminder', 'Still open: ' + plain, 7);
+      await both();
+      await soon(() => expect(d.asks()['shop/reminder']).toBe('repeated_question'));
+      expect(cards().map((one) => one.id)).toEqual([card.id]);
+      expect(d.alerts).toEqual([card.id]);
+      if (another) {
+        talk.says({ ...said('check', 'user', 'Check the lights.', 8), scheduledTaskId: 'lights', runId: 'next' });
+        talk.run({ id: 'next', startedAt: at(8), userMessageId: 'check' });
+        talk.ends('lamp', 'Which lamp do you want?', 9);
+        await both();
+        await soon(() => expect(cards().some((one) => one.askMessageId === 'lamp')).toBe(true));
+      }
+      await both();
+      expect(cards().map((one) => one.askMessageId).sort()).toEqual(another ? ['ask-1', 'lamp'] : ['ask-1']);
+      expect(d.store.getCardById(card.id)?.items[0].needed?.day).toBe(monday);
+      expect(d.alerts).toHaveLength(another ? 2 : 1);
+    });
+
+  it.each(orders)('keeps the moved list and its answers after a Still open reminder, %s', async (first) => {
+    const { d, talk, both, cards, start } = await beforeReport(first, 'list');
+    const [card] = cards();
+    const second = [...POINTS].reverse();
+    filePlainAtOnce();
+    start('report', 10);
+    talk.ends('reminder', 'Still open:\n' + second.map((item, i) => `${i + 1}. ${item}`).join('\n'), 11);
+    await both('reminder');
+    await both();
+    expect(cards().map((one) => one.id)).toEqual([card.id]);
+    const [list] = cards();
+    expect(list.items.map((item) => item.ask)).toEqual(second);
+    expect(list.items[1].needed?.day).toBe(movedTo);
+    expect(extractDecisionProgress(list).items[2]?.text).toBe('Done.');
+    expect(d.alerts).toHaveLength(1);
+  });
+
+  it.each(orders)('keeps the repeated list beside a question from another agent’s turn, %s', async (first) => {
+    const { d, both, cards } = await withReport(first, true);
+    await both();
+    expect(cards().map((card) => card.askMessageId).sort()).toEqual(['ask-2', 'plain']);
+    const list = cards().find((card) => card.askMessageId === 'ask-2')!;
+    expect(list.items.map((item) => item.ask)).toEqual([...POINTS].reverse());
+    expect(list.items[1].needed?.day).toBe(movedTo);
+    expect(extractDecisionProgress(list).items[2]?.text).toBe('Done.');
+    expect(d.alerts).toHaveLength(2);
+  });
+
+  it.each([...orders.map((first) => ({ first, how: 'Wait until Monday.' })), { first: 'link alone', how: 'Later' }])(
+    'keeps a question from another agent’s turn moved when RUNNING repeats it, $how, $first', async ({ first, how }) => {
+      const { d, talk, both, cards, moveToMonday } = await withReport(first, false);
+      const [card] = cards();
+      if (how === 'Later') {
+        const res = await d.call('POST', `/cards/${encodeURIComponent(card.id)}/status`, {
+          status: 'snoozed', snoozedUntil: '2099-01-01T00:00:00.000Z',
+        });
+        expect(res.status).toBe(200);
+      } else await moveToMonday('plain', 12);
+      talk.begins('work', 14);
+      talk.ends('again', `I checked it.\n\nRUNNING\nNeeds operator: ${plain}\nDefault: wait`, 15);
+      await both();
+      await soon(() => expect(d.asks()['shop/again']).toBe('open'));
+      await both();
+      const waiting = [...cards(), ...d.store.listCards('snoozed')];
+      expect(waiting.map((one) => one.id)).toEqual([card.id]);
+      if (how === 'Later') expect(waiting[0].status).toBe('snoozed');
+      else expect(waiting[0].items[0].needed?.day).toBe(monday);
+      expect(d.alerts).toEqual([card.id]);
+    });
+
+  async function repeatWithBoth(first: string, second: string[], closed = false) {
+    const talk = thread();
+    talk.ends('ask-1', ASKS(...POINTS), 1);
+    talk.says({ ...said('go', 'user', 'Look at the lights too.', 2), createdBy: 'agent', runId: 'run-2' });
+    talk.run({ id: 'run-2', startedAt: at(2), userMessageId: 'go' });
+    const { t3, history, d, both, cards } = await onThisComputer(talk, first);
+    const close = () => d.call('POST', `/cards/${encodeURIComponent(cards()[0].id)}/status`, { status: 'done' });
+    talk.queues('typed', queuedReply, 5, 'run-3');
+    await both();
+    if (first === 'history returns') {
+      await soon(() => expect(cards()[0]?.askMessageId).toBe('ask-1'));
+      history.works();
+      await d.sync.syncNow(true);
+      await d.environments.checkLocal();
+    }
+    await soon(() => expect(cards()[0]?.items[1].needed?.day).toBe(movedTo));
+    if (closed) await close();
+    const was = d.alerts.length;
+    talk.ends('ask-2', ASKS(...second), 7);
+    await both();
+    await soon(() => expect(cards()[0]?.items.map((item) => item.ask)).toEqual(second));
+    return { d, t3, talk, history, both, cards, close, was };
+  }
+
+  it.each(['local first', 'link first'].flatMap((first) => changedLists.map((row) => ({ first, ...row }))))(
+    'stays in Later after a repeat with $name until the day comes, $first', async ({ first, second }) => {
+      const { d, history, both, cards } = await repeatWithBoth(first, second);
+      const [card] = cards();
+      expect(card.askMessageId).toBe('ask-2');
+      const was = d.alerts.length;
+      const res = await d.call('POST', `/cards/${encodeURIComponent(card.id)}/status`, {
+        status: 'snoozed', snoozedUntil: '2099-01-01T00:00:00.000Z',
+      });
+      expect(res.status).toBe(200);
+      await both();
+      checkLater(d.store, card, 'snoozed');
+      expect.soft(d.alerts.slice(was)).toEqual([]);
+      await d.close();
+      const again = await server(null, d.dbPath, history.config);
+      await again.sync.syncNow(true);
+      await again.environments.checkLocal();
+      await again.shows('New shop');
+      await again.sync.syncNow(true);
+      checkLater(again.store, card, 'snoozed');
+      expect.soft(again.alerts).toEqual([]);
+      again.store.updateCardStatus(card.id, 'snoozed', { snoozedUntil: new Date(Date.now() - 1000).toISOString() });
+      await again.sync.syncNow(true);
+      checkLater(again.store, card, 'open');
+    });
+
+  async function bothReaders(first: string, closed = false) {
+    const second = closed ? [...POINTS, 'Pick a colour'] : POINTS.slice(1);
+    const readers = await repeatWithBoth(first, second, closed);
+    const { d, talk, both } = readers;
+    talk.run({ id: 'run-3', status: 'running', startedAt: at(8) });
+    talk.ends('on', 'I go on with the stand.', 9);
+    await both();
+    await soon(() => expect(d.asks()['shop/ask-2']).toBe('open'));
+    await d.sync.syncNow(true);
+    return readers;
+  }
+
+  it('keeps a changed repeat open when both readers see it after a manual close', async () => {
+    const { d, cards, was } = await bothReaders('local first', true);
+    expect(cards().map((card) => card.askMessageId)).toEqual(['ask-2']);
+    expect(d.alerts.slice(was)).toEqual([cards()[0].id]);
+  });
+
+  it.each(['local first', 'link first', 'history returns'].flatMap((first) =>
+    ['answer', 'close', 'work', 'return'].map((action) => ({ first, action }))))(
+    'never brings the old list back after a shorter repeat, $first, $action then restart', async ({ first, action }) => {
+      const { d, t3, talk, history, both, cards, close, was } = await bothReaders(first);
+      const visible = (inbox: typeof d) => inbox.store.listCards('open').filter((card) => card.threadTitle === 'New shop')
+        .map((card) => [card.askMessageId, ...card.items.map((item) => item.ask), card.items[0].needed?.day]);
+      const kept = [['ask-2', ...POINTS.slice(1), movedTo]];
+      expect(visible(d)).toEqual(kept);
+      if (action === 'answer') {
+        const id = answerTo('ask-2');
+        talk.says({ ...said(id, 'user', '1. Done.\n2. Done.', 10), runId: 'run-4' });
+        talk.run({ id: 'run-4', userMessageId: id, startedAt: at(10) });
+        talk.ends('said-4', 'I have both answers.', 11);
+        await both();
+        await soon(() => expect(cards()).toHaveLength(0));
+      } else if (action === 'close') await close();
+      else if (action === 'work') {
+        talk.begins('run-4', 10);
+        talk.ends('said-4', 'The doors are fine.', 11);
+        await both();
+      } else {
+        t3.rows.delete(talk.id);
+        t3.send({ kind: 'thread.removed', sequence: ++t3.state.sequence, location: 'active', threadId: talk.id });
+        await vi.waitFor(async () => expect(await d.threads()).not.toContain(talk.id));
+        await both();
+        await d.shows('New shop');
+      }
+      await d.sync.syncNow(true);
+      const expected = action === 'answer' || action === 'close' ? [] : kept;
+      expect(visible(d)).toEqual(expected);
+      expect(d.alerts.slice(was)).toEqual([]);
+      await d.close();
+      const again = await server(null, d.dbPath, history.config);
+      await again.sync.syncNow(true);
+      await again.environments.checkLocal();
+      await again.shows('New shop');
+      await again.sync.syncNow(true);
+      expect(visible(again)).toEqual(expected);
+      expect(again.alerts).toEqual([]);
+    });
+
+  it.each(repeats)('keeps a queued reply on the repeated items: $name, $when', async (row) => {
+    const { name, when, second, third, state } = row;
+    const store = new Store(':memory:');
+    const { t3, d } = asking({ withPlan: false, store });
+    t3.begins('run-2', 15);
+    t3.queues('typed', queuedReply, 20, 'run-3');
+    await soon(() => expect(days(d)).toEqual([[2, movedTo]]));
+    const id = d.card('ask-1')!.id;
+    if (state === 'done') d.move(id, 'done');
+    if (state === 'hidden' || state === 'snoozed') {
+      store.updateCardStatus(id, state, { snoozedUntil: state === 'snoozed' ? '2099-01-01T00:00:00.000Z' : null, resolutionNote: null });
+      if (state === 'hidden') store.movedByHand([id]);
+      d.machines.check();
+    }
+    const was = d.alerts.length;
+    const go = () => {
+      if (name === 'another turn while queued') {
+        t3.ends('said-2', 'The lights are fine.', 20.2, 'run-2');
+        t3.begins('run-2b', 20.5);
+      }
+      t3.ends('ask-2', ASKS(...second), 21);
+      t3.run({ id: 'run-3', status: 'running', startedAt: at(22) });
+      t3.lists();
+      t3.ends('ask-3', !third.length ? 'I go on with the stand.' : third.length === 1 ? NEEDS(third[0]) : ASKS(...third), 23, 'run-3');
+      if (name === 'approval') t3.begins('run-4', 24);
+    };
+    if (when === 'restart') d.stop();
+    if (when === 'steps') go();
+    else t3.away(go);
+    const now = when === 'restart' ? dusk(t3, { withPlan: false, store, isRead: false }) : d;
+    if (when === 'together') t3.lists();
+    const request = (status: string) => ({ id: 'req-1', kind: 'command', status, createdAt: at(24), resolvedAt: status === 'pending' ? null : at(25) });
+    now.hears({ type: 'projection', threadId: t3.id, sequence: 900, projection: {
+      messages: t3.messages, runs: t3.runs, runtimeRequests: name === 'approval' ? [request('pending')] : [],
+    } });
+    if (name === 'approval') {
+      expect(now.ask('req-1')).toBe('open');
+      now.hears({ type: 'runtime-request.updated', threadId: t3.id, sequence: 901, request: request('resolved') });
+      t3.run({ id: 'run-4', status: 'completed', completedAt: at(26) });
+      t3.lists();
+      t3.shows();
+    }
+    const alerts = [...d.alerts.slice(was), ...(now === d ? [] : now.alerts)].filter((id) => id !== 'req-1');
+    checkRepeat(row, store.listCards(), 'linked', alerts, 'ask-2', 'ask-3');
+  });
+
+  it('keeps the day of an item only the repeat has when the link brings both asks together', async () => {
+    const { t3, d } = asking({ withPlan: false });
+    t3.begins('run-2', 15);
+    t3.queues('typed', `1. Done.\n2. Move to ${day(9)}.`, 20, 'run-3');
+    await soon(() => expect(days(d)).toEqual([[2, day(9)]]));
+    t3.away(() => {
+      t3.ends('ask-2', ASKS(...POINTS), 21, 'run-2');
+      t3.run({ id: 'run-3', status: 'running', startedAt: at(22) });
+      t3.ends('ask-3', ASKS(POINTS[0], POINTS[2]), 23, 'run-3');
+    });
+    t3.lists();
+    t3.shows();
+    expect(d.list().sort()).toEqual([['ask-2', [2, 3]], ['ask-3', [1, 2]]]);
+    expect(d.card('ask-2')!.items[1].needed?.day).toBe(day(9));
+    // This time the agent has seen the reply and asks for everything again.
+    t3.begins('run-4', 24);
+    t3.ends('ask-4', ASKS(...POINTS), 25);
+    expect(d.list()).toEqual([['ask-4', [1, 2, 3]]]);
+    expect(d.card('ask-4')!.items[1].needed).toBeFalsy();
+  });
 
   it.each([true, false])('gets the answer that Dusk on another computer sends for it, and a newer ask with the same items does not (a plan can read: %s)', async (withPlan) => {
     // Nothing is in the newer one that is not in the older one too. The line above the words would do for both.
