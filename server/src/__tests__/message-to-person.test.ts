@@ -1282,6 +1282,16 @@ process.stdout.write(JSON.stringify({ messageId: 'local-reply-' + Date.now() }))
     await fastDusk.close();
   });
 
+  // The list of threads can give us the workstreams before their messages give us the cards.
+  function studioCards(store: Store, ...threads: string[]) {
+    const open = store.listCards('open');
+    return threads.map((thread) => {
+      const card = open.find((c) => c.threadId === `@studio/${thread}`);
+      expect(card, `Open card for ${thread}`).toBeDefined();
+      return card!;
+    });
+  }
+
   it('does not copy another visible group contact into SQLite draft_read_ and cleans stale contacts when a group is hidden later', async () => {
     const studio = await anotherMachine();
     studio.hold(
@@ -1314,17 +1324,16 @@ process.stdout.write(JSON.stringify({ messageId: 'local-reply-' + Date.now() }))
     await d.call('POST', '/workstreams/find');
     let northwindId = '';
     let harborId = '';
-    await vi.waitFor(async () => {
+    const [checkoutCard, returnsCard] = await vi.waitFor(async () => {
       const ws = (await d.call('GET', '/workstreams')).body as { finding: { state: string }; groups: { id: string; name: string }[] };
       expect(ws.finding.state).toBe('done');
       northwindId = ws.groups.find((g) => g.name === 'Northwind')!.id;
       harborId = ws.groups.find((g) => g.name === 'Harbor')!.id;
       expect(northwindId).toBeTruthy();
       expect(harborId).toBeTruthy();
+      return studioCards(d.store, 'checkout', 'returns');
     }, { timeout: 5000 });
 
-    const checkoutCard = d.store.listCards('open').find((c) => c.threadId === '@studio/checkout')!;
-    const returnsCard = d.store.listCards('open').find((c) => c.threadId === '@studio/returns')!;
     expect(checkoutCard.groupId).toBe(northwindId);
     expect(returnsCard.groupId).toBe(northwindId);
 
@@ -1503,7 +1512,7 @@ process.stdout.write(JSON.stringify({ messageId: 'local-reply-' + Date.now() }))
     let harborId = '';
     let stockWsId = '';
     let rotaWsId = '';
-    await vi.waitFor(async () => {
+    const [stockCard, rotaCard] = await vi.waitFor(async () => {
       const ws = (await d.call('GET', '/workstreams')).body as {
         finding: { state: string };
         groups: { id: string; name: string }[];
@@ -1515,10 +1524,9 @@ process.stdout.write(JSON.stringify({ messageId: 'local-reply-' + Date.now() }))
       stockWsId = ws.workstreams.find((w) => w.name === 'Stock')!.id;
       rotaWsId = ws.workstreams.find((w) => w.name === 'Rota')!.id;
       expect(stockWsId && rotaWsId).toBeTruthy();
+      return studioCards(d.store, 'stock', 'rota');
     }, { timeout: 5000 });
 
-    const stockCard = d.store.listCards('open').find((c) => c.threadId === '@studio/stock')!;
-    const rotaCard = d.store.listCards('open').find((c) => c.threadId === '@studio/rota')!;
     expect(stockCard.groupId).toBe(harborId);
     expect(rotaCard.groupId).toBe(harborId);
 
@@ -1655,7 +1663,7 @@ process.stdout.write(JSON.stringify({ messageId: 'local-reply-' + Date.now() }))
     let harborId = '';
     let stockWsId = '';
     let rotaWsId = '';
-    await vi.waitFor(async () => {
+    const [checkoutCard, stockCard, rotaCard] = await vi.waitFor(async () => {
       const ws = (await d.call('GET', '/workstreams')).body as {
         finding: { state: string };
         groups: { id: string; name: string }[];
@@ -1667,11 +1675,9 @@ process.stdout.write(JSON.stringify({ messageId: 'local-reply-' + Date.now() }))
       stockWsId = ws.workstreams.find((w) => w.name === 'Stock')!.id;
       rotaWsId = ws.workstreams.find((w) => w.name === 'Rota')!.id;
       expect(northwindId && harborId && stockWsId && rotaWsId).toBeTruthy();
+      return studioCards(d.store, 'checkout', 'stock', 'rota');
     }, { timeout: 5000 });
 
-    const checkoutCard = d.store.listCards('open').find((c) => c.threadId === '@studio/checkout')!;
-    const stockCard = d.store.listCards('open').find((c) => c.threadId === '@studio/stock')!;
-    const rotaCard = d.store.listCards('open').find((c) => c.threadId === '@studio/rota')!;
 
     // Hide Harbor, seed Harbor WhatsApp chat for Mira Vale, and seed Northwind Slack chat for Mira Vale (will be rerouted to Harbor).
     expect((await d.call('PATCH', `/workstreams/groups/${encodeURIComponent(harborId)}`, { hidden: true })).status).toBe(200);

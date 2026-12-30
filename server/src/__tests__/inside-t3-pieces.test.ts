@@ -149,7 +149,9 @@ describe('What goes into T3\'s interface', () => {
   });
 
   it('is read by the command without a build of the shared package', () => {
-    const { status, stderr } = spawnSync(process.execPath, ['-e', `import(${JSON.stringify(path.join(REPO, 'scripts/lib/inside-t3-pieces.mjs'))})`], { encoding: 'utf8' });
+    const { status, stderr } = spawnSync(process.execPath, [
+      '--disable-warning=ExperimentalWarning', '-e', `import(${JSON.stringify(path.join(REPO, 'scripts/lib/inside-t3-pieces.mjs'))})`,
+    ], { encoding: 'utf8' });
     expect([status, stderr]).toEqual([0, '']);
   });
 });
