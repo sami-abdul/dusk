@@ -18,7 +18,7 @@ A repeat SHALL have the same words in the same order, apart from capitals, punct
 
 #### Scenario: A report asks again after Close
 - **WHEN** the person closes the waiting card and Dusk later sees another request for the same thing
-- **THEN** Dusk shows a new card and alerts once
+- **THEN** Dusk shows a new card and alerts once, even if the person moved the original to another day or reopened it before closing it
 
 #### Scenario: A short question depends on its subject
 - **WHEN** the agent says the invoice is ready and asks whether to send it, after asking the same words about an offer

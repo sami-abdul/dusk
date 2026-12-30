@@ -1672,7 +1672,13 @@ export class EnvironmentAggregator {
         return prior ? !closures.get(prior) && isInFront(prior.id) : !this.asks.get(ask.id);
       };
       if (isSure && extra && !this.asks.get(extra.id)) {
-        const waiting: AskInput[] = stored.filter((ask) => ask.status === 'open' && replacesPlain(ask) && !closures.get(ask) && (ask.reopenedAt || isKept(ask)));
+        // Close can leave the stored question open after the person moved or reopened its card.
+        const waiting: AskInput[] = stored.filter((ask) => {
+          if (ask.status !== 'open' || !replacesPlain(ask) || closures.get(ask) || !(ask.reopenedAt || isKept(ask))) return false;
+          if (!ask.cardId) return true;
+          const card = this.store.getCardById(ask.cardId);
+          return card?.status === 'open' || card?.status === 'snoozed';
+        });
         if (question && waits(question)) waiting.unshift(question);
         if (waiting.some((ask) => repeatsPlain(extra.content, ask.content))) {
           record(extra);

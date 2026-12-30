@@ -1217,6 +1217,27 @@ describe.each(['link alone', 'local first', 'link first'])('Two questions on one
       }
     });
 
+  it.each(['another day', 'reopened'].flatMap((status) => [false, true].map((worker) => ({ status, worker }))))(
+    'alerts again after Close, previous state: $status, first asked in a report: $worker', async ({ status, worker }) => {
+      const box = await inbox({ says: [original], by: worker ? BY_ITSELF[4][1] : undefined }, status);
+      const [card] = box.cards();
+      if (status === 'another day') await moveToTuesday(box);
+      else {
+        expect((await move(box.d, card, 'done')).status).toBe(200);
+        expect((await move(box.d, card, 'open')).status).toBe(200);
+      }
+      expect((await move(box.d, card, 'done')).status).toBe(200);
+      expect(box.cards()).toHaveLength(0);
+      const newest = await box.report(reminder);
+      expect(messages(box)).toEqual([newest]);
+      const [next] = box.cards();
+      expect(next.id).not.toBe(card.id);
+      await vi.waitFor(() => expect(box.d.alerts).toEqual([card.id, next.id]));
+      await box.restart();
+      expect(messages(box)).toEqual([newest]);
+      expect(box.d.alerts).toEqual([]);
+    });
+
   it.each(['Close', 'Dusk', 'T3'])('covers only the repeats seen before an answer or Close, %s', async (how) => {
     const box = await inbox({ says: [original] });
     const [card] = box.cards();
