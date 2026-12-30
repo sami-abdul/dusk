@@ -1069,6 +1069,8 @@ describe('An ask that the person moves to another day', () => {
       talk.says({ ...said(id, 'user', 'Check the page too.', minute), createdBy: 'agent', senderThreadId: 'lead', runId: id });
       talk.run({ id, startedAt: at(minute), userMessageId: id });
     };
+    // The thread can appear before the link delivers its first question and alert.
+    if (initial !== 'report') await soon(() => expect(d.alerts).toEqual([cards()[0]?.id]));
     if (list) {
       start('repeat', 4);
       talk.queues(answerTo('ask-1'), queuedReply, 5, 'reply');
