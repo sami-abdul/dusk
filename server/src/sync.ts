@@ -1500,9 +1500,9 @@ export class SyncEngine {
         rules: this.store.listRules(),
         laterCardsByThread: this.store.laterCards(),
         storedDrafts: (threadId) => this.store.threadDrafts(threadId),
-        openKey: (threadId, messageId) => {
+        openKey: (threadId, messageId, includeSnoozed) => {
           const card = this.store.getCardByAsk(threadId, messageId);
-          return card?.status === 'open' ? card.fingerprint : undefined;
+          return card?.status === 'open' || (includeSnoozed && card?.status === 'snoozed') ? card.fingerprint : undefined;
         },
         isAsked: (threadId, messageId) => this.store.getWaitingCard(threadId, messageId) !== null,
         filedAs: (ask) => this.store.filedAs(ask),

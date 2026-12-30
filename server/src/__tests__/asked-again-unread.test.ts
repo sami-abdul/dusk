@@ -8,7 +8,7 @@ import { extractDecisionProgress } from '../services/decisions.js';
 import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import type { InboxCard } from '../types.js';
 import { dayIn, LAST, TUESDAY } from './fixtures/answers.js';
-import { checkRepeat, movedTo, original, queuedReply, repeats } from './fixtures/repeated-questions.js';
+import { changedLists, checkLater, checkRepeat, movedTo, original, queuedReply, repeats } from './fixtures/repeated-questions.js';
 import { createHarness } from './fixtures/inbox-harness.js';
 
 vi.mock('../collectors/health.js', () => ({
@@ -706,6 +706,28 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
     expect(open()[0].items[1].needed?.day).toBe(movedTo);
     return { run, waiting };
   };
+
+  it.each(changedLists)('stays in Later after a repeat with $name until the day comes', async ({ second }) => {
+    const { run } = await waitingReply();
+    const id = await agent.asks(run, second);
+    await sync();
+    const [card] = open();
+    expect(card.askMessageId).toBe(id);
+    expect(card.items.map((item) => item.ask)).toEqual(second);
+    const was = rang.asks.length;
+    const res = await server.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/status`,
+      payload: { status: 'snoozed', snoozedUntil: '2099-01-01T00:00:00.000Z' } });
+    expect(res.statusCode).toBe(200);
+    await sync();
+    checkLater(server.store, card, 'snoozed');
+    await server.app.close();
+    await opens({ reads: false });
+    checkLater(server.store, card, 'snoozed');
+    expect.soft(rang.asks.slice(was)).toEqual([]);
+    server.store.updateCardStatus(card.id, 'snoozed', { snoozedUntil: new Date(Date.now() - 1000).toISOString() });
+    await sync();
+    checkLater(server.store, card, 'open');
+  });
 
   it('opens and rings again after the agent reads the reply, even if the person closed the card', async () => {
     const { run, waiting } = await waitingReply();

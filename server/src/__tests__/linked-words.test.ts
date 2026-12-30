@@ -12,7 +12,7 @@ import { linkedSource } from '../t3-host/linked-source.js';
 import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import type { StreamEvent } from '../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
-import { checkRepeat, movedTo, original, queuedReply, repeats } from './fixtures/repeated-questions.js';
+import { changedLists, checkLater, checkRepeat, movedTo, original, queuedReply, repeats } from './fixtures/repeated-questions.js';
 import { plan, TUESDAY } from './fixtures/answers.js';
 import { anotherMachine, at, cleanup, NEEDS, cleanUp, database, dusk as server, listed, ownHistory, said, type Said } from './fixtures/linked-machine.js';
 
@@ -1008,7 +1008,7 @@ describe('An ask that the person moves to another day', () => {
   });
 
   /** The paired link and the local history reader see the same conversation. */
-  async function bothReaders(first: string, closed = false) {
+  async function repeatWithBoth(first: string, second: string[], closed = false) {
     const t3 = await anotherMachine('studio');
     const history = ownHistory();
     const talk = thread();
@@ -1057,16 +1057,48 @@ describe('An ask that the person moves to another day', () => {
     await soon(() => expect(cards()[0]?.items[1].needed?.day).toBe(movedTo));
     if (closed) await close();
     const was = d.alerts.length;
-    const second = closed ? [...POINTS, 'Pick a colour'] : POINTS.slice(1);
     talk.ends('ask-2', ASKS(...second), 7);
     await both();
     await soon(() => expect(cards()[0]?.items.map((item) => item.ask)).toEqual(second));
+    return { d, t3, talk, history, both, cards, close, was };
+  }
+
+  it.each(['local first', 'link first'].flatMap((first) => changedLists.map((row) => ({ first, ...row }))))(
+    'stays in Later after a repeat with $name until the day comes, $first', async ({ first, second }) => {
+      const { d, history, both, cards } = await repeatWithBoth(first, second);
+      const [card] = cards();
+      expect(card.askMessageId).toBe('ask-2');
+      const was = d.alerts.length;
+      const res = await d.call('POST', `/cards/${encodeURIComponent(card.id)}/status`, {
+        status: 'snoozed', snoozedUntil: '2099-01-01T00:00:00.000Z',
+      });
+      expect(res.status).toBe(200);
+      await both();
+      checkLater(d.store, card, 'snoozed');
+      expect.soft(d.alerts.slice(was)).toEqual([]);
+      await d.close();
+      const again = await server(null, d.dbPath, history.config);
+      await again.sync.syncNow(true);
+      await again.environments.checkLocal();
+      await again.shows('New shop');
+      await again.sync.syncNow(true);
+      checkLater(again.store, card, 'snoozed');
+      expect.soft(again.alerts).toEqual([]);
+      again.store.updateCardStatus(card.id, 'snoozed', { snoozedUntil: new Date(Date.now() - 1000).toISOString() });
+      await again.sync.syncNow(true);
+      checkLater(again.store, card, 'open');
+    });
+
+  async function bothReaders(first: string, closed = false) {
+    const second = closed ? [...POINTS, 'Pick a colour'] : POINTS.slice(1);
+    const readers = await repeatWithBoth(first, second, closed);
+    const { d, talk, both } = readers;
     talk.run({ id: 'run-3', status: 'running', startedAt: at(8) });
     talk.ends('on', 'I go on with the stand.', 9);
     await both();
     await soon(() => expect(d.asks()['shop/ask-2']).toBe('open'));
     await d.sync.syncNow(true);
-    return { d, t3, talk, history, both, cards, close, was };
+    return readers;
   }
 
   it('keeps a changed repeat open when both readers see it after a manual close', async () => {

@@ -4860,8 +4860,8 @@ export interface LaterCard {
 
 /** How the messages of a thread are read, beside what they say. */
 export interface ThreadReadingRules {
-  /** The key of the open card that already shows this message, if any. */
-  openKey?: (threadId: string, messageId: string) => string | undefined;
+  /** A repeat keeps its own key in Later. Only an open card can pass its key to a repeat. */
+  openKey?: (threadId: string, messageId: string, includeSnoozed?: boolean) => string | undefined;
   ending?: AskReadings['ending'];
   /**
    * When this inbox first ran with the rule that a DONE closes only what it answers. A DONE from before
@@ -7113,7 +7113,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       const moved = [...apart(), ...openAsks].filter((ask) => stoodBefore(ask, asked) && !isInPassing(ask) && isPutOff(ask));
       const earlier = moved.length ? wordsFor(asked).filter(({ at }) => Date.parse(at) <= asked.createdAtMs) : [];
       if (earlier.length) {
-        const own = asked.messageId && args.openKey?.(threadId, asked.messageId);
+        const own = asked.messageId && args.openKey?.(threadId, asked.messageId, true);
         const again = asShown(asked);
         for (const ask of moved.reverse()) {
           const key = ask.messageId && args.openKey?.(threadId, ask.messageId);
