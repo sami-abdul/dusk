@@ -2801,7 +2801,7 @@ describe('A machine that T3 links to and that was left out', () => {
     expect(card).toMatchObject({ title: 'Studio can be connected', sender: 'Studio', priority: 'low',
       metadata: { alert: { fix: { text: 'Connect', to: 'connect', machine: 'studio' } } } });
     expect(card.body).toBe('Your T3 links to it, but its threads are not in this inbox yet. Connect it to see what waits for you there.' +
-      `\n\nIf you do not want it here, press Done. ${BRAND.name} does not ask again.`);
+      `\n\nIf you do not want it here, press Close. ${BRAND.name} does not ask again.`);
     expect(isTier1PushWorthy(card, new Date(), { enabled: false } as QuietHoursConfig).shouldSend).toBe(false);
     // It sleeps again, and the card stays with its press.
     await look(d, dusk, 'unreachable');
