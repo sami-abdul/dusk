@@ -2,8 +2,9 @@ import { ASKED_AGAIN } from '../activity.js';
 import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
 import type { WordsRead } from '../answers/reader.js';
 import { closingCard, doneByWords, passingFingerprint, plainLines, readClosingAsk, readPlainQuestion, withItems, type ClosingAsk } from '../collectors/closing-card.js';
+import { repeatsPlain } from '../collectors/same-question.js';
 import { asksAllOf, asksInPassing, goesOnWith, isAskedIn, planAsk, talkOf, REPLY_SHOWS_MS, type Plan, type Talk } from '../collectors/reports.js';
-import { parseClosingBlock } from '../collectors/t3.js';
+import { fingerprintAsk, parseClosingBlock } from '../collectors/t3.js';
 import { collected, draftFacts, draftNames } from '../collectors/thread-drafts.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
@@ -96,7 +97,7 @@ export interface Filed {
  */
 export class LinkedCards {
   /** Until when an ask is an old one, which never alerts, in milliseconds. A report that says FAILED has its own, and so has a question in plain words. */
-  oldUntil = { asks: -Infinity, reports: -Infinity, plain: -Infinity, discovery: -Infinity };
+  oldUntil = { asks: -Infinity, reports: -Infinity, plain: -Infinity, agentTurns: -Infinity, discovery: -Infinity };
   /**
    * What a card says besides its ask: this computer's T3 ID and the contexts decide its thread and its
    * context, and the person's zone when it is due.
@@ -241,6 +242,11 @@ export class LinkedCards {
     // The run's report got a card of its own before anything tied the two.
     if (card && reported) card = this.unite(card, reported);
     card ??= this.store.getCardByAsk(threadId, ask.askId) ?? reported ?? this.sameTurn(ask);
+    // Two reports asking the same thing share the waiting card, including its snooze.
+    if (!card && ask.content.agentTurn) {
+      card = this.store.listThreadCards(threadId, 'waiting').find((c) => c.metadata.agentTurn &&
+        !c.reopenedAt && repeatsPlain(ask.content, c)) ?? null;
+    }
     const readers = this.keptByReader(ask, reader);
     if (readers && card && !linkedSource(card)) return this.done(ask, card.id);
     if (readers && !card) {
@@ -334,7 +340,8 @@ export class LinkedCards {
     const before = card && linkedSource(card);
     if (before && before.askId !== ask.askId) this.asks.resolve(shownAsk(before), 'superseded_in_t3');
     // An ask that alerted before, also under another name, or from before this inbox kept every ask, is no news.
-    const until = ask.kind === 'plain' ? this.oldUntil.plain
+    const until = ask.content.agentTurn ? Math.max(this.oldUntil.plain, this.oldUntil.agentTurns)
+      : ask.kind === 'plain' ? this.oldUntil.plain
       : ask.kind === 'closing' && tellsOfFailure(ask) ? this.oldUntil.reports : this.oldUntil.asks;
     const isFromBefore = ask.content.quietDiscovery || time(ask.askAt) <= until;
     const old = isFromBefore || this.store.hasPushBeenSent(byAsk);
@@ -408,6 +415,7 @@ export class LinkedCards {
    * the person moved it to. What it asks in passing goes on with the same question in plain words too.
    */
   private takenOver(ask: StoredAsk, words: NewCard, cards?: readonly InboxCard[], own: InboxCard | null = null): InboxCard[] {
+    if (ask.content.agentTurn) return [];
     const nextInLine = passingFingerprint(this.threadOf(ask));
     const isTaken = (card: InboxCard) => {
       const before = this.asks.get(shownAsk({ environmentId: ask.environmentId, threadId: ask.nativeThreadId,
@@ -627,13 +635,16 @@ export class LinkedCards {
       ? readClosingAsk(threadId, text, block, drafts)
       : ask.kind === 'plain' ? readPlainQuestion(threadId, text, { ask: summary, offer: Boolean(content.offer) }, drafts)
         : unread(ask, summary);
+    // Identical wording must not take over an ordinary card.
+    if (content.agentTurn) said.fingerprint = fingerprintAsk(threadId, 'agent-turn', textHash(ask.askId));
     return {
       ...closingCard(said, {
         threadId, threadTitle, threadLink: 't3-thread://v2/' + ask.environmentId + '/' + ask.nativeThreadId,
         workspace: classifyWorkspace(this.config, content.threadTitle), text, messageId, createdAt: writtenAt,
         buriedTurns: content.buriedTurns ?? 0,
       }),
-      metadata: { environment, closingState: said.state, ...(content.runFailed ? { runFailed: true } : {}),
+      metadata: { environment, closingState: said.state, ...(content.agentTurn ? { agentTurn: true } : {}), ...(content.reminded ? { reminded: true } : {}),
+        ...(content.runFailed ? { runFailed: true } : {}),
         ...(content.failure ? { failure: content.failure } : {}),
         ...draftFacts(messageId, said.drafts, draftNames(threadId, (id) => this.store.threadDrafts(id))),
         // Without a value it also takes the words from before off the card, once T3 asks something that no card can show.
@@ -688,7 +699,7 @@ function unread(ask: AskInput, summary: string): ClosingAsk {
 
 /** What a card notes of its ask that the link does not know itself, such as what the history reader read. */
 function otherFacts(card: InboxCard): Record<string, unknown> {
-  const { environment, closingState, draftId, draftIds, draftBody, draftContact, draftChannel, runId, runFailed, failure, answeredDecisions,
+  const { environment, closingState, agentTurn, reminded, draftId, draftIds, draftBody, draftContact, draftChannel, runId, runFailed, failure, answeredDecisions,
     changedItemIndices, remainingCount, closedByThread: before, closedByWords, reportedAt, answeredBefore, ...facts } = card.metadata;
   return facts;
 }

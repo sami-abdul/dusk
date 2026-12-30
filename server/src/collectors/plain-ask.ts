@@ -435,7 +435,7 @@ function actOf({ words, question }: Sentence, next: string, heading: boolean, be
 }
 
 /** `isDone`: the agent says that its work is done. A look at that is what it is there for, so the wish for one asks for nothing. */
-export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | null {
+export function readPlainAsk(text: string, { isDone = false } = {}): (PlainAsk & { question: string; above: string; below: string; wishes: string[] }) | null {
   const parts = partsOf(text);
   const sentences = parts.flatMap((part, at) => sentencesOf(part, at));
   if (!sentences.length) return null;
@@ -493,7 +493,7 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
   const inOneLine = (said: readonly string[]) => plain(said.map(plain).filter(Boolean)
     .map((words, i, all) => (i === all.length - 1 || /[.,;:!?…。！？]$/.test(words) ? words : `${words},`)).join(' '));
 
-  const title = (sentence: Sentence): string => {
+  const title = (sentence: Sentence) => {
     // Questions that stand together, or in one list, are asked together.
     const isQuestion = (other: Sentence | undefined) => Boolean(other?.question && (other.act === 'asks' || other.act === 'leave' || other.act === 'needs'));
     const inItem = (other: Sentence) => parts[other.part].kind === 'item';
@@ -507,20 +507,30 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
     } else if (sentence.question) {
       while (isQuestion(sentences[from - 1]) && sentences[from - 1].part === sentence.part) said.unshift(sentences[--from]);
     }
+    // Compare the uncut question and the sentence it may refer to, even when the title cannot fit them both.
+    const above = sentences.slice(0, from).findLast((other) => other.part === sentence.part || !inItem(other));
+    // The title groups questions in one paragraph. A question in another paragraph still matters for repeats.
+    const last = said.at(-1) ?? sentence;
+    const rest = sentences.slice(sentences.indexOf(last) + 1).filter((other) => other.part === last.part);
+    const question = !said.length || sentences.filter(isQuestion).length > said.length ? text : [...said, ...rest].map(({ raw }) => raw).join(' ');
+    const items = parts.slice(last.part + 1);
+    const length = items.findIndex(({ kind }) => kind !== 'item');
+    const list = items.slice(0, length < 0 ? undefined : length);
+    // A reminder can follow news, but it cannot hide another request elsewhere in the report.
+    const wishes = sentences.filter((other) => other.act && !said.includes(other) && !rest.includes(other)
+      && !(other.part > last.part && other.part <= last.part + list.length));
+    const detail = { question, above: above?.raw ?? '', below: items.map((item) => item.raw).join(' '), wishes: wishes.map(({ raw }) => raw) };
     const ask = inOneLine(said.map(({ raw }) => raw));
     // "I need two things from you:" says little without them.
     if (leadsList(sentence) && (sentence.act === 'needs' || /[:：]$/.test(ask))) {
-      const items = parts.slice(sentence.part + 1);
-      const length = items.findIndex(({ kind }) => kind !== 'item');
-      const heads = items.slice(0, length < 0 ? undefined : length).map((item) => sentencesOf(item, 0)[0]?.raw ?? '');
-      return plain(`${ask.replace(/[.:：]?$/, ':')} ${inOneLine(heads)}`);
+      const heads = list.map((item) => sentencesOf(item, 0)[0]?.raw ?? '');
+      return { ask: plain(`${ask.replace(/[.:：]?$/, ':')} ${inOneLine(heads)}`), ...detail };
     }
     // So does "Please confirm.", unless the sentence before it is long. Below a list of choices that is the one that leads the list.
-    const above = sentences.slice(0, from).findLast((other) => other.part === sentence.part || !inItem(other));
-    if (ask.length >= 30 || said.length > 1 || !above) return ask;
+    if (ask.length >= 30 || said.length > 1 || !above) return { ask, ...detail };
     const lead = plain(above.raw).replace(/[\s:：,;]+$/, '');
     const both = `${lead}${/[.!?…。！？؟]["'”’»)\]]*$/.test(lead) ? '' : '.'} ${ask}`;
-    return both.length <= 120 ? both : ask;
+    return { ask: both.length <= 120 ? both : ask, ...detail };
   };
 
   let best: Sentence | null = null;
@@ -536,9 +546,9 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
       .find(({ act, part }) => (act === null || act === 'offers') && !(leadsList(sentence) && blocks[part] === blocks[sentence.part]));
     return TO_PERSON.test(sentence.words) ? !next || !BY_ITSELF.test(next.words) : !next && !TO_ITSELF.test(sentence.words);
   };
-  if (best) return { ask: title(best), offer: false, sure: isSure(best) };
+  if (best) return { ...title(best), offer: false, sure: isSure(best) };
 
   const offer = sentences.findLast(({ act, question, words, part }) => part >= nearEnd
     && (act === 'leave' ? question || GO.test(words) || /\byou\b/.test(words) : act === 'offers' && question && part >= end));
-  return offer ? { ask: title(offer), offer: true, sure: false } : null;
+  return offer ? { ...title(offer), offer: true, sure: false } : null;
 }

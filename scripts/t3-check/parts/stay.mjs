@@ -115,9 +115,13 @@ export async function run({ report, rig, scene, minutes, out }) {
     for (const machine of BOTH) {
       await report.point(`An answer in ${APP} makes an agent's thread the person's on ${WHERE[machine]}`, async () => {
         const next = { say: `I checked both streets.\n\n${closing('NEEDS YOU', 'Say which street', 'it waits')}` };
-        for (const later of [false, true]) {
-          const name = `Count the ${later ? 'tables' : 'chairs'} on ${label(machine)}`;
-          const then = later ? { say: `Small it is.\n\n${closing('DONE')}` } : next;
+        const plain = 'Should I order it today, or wait until Monday?';
+        for (const { item, then, later, expected } of [
+          { item: 'chairs', then: next, expected: 'Say which street' },
+          { item: 'tables', then: { say: `Small it is.\n\n${closing('DONE')}` }, later: true, expected: 'Say which street' },
+          { item: 'lamps', then: { say: `Small it is.\n\n${plain}` }, expected: plain },
+        ]) {
+          const name = `Count the ${item} on ${label(machine)}`;
           const id = await scene.add(machine, name, [
             { ask: { question: 'Which size?', options: ['Small', 'Large'], then: [then] } },
           ], { by: 'agent', alerts: null });
@@ -137,14 +141,35 @@ export async function run({ report, rig, scene, minutes, out }) {
           }
           // The form we just answered can still be the card until the next read.
           let asks = '';
-          for (let i = 0; i < 60 && asks !== 'Say which street'; i++) {
+          for (let i = 0; i < 60 && asks !== expected; i++) {
             await sleep(500);
             asks = await scene.cardOf(name).then((one) => one.items.map(({ ask }) => ask).join(', '), (error) => error.message);
           }
-          check(asks === 'Say which street', `"${name}" asks: ${asks}`);
+          check(asks === expected, `"${name}" asks: ${asks}`);
           await scene.shows(name, 'card');
         }
-        return 'The next request had a card both in the same turn and in a later turn an agent started.';
+        return 'Both plain words and closing lines had a card in the same turn. A later turn had one too.';
+      });
+
+      await report.point(`A plain question has a card when another agent starts a turn in the person's thread on ${WHERE[machine]}`, async () => {
+        const name = `Order the shelves on ${label(machine)}`;
+        const question = 'Should I place the order today?';
+        const id = await scene.add(machine, name, [{ say: 'Should I order the oak shelves or the pine ones?' }], { alerts: 2 });
+        await scene.shows(name, 'card');
+        const first = await scene.cardOf(name);
+        const { runs } = await (await rig.client(machine)).thread(id);
+        Object.assign(scene.threads.get(name), { shows: null, cardCount: 2 });
+        rig.script(machine, id, [{ say: question }]);
+        await rig.thread(machine, { title: `Price of the shelves on ${label(machine)}`, project: 'Docs', steps: [
+          { tool: 't3_thread_send', input: { threadId: id, message: 'The shelves cost 40 euros.' } }, { say: 'I sent the price.' },
+        ] });
+        await rig.settled(machine, id, runs.at(-1).ordinal);
+        const took = await scene.shows(name, 'card');
+        const cards = (await scene.look()).cards.filter((card) => card.threadId === first.threadId);
+        check(cards.some((card) => card.id === first.id) && cards.some((card) => card.summary === question),
+          `"${name}" asks: ${cards.map((card) => card.summary).join(', ')}`);
+        await scene.alerted([name]);
+        return `The card came after ${took.toFixed(1)} s.`;
       });
     }
 

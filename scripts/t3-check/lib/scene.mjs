@@ -246,12 +246,12 @@ export class Scene {
   /** What is wrong with one thread in what Dusk shows. */
   wrong(title, { cards, workstreams }, shows = this.threads.get(title).shows) {
     if (!shows) return [];
-    const { machine, id } = this.threads.get(title);
+    const { machine, id, cardCount = 1 } = this.threads.get(title);
     const [listed, carded] = [workstreams, cards].map((list) => list.filter(of(id)).length);
     const where = `on ${label(machine)}`;
     return [
       ...(listed === (shows === 'nothing' ? 0 : 1) ? [] : [`the thread "${title}" ${where} ${times(listed)}`]),
-      ...(carded === (shows === 'card' ? 1 : 0) ? [] : [`the card of "${title}" ${where} ${times(carded)}`]),
+      ...(carded === (shows === 'card' ? cardCount : 0) ? [] : [`the card of "${title}" ${where} ${times(carded)}`]),
     ];
   }
 
@@ -289,7 +289,7 @@ export class Scene {
   /** How many threads and cards Dusk has to show now. */
   count(machines = this.rig.machines) {
     const all = [...this.threads.values()].filter((one) => machines.includes(one.machine));
-    return `${all.filter((one) => one.shows && one.shows !== 'nothing').length} threads and ${all.filter((one) => one.shows === 'card').length} cards`;
+    return `${all.filter((one) => one.shows && one.shows !== 'nothing').length} threads and ${all.reduce((n, one) => n + (one.shows === 'card' ? one.cardCount ?? 1 : 0), 0)} cards`;
   }
 
   /* ---------- Alerts ---------- */

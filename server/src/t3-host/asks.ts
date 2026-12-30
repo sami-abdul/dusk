@@ -6,6 +6,7 @@ import { RUN_STOPPED, type RunFailure } from '@dusk/shared/types';
 import { ASKED_AGAIN } from '../activity.js';
 import { readPlainAsk, type PlainAsk } from '../collectors/plain-ask.js';
 import { asksAllOf } from '../collectors/reports.js';
+import { asksSame } from '../collectors/same-question.js';
 import {
   asksForSomething, besideClosing, isOver, isSaidToRequest, isScheduledPrompt, parseClosingBlock, tellUnread, type DraftBlock, type ParsedClosingBlock,
 } from '../collectors/t3.js';
@@ -87,8 +88,12 @@ export interface AskContent {
   /** For a question in plain words: the agent is done and only offers more, so its card is quiet. */
   offer?: boolean;
   quietDiscovery?: boolean;
-  /** A reading of another card found this point by message ID. Both cards can wait together. */
+  /** A reading found this point by message ID. Also set on agentTurn for versions that know only this flag. */
   handed?: boolean;
+  /** A plain question from a turn another agent began. It stands beside the ordinary question. */
+  agentTurn?: boolean;
+  /** An ordinary question that a report said still waits. Another question no longer takes its place. */
+  reminded?: boolean;
   /** For a question that T3 waits on: its words. Null while T3 has not sent them, or when a card cannot show all of them. */
   question?: KeptQuestion | null;
   /** For an approval that T3 waits on: which one it is, and which words it has. */
@@ -160,6 +165,7 @@ export interface StoredAsk {
 export type AskInput = Pick<StoredAsk, 'id' | 'environmentId' | 'nativeThreadId' | 'askId' | 'kind' | 'askAt' | 'content'>;
 
 type Row = Record<string, unknown>;
+type PlainKind = 'ordinary' | 'reminded' | 'report' | 'repeated_question';
 
 /**
  * How an ask closes for what the agent wrote since or for a run that was undone, not for an answer. A later
@@ -360,6 +366,23 @@ export class EnvironmentAskStore {
       if (untied) note(thread + '/' + untied, info);
     }
     return found;
+  }
+
+  /** Even a replaced or answered question keeps its kind when T3 leaves out who started the run. */
+  plainKinds(environmentId: string, threadId: string): Map<string, PlainKind> {
+    const rows = this.db.prepare(`SELECT ask_id, resolution_note, json_extract(content_json, '$.agentTurn') AS extra,
+      json_extract(content_json, '$.reminded') AS reminded FROM environment_asks
+      WHERE environment_id = ? AND native_thread_id = ? AND kind = 'plain'`).all(environmentId, threadId);
+    return new Map(rows.map((row) => [String(row.ask_id), row.resolution_note === 'repeated_question' ? row.resolution_note
+      : row.extra ? 'report' : row.reminded ? 'reminded' : 'ordinary']));
+  }
+
+  /** A report said that this question still waits. Its card says so too, for the history reader. */
+  remind(id: string): void {
+    this.db.prepare(`UPDATE environment_asks SET content_json = json_set(content_json, '$.reminded', json('true')), updated_at = ?,
+      card_due = CASE WHEN status = 'open' THEN 1 ELSE card_due END
+      WHERE id = ? AND json_extract(content_json, '$.agentTurn') IS NULL AND json_extract(content_json, '$.reminded') IS NULL`)
+      .run(new Date().toISOString(), id);
   }
 
   /** A thread's asks that nothing shows were dealt with, oldest first: open, or only put away. */
@@ -631,10 +654,16 @@ export class EnvironmentAskStore {
   /**
    * The newest asks that were filed on a thread, open or closed. Each took the place of those before it: a question that the
    * agent stopped for, a report on a failure from after that, a question in plain words, and what it asked in passing.
+   * A reminder is no question, and what it repeats stands beside a newer one.
    */
   newestAsks(environmentId: string, nativeThreadId: string): StoredAsk[] {
-    const asks = [A_QUESTION, STOPPED, "kind = 'plain'", `kind IN ${IN_PASSING}`]
+    const plain = "kind = 'plain' AND coalesce(resolution_note, '') <> 'repeated_question' AND coalesce(json_extract(content_json, '$.agentTurn'), 0)";
+    const asks = [A_QUESTION, STOPPED, plain + ' = 0', plain + ' = 1', `kind IN ${IN_PASSING}`]
       .flatMap((kind) => this.newest(environmentId, nativeThreadId, kind) ?? []);
+    const since = this.newest(environmentId, nativeThreadId, plain + ' = 0')?.createdAt ?? '';
+    asks.push(...(this.db.prepare(`SELECT * FROM environment_asks WHERE environment_id = ? AND native_thread_id = ? AND kind = 'plain'
+      AND json_extract(content_json, '$.reminded') = 1 AND resolved_at >= ? ORDER BY ask_at, rowid`)
+      .all(environmentId, nativeThreadId, since) as Row[]).map(rowToAsk));
     return asks.filter(({ id }, at) => asks.findIndex((ask) => ask.id === id) === at);
   }
 
@@ -759,6 +788,8 @@ const NEW_RULES = {
   reports: 'machine_reports_quiet_before',
   /** The version before left out every question without closing lines. */
   plain: 'plain_questions_quiet_before',
+  /** The version before skipped plain questions in turns started by another agent. */
+  agentTurns: 'agent_turns_quiet_before',
   /** Even a fresh inbox reads the last three days without ringing. */
   discovery: 'discovery_start',
 };
@@ -858,6 +889,14 @@ export interface ThreadEvidence {
   runStatus?: (mark: MessageMark) => string | undefined;
   /** Since when a question in plain words is an ask there, in milliseconds. One from before is none, so it takes no other one's place. */
   plainSince?: number;
+  /** Only for the extra question. T3 may no longer send the message that began its run. */
+  agentSince?: number;
+  /** A reminder belongs to neither search. Otherwise, whether another agent began the turn. */
+  plainKinds?: ReadonlyMap<string, PlainKind>;
+  /** An ordinary question still waits, so a turn whose start is missing cannot replace it. */
+  waitingPlain?: boolean;
+  /** The message that began each run still in view. T3 can name it without sending its words. */
+  begunBy?: ReadonlyMap<string, string>;
   /** Since when a closing block that asks for nothing leaves a question open. Without it such a block closes the thread. */
   doneRuleFrom?: number;
   /** The messages there that went out from a card, by their ID, each with the message whose ask it is for. */
@@ -1068,6 +1107,7 @@ export function noteMessage(evidence: ThreadEvidence, message: Message): void {
   }
   evidence.marks = chronological(evidence.marks);
   keepLatest(evidence);
+  if (evidence.begunBy?.size && evidence.marks.length >= MAX_MARKS) noteStarters(evidence, []);
 }
 
 /**
@@ -1110,6 +1150,15 @@ export const isTakenBack = ({ evidence, takenBack }: { evidence: Pick<ThreadEvid
   { id, runId, writtenAt }: Pick<MessageMark, 'id' | 'runId' | 'writtenAt'>): boolean =>
   takenBack.has(id) || Boolean(runId && takenBack.has(runId)) || isUndone(evidence, writtenAt);
 
+// A later read can leave out a run while we still hold its messages. Forget the ID with its last message.
+export function noteStarters(evidence: ThreadEvidence, runs: readonly RunMark[]): void {
+  const kept = new Set(evidence.marks.map((m) => m.runId));
+  const begunBy = new Map<string, string>();
+  for (const [id, start] of evidence.begunBy ?? []) if (kept.has(id)) begunBy.set(id, start);
+  for (const { id, userMessageId } of runs) if (userMessageId && kept.has(id)) begunBy.set(id, userMessageId);
+  evidence.begunBy = begunBy;
+}
+
 /**
  * Takes in a read of the thread, and returns its messages, oldest first. T3 deletes none when a person goes back:
  * the runs that are undone end at that moment, and a read names only the newest of them, until another run begins.
@@ -1125,7 +1174,9 @@ export function noteRead(evidence: ThreadEvidence, { messages, runs }: { message
   const said = inOrder({ messages, runs });
   // A read that holds the agent's last message from before holds all that it said since.
   if (said.some((m) => m.id === evidence.gap?.id)) evidence.gap = null;
-  return { messages: said, marks: noteWindow(evidence, said, limit) };
+  const marks = noteWindow(evidence, said, limit);
+  noteStarters(evidence, runs);
+  return { messages: said, marks };
 }
 
 /** The thread went on while T3 could not say so. */
@@ -1286,12 +1337,18 @@ const CUT_SHORT: ReadonlySet<string | undefined> = new Set(['failed', 'interrupt
 const dealsWithPlain = (closing: ParsedClosingBlock) =>
   closing.state === 'DONE' || (!closing.leavesOpen && (closing.state === 'NEEDS YOU' || closing.items.length > 0));
 
-/** Whether another agent sent the message that the run of this one is about, so that what it asks is for that agent. */
-export function isForAgent(mark: MessageMark, earlier: readonly MessageMark[]): boolean {
+/** Whether another agent started the run without a word from the person. Such questions stand beside the others. */
+export function isForAgent(mark: MessageMark, earlier: readonly MessageMark[], missingStart = false, start?: string): boolean {
   // Without the name of its run, the last message before it counts.
   const its = mark.runId ? earlier.filter((m) => m.sent && m.runId === mark.runId) : earlier.filter((m) => m.sent).slice(0, 1);
-  return Boolean(its.at(-1)?.byAgent) && !its.some((m) => m.human);
+  if (its.some((m) => m.human)) return false;
+  // What comes in while the agent works, such as a report or the end of a test, does not say who began the turn.
+  const first = start ? its.find((m) => m.id === start) : its.at(-1);
+  return first ? Boolean(first.byAgent) : missingStart;
 }
+
+// T3 gives a typed message a plain UUID. A reply sent by command can have a prefix, so check our own records too.
+const TYPED_MESSAGE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 /** The finished messages, from the one that was begun last: T3 can touch an old one again. */
 const newestFirst = (marks: readonly MessageMark[]): MessageMark[] =>
@@ -1303,7 +1360,9 @@ const newestFirst = (marks: readonly MessageMark[]): MessageMark[] =>
  * when its run got through and ended with it. When the agent went on after it in that run, or was cut short, only a
  * question that is surely for the person counts.
  */
-export function plainAsks({ marks, runStatus = () => undefined, plainSince = -Infinity }: ThreadEvidence): ReadonlySet<MessageMark> {
+export function plainAsks({ marks, runStatus = () => undefined, plainSince = -Infinity, agentSince = -Infinity, plainKinds, waitingPlain,
+  begunBy, sent }: ThreadEvidence,
+  agentTurn = false): ReadonlySet<MessageMark> {
   const asks = new Set<MessageMark>();
   const mayAsk = (mark: MessageMark) => mark.plain !== null && (mark.discovered || time(mark.writtenAt) >= plainSince);
   if (!marks.some(mayAsk)) return asks;
@@ -1321,7 +1380,15 @@ export function plainAsks({ marks, runStatus = () => undefined, plainSince = -In
     const status = runStatus(mark);
     if (GOES_ON.has(status) || status === UNDONE) continue;
     const whole = ends && !CUT_SHORT.has(status);
-    if ((whole || mark.plain!.sure) && !isForAgent(mark, all.slice(at + 1))) asks.add(mark);
+    if (!whole && !mark.plain!.sure) continue;
+    if (agentTurn && time(mark.writtenAt) < agentSince) continue;
+    // Only an unknown turn without its start must stand beside an unanswered question.
+    const start = mark.runId ? begunBy?.get(mark.runId) : undefined;
+    const personal = start && (sent?.has(start) || TYPED_MESSAGE.test(start));
+    const kind = plainKinds?.get(mark.id);
+    if (kind === 'repeated_question') continue;
+    const extra = kind ? kind === 'report' : isForAgent(mark, all.slice(at + 1), waitingPlain && !mark.handed && !personal, start);
+    if (agentTurn === extra) asks.add(mark);
   }
   return asks;
 }
@@ -1334,10 +1401,10 @@ export function plainAsks({ marks, runStatus = () => undefined, plainSince = -In
  * only with what its own run asked, as `settles` says. A question that the person asked back is no answer, and what the
  * agent replies to it is none either.
  */
-function searchPlain(evidence: ThreadEvidence, beside?: MessageMark[]): { ask: MessageMark | null; end: MessageMark | null } {
+function searchPlain(evidence: ThreadEvidence, agentTurn = false, beside?: MessageMark[]): { ask: MessageMark | null; end: MessageMark | null } {
   const { marks, doneRuleFrom = Infinity } = evidence;
   const wrote = Math.max(wroteAt(evidence) ?? -Infinity, evidence.formAt);
-  const asks = plainAsks(evidence);
+  const asks = plainAsks(evidence, agentTurn);
   /** Where the DONE next after a message stands. */
   let done = -1;
   let offer: MessageMark | null = null;
@@ -1365,9 +1432,9 @@ function searchPlain(evidence: ThreadEvidence, beside?: MessageMark[]): { ask: M
  * What a thread still asks the person in plain words, or null. While the agent has yet to hear a message of theirs,
  * or works on it, nothing: it wrote its question before it read that, and may get past it.
  */
-export function openPlainAsk(evidence: ThreadEvidence, beside?: MessageMark[]): MessageMark | null {
+export function openPlainAsk(evidence: ThreadEvidence, beside?: MessageMark[], agentTurn = false): MessageMark | null {
   const unheard = evidence.marks.some((m) => m.human && m.runId && GOES_ON.has(evidence.runStatus?.(m)));
-  return unheard ? null : searchPlain(evidence, beside).ask;
+  return unheard ? null : searchPlain(evidence, agentTurn, beside).ask;
 }
 
 /** The latest finished closing block, whatever it says. */
@@ -1432,7 +1499,7 @@ type RunOf = Pick<AskContent, 'runId' | 'runStartedAt' | 'runEndedAt'>;
 /** A run as T3 lists it, by its ID and the time it started. */
 export interface RunStart { id: string; startedAt?: string | null }
 /** A run as T3's thread projection lists it. */
-export interface RunMark extends RunStart { status: string; completedAt?: string | null; queueHeld?: boolean | null }
+export interface RunMark extends RunStart { status: string; userMessageId?: string | null; completedAt?: string | null; queueHeld?: boolean | null }
 /** T3 holds back what waits when a run fails. It starts only with a person's next message, so until then nothing is under way. */
 export const isHeld = ({ status, queueHeld }: Pick<RunMark, 'status' | 'queueHeld'>) => status === 'queued' && Boolean(queueHeld);
 /** A run as an ask knows it: T3's ID for it, when it started, or both. */
@@ -1530,7 +1597,7 @@ export const OVER: Closed = { note: 'superseded_in_t3' };
 /** The agent asked something after it, which took its place. */
 export const REPLACED: Closed = { note: ASKED_AGAIN };
 export type Closable = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & {
-  kind: Exclude<AskKind, 'request'>; content?: RunOf & Partial<Pick<AskContent, 'items' | 'body' | 'cardKind' | 'writtenAt' | 'offer'>>;
+  kind: Exclude<AskKind, 'request'>; content?: RunOf & Partial<Pick<AskContent, 'items' | 'body' | 'cardKind' | 'writtenAt' | 'offer' | 'agentTurn'>>;
   closure?: Closure | null; reopenedAt?: string | null;
 };
 
@@ -1545,7 +1612,7 @@ export type Closable = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & {
  * One whose card a person opened again closes only with what a person did in T3 after that: they wrote, or
  * went back to before it. What an agent asked in passing has rules of its own.
  */
-export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed = true, runs: Iterable<RunStart> = []): Closed | null {
+export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed = true, runs: Iterable<RunStart> = [], onlyAnswers = false): Closed | null {
   if (isInPassing(ask)) return closureInPassing(ask, evidence);
   const { marks } = evidence;
   const humanAt = wroteAt(evidence) ?? -Infinity;
@@ -1605,13 +1672,17 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
     const answer = marks.find(answers);
     if (answer) return answered(answer, askAt, null);
     if (Math.max(humanAt, evidence.formAt) > askAt) return answered(null, askAt, null);
+    // For a question already replaced, only a later answer can make that closure final.
+    if (onlyAnswers) return null;
     const began = time(own?.writtenAt ?? ask.content?.writtenAt ?? ask.askAt);
     const isLater = (mark: MessageMark) => time(mark.writtenAt) > began ||
       (time(mark.writtenAt) === began && index >= 0 && marks.indexOf(mark) > index);
-    const { ask: newest, end } = searchPlain(evidence);
+    const { ask: newest, end } = searchPlain(evidence, ask.content?.agentTurn);
+    // One that a report said still waits gives way only to the same question.
+    const stays = newest && evidence.plainKinds?.get(ask.askId) === 'reminded' && !asksSame({ body: newest.text ?? '' }, { body: ask.content?.body ?? '' });
     // It closes with what dealt with every question before it, with a newer one, which an offer is not, or with the
     // DONE of its own run.
-    const isDealtWith = (end && !end.human && isLater(end)) || (newest && isLater(newest) && (!newest.plain?.offer || ask.content?.offer)) ||
+    const isDealtWith = (end && !end.human && isLater(end)) || (newest && !stays && isLater(newest) && (!newest.plain?.offer || ask.content?.offer)) ||
       marks.some((mark, at) => !mark.streaming && mark.closing && isLater(mark) && dealsWithPlain(mark.closing) && settles(evidence, ask, at));
     // Or the agent changed the message into something else, or the person went back to before it.
     const isGone = own ? !own.streaming && !own.plain && !own.unread : undone;
@@ -1689,6 +1760,7 @@ export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { co
   // A question or an approval of T3's own is answered in T3.
   if (ask.kind === 'request') return NOT_PENDING;
   const evidence: ThreadEvidence = { ...emptyEvidence(known.threadId), ending: known.ending, plainSince: known.plainSince, doneRuleFrom: known.doneRuleFrom,
+    agentSince: known.agentSince, plainKinds: known.plainKinds, waitingPlain: known.waitingPlain, begunBy: known.begunBy,
     sent: known.sent, runStatus: ({ runId }) => runs.find((run) => run.id === runId)?.status };
   const { marks } = noteRead(evidence, { messages, runs }, Infinity);
   const copies = copiesIn(evidence.marks, evidence.doneRuleFrom);
