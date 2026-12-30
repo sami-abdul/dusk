@@ -167,6 +167,20 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
     });
 
     const explicitAnswerAsks = [
+      'Your OK for three of the five texts',
+      'Your answer on the page title',
+      'Your reply, so I can go on with the app',
+      'Your answer to the two questions',
+      'Your answers to these',
+      'Your reply to all three',
+      'Your answer to the first of the three questions',
+      'Your answer to why the price changed',
+      'Your reply by number on the eleven Linear rows',
+      'Your reply to this',
+      'Your reply to both',
+      'Your answer to it',
+      'Your reply, so I can post it on the page',
+      'Your OK to 12 of the 15 texts',
       'Your answer to the question about the client',
       'Your answer on the client question',
       'Your answer to the point about the team',
@@ -285,6 +299,9 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
     });
 
     it.each([
+      'Your OK to her',
+      'Your OK to him',
+      'Your OK to them',
       'Your OK to the landlord',
       'Your OK to the new supplier',
       'Your OK to the owner, so they can start',
@@ -296,6 +313,14 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
       'Your OK to Dana, so she can start',
       'Your yes to the invitation in the calendar',
       'Your reply on the pull request',
+      'Your reply to the plumber about Tuesday',
+      'Your answer to the hotel',
+      'Your reply to the email from the bank',
+      'Your reply to the invitation',
+      'Your reply on GitHub',
+      'Your answer in Linear',
+      'Your reply in Gmail',
+      'Your answer on Notion',
       'Your reply to the landlord about the rent',
       'Your answer to the supplier',
       'Your answer to the owner about the price',
@@ -323,6 +348,9 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
     });
 
     const permissionAsks = [
+      'Your OK to call the bank',
+      'Your OK to invite the team',
+      'Your OK to the plumber',
       'Your OK to the changes',
       'Your OK to the two texts',
       'Your yes to the new text',

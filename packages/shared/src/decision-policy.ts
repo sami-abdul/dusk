@@ -522,18 +522,28 @@ const DESCRIPTION = new RegExp(
 );
 const REPLY_VALUE = /^(?:days?|dates?|times?|deadlines?|names?|(?:user )?ids?|(?:(?:phone|order) )?numbers?|email address(?:es)?|counts?|answers?|decisions?|repl(?:y|ies)|choices?|prices?|amounts?)(?=$|[.,?!;:]| (?:for|of|on|from|to|about|by|so|and|or|you)\b)/i;
 // "The client" can receive a reply. "The client text" and "the owner's draft" can receive approval.
+const DESTINATION_END = '(?=$|[.,?!;:]| (?:about|on|for|by|so|who|that|before|after|with|if|once|and|in|to|today|tomorrow)\\b)';
 const RECIPIENT = new RegExp(
-  '^(?:(?:the|my|our|your|both|all|a) )?(?:(?!about |of |to |for |on )\\w+ ){0,2}' +
-  '(?:(?:client|customer|team|colleague|bank|landlord|tenant|owner|manager|supplier|vendor|partner|lawyer|accountant|' +
+  '^(?:(?:the|my|our|your|both|all|a) (?:(?!about |of |to |for |on )\\w+ ){0,2})?' +
+  '(?:him|her|them|(?:client|customer|team|colleague|bank|landlord|tenant|owner|manager|supplier|vendor|partner|lawyer|accountant|' +
   'insurer|contractor|developer|designer|investor|candidate|guest|school|office|staff)s?|boss(?:es)?|(?:agenc|famil)(?:y|ies))' +
-  '(?=$|[.,?!;:]| (?:about|on|for|by|so|who|that|before|after|with|if|once|and|in|today|tomorrow)\\b)', 'i'
+  DESTINATION_END, 'i'
 );
+const REPLY_PLACE = new RegExp(
+  '\\b(?:(?:on|in) (?:\\w+ ){0,2}(?:pull request|issue|ticket|slack|teams|whatsapp|linkedin|github|linear|gmail|notion|' +
+  'form|portal|app|page|site|thread|document|sheet|calendar|survey|invitation)|by (?:email|mail|phone|text))' + DESTINATION_END, 'i'
+);
+const AGENT_QUESTION = new RegExp(
+  '^(?:\\d+\\b|' + WH_WORDS + '\\b|(?:this|these|both|it|all ' + COUNT + ')[.!?]*$|' +
+  '(?:(?:the|my|both|all|these|this|that) )?(?:\\w+ of the )?(?:\\w+ ){0,2}' +
+  '(?:question|point|number|offer|option|item|row|decision|proposal|suggestion|list)s?\\b)', 'i'
+);
+const APPROVAL_CHOICE = new RegExp('^(?:(?:to|on|for) )?(?:which|what|when|where|who|how|(?:one|' + COUNT + ') of|either)\\b', 'i');
 
 function namesRecipient(target: string): boolean {
   return /^\p{Lu}/u.test(target) || RECIPIENT.test(target);
 }
 
-const REPLY_PLACE = /\b(?:(?:on|in) (?:\w+ ){0,2}(?:pull request|issue|ticket|slack|teams|whatsapp|linkedin|form|portal|app|page|site|thread|document|sheet|calendar|survey|invitation)|by (?:email|mail|phone|text))\b/i;
 const ELSEWHERE = /\b(?:in (?:the )?(?:\w+ )?(?:app|portal|calendar)|on the phone)\b/i;
 const REQUEST_YES = /^(?:confirm whether\b|(?:give (?:me|us) )?(?:a|one|the|your) (?:yes|go(?:-ahead)?|ok)(?=$|[.,?!;:]| (?:to|for|on|or|and|plus|also|then)\b))/i;
 const CONFIRM_QUESTION = new RegExp(`^confirm ${WH_WORDS}\\b`, 'i');
@@ -567,7 +577,7 @@ function replyFor(body: string, ask: string): 'yes' | 'words' | null {
     const first = rest.split(/,| (?:and|plus|also|then|so) /i, 1)[0];
     const target = first.match(/^to (.+)/i);
     if ((target && namesRecipient(target[1])) || ELSEWHERE.test(first)) return null;
-    if (/^(?:(?:to|on|for) )?(?:which|what|when|where|who|how|one of|two of|either)\b/i.test(rest) || /\bor\b/i.test(rest)) return 'words';
+    if (APPROVAL_CHOICE.test(rest) || /\bor\b/i.test(rest)) return 'words';
     if (asksForMore(ask)) return 'words';
     return anotherStep ? null : 'yes';
   }
@@ -587,8 +597,12 @@ function replyFor(body: string, ask: string): 'yes' | 'words' | null {
     return /^(?:days?|dates?|times?|deadlines?)(?=$|[.,?!;:]| (?:for|of)\b)/i.test(value) ? 'words' : null;
   }
   if (/^(?:answers?|repl(?:y|ies))\b/i.test(value)) {
-    const target = value.match(/\b(?:to|for) (.+)/i);
-    return (target && namesRecipient(target[1])) || REPLY_PLACE.test(value) ? null : 'words';
+    const first = value.split(/,| so /i, 1)[0];
+    if (REPLY_PLACE.test(first)) return null;
+    const to = first.match(/\bto (.+)/i);
+    if (to) return AGENT_QUESTION.test(to[1]) ? 'words' : null;
+    const recipient = first.match(/\bfor (.+)/i);
+    return recipient && namesRecipient(recipient[1]) ? null : 'words';
   }
   if (/^(?:names?|(?:(?:phone|order) )?numbers?|(?:user )?ids?|dates?) on\b/i.test(value)) return null;
   return REPLY_VALUE.test(value) ? 'words' : null;
