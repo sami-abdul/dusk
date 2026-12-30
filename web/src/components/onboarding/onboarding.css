@@ -1139,7 +1139,7 @@ input.onb-work-field { display: block; width: calc(100% + 6px); height: 20px; ma
   .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action, .plan-options select) { scroll-margin-block: 12px; }
 }
 /* A low window, as on a phone held sideways: the list alone would have less than one plan of room, so the whole card
-   scrolls, beside a bar that says so. A browser leaves such a phone 290px, and the sentence with its button needs 180. */
+   scrolls, beside a bar that says so. */
 @media (width > 760px) and (max-height: 520px) {
   .onb-chrome { padding-block: 4px; }
   .onb-unpaired { margin-bottom: 0; padding-block: 2px; }
@@ -1152,7 +1152,7 @@ input.onb-work-field { display: block; width: calc(100% + 6px); height: 20px; ma
   .onb-float:is([data-onb-tidying], [data-onb-work]) { flex: none; max-height: none; }
   .onb-float:is([data-onb-tidying], [data-onb-work]) > .onb-float-body { overflow: visible; -webkit-mask-image: none; mask-image: none; }
   /* Room for the ring around its button, once that is brought into view */
-  .onb-float[data-onb-tidying] > .onb-float-foot { scroll-margin-bottom: 6px; }
+  .onb-float[data-onb-tidying] > .onb-float-foot > [data-onb-continue] { scroll-margin-bottom: 6px; }
   /* A list of work can be long, so the way on stays in sight */
   .onb-float[data-onb-work] { padding-bottom: 0; }
   .onb-float[data-onb-work] > .onb-float-foot {
@@ -1166,6 +1166,12 @@ input.onb-work-field { display: block; width: calc(100% + 6px); height: 20px; ma
     background: var(--surface-raised);
   }
   .onb-float[data-onb-work] :is(button, input, textarea) { scroll-margin-block: 12px calc(var(--foot-height, 60px) + 6px); }
+}
+
+/* A phone held sideways can leave just 290px. Give the sentence more width so it fits above the button. */
+@media (width > 760px) and (max-height: 340px) {
+  .onb-stage:has([data-onb-tidying]) { grid-template-columns: minmax(230px, 0.62fr) 1.38fr; }
+  .onb-float[data-onb-tidying] { max-width: 520px; }
 }
 
 /* The connect screen: the list of T3 machines, one row each, and the two ways on */

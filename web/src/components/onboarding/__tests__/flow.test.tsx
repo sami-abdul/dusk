@@ -481,9 +481,9 @@ describe('the setup flow', () => {
   function page(height: number) {
     const at = { top: 883 };
     const box = (h: number) => () => ({ top: at.top, bottom: at.top + h, left: 20, right: 600, width: 580, height: h });
-    const sentence = { getBoundingClientRect: box(40), parentElement: null, closest: () => foot };
-    const button = { getBoundingClientRect: () => ({ ...box(40)(), top: at.top + 48, bottom: at.top + 88 }), parentElement: null, focus: vi.fn() };
     const foot = { scrollIntoView: vi.fn() };
+    const sentence = { getBoundingClientRect: box(40), parentElement: null, closest: () => foot };
+    const button = { getBoundingClientRect: () => ({ ...box(40)(), top: at.top + 48, bottom: at.top + 88 }), parentElement: null, focus: vi.fn(), scrollIntoView: vi.fn() };
     vi.stubGlobal('document', { querySelector: (sel: string) => (sel === '[data-onb-tidy-foot]' ? sentence : sel === '[data-onb-continue]' ? button : null) });
     Object.assign(win, { innerHeight: height, innerWidth: 700 });
     return { at, button, foot };
@@ -500,12 +500,14 @@ describe('the setup flow', () => {
     await toTidying(flow);
     // Nothing is picked: there is nothing to bring into view.
     await enter();
-    expect(view.foot.scrollIntoView).not.toHaveBeenCalled();
+    expect(view.button.scrollIntoView).not.toHaveBeenCalled();
     await call(tidying(flow).onPick, codexPick);
     // The foot starts 883 pixels down in a window 600 tall: nothing is recorded and the step stays.
     await call(tidying(flow).onContinue);
     expect(step(flow)).toBe(TIDYING_STEP);
-    expect(view.foot.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(view.button.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(view.button.scrollIntoView).toHaveBeenCalledWith({ block: 'end' });
+    expect(view.foot.scrollIntoView).not.toHaveBeenCalled();
     expect(view.button.focus).toHaveBeenCalledTimes(1);
     await wait(SAVE_DELAY_MS);
     expect(sent('PATCH /api/onboarding/state').some((body) => body.maintenanceConsent)).toBe(false);
@@ -526,7 +528,7 @@ describe('the setup flow', () => {
     await call(tidying(flow).onPick, codexPick);
     await call(tidying(flow).onContinue);
     expect(step(flow)).toBe(TIDYING_STEP);
-    expect(view.foot.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(view.button.scrollIntoView).toHaveBeenCalledTimes(1);
     await call(tidying(flow).onContinue);
     expect(step(flow)).toBe(TOOLS_STEP);
   });
@@ -561,7 +563,7 @@ describe('the setup flow', () => {
     await call(tidying(flow).onPick, codexPick);
     await look();
     await enter();
-    expect(view.foot.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(view.button.scrollIntoView).toHaveBeenCalledTimes(1);
     view.at.top = 400;
     // A second press 55 ms later, on the main button that now has focus, does nothing.
     await wait(55);
@@ -628,7 +630,7 @@ describe('the setup flow', () => {
     for (const on of ['button', 'input'] as const) expect(await enter(on)).toEqual({ prevented: false });
     view.at.top = 883;
     for (const on of ['button', 'input'] as const) expect(await enter(on)).toEqual({ prevented: false });
-    expect(view.foot.scrollIntoView).not.toHaveBeenCalled();
+    expect(view.button.scrollIntoView).not.toHaveBeenCalled();
     expect(view.button.focus).not.toHaveBeenCalled();
     expect(step(flow)).toBe(TIDYING_STEP);
   });
@@ -732,7 +734,7 @@ describe('the setup flow', () => {
     vi.stubGlobal('document', { querySelector: shown });
     expect(await enter()).toEqual({ prevented: true });
     expect(step(flow)).toBe(TIDYING_STEP);
-    expect(view.foot.scrollIntoView).not.toHaveBeenCalled();
+    expect(view.button.scrollIntoView).not.toHaveBeenCalled();
     await look();
     await enter();
     expect(step(flow)).toBe(TOOLS_STEP);

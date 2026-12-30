@@ -31,8 +31,8 @@ function fullyVisible(el: Measured, win: { innerHeight: number; innerWidth: numb
  */
 export function tidyingFootInView(): { mounted: boolean; inView: boolean; reveal: () => boolean } | null {
   if (typeof document === 'undefined' || typeof window === 'undefined') return null;
-  const sentence = document.querySelector('[data-onb-tidy-foot]') as unknown as (Measured & { closest?: (s: string) => unknown }) | null;
-  const button = document.querySelector('[data-onb-continue]') as unknown as (Measured & { focus?: (o?: object) => void }) | null;
+  const sentence = document.querySelector('[data-onb-tidy-foot]') as unknown as Measured | null;
+  const button = document.querySelector('[data-onb-continue]') as unknown as (Measured & { scrollIntoView?: (o?: object) => void; focus?: (o?: object) => void }) | null;
   const measure = () => Boolean(sentence && button && fullyVisible(sentence, window as never) && fullyVisible(button, window as never));
   return {
     mounted: Boolean(sentence && button),
@@ -41,8 +41,8 @@ export function tidyingFootInView(): { mounted: boolean; inView: boolean; reveal
       // Not mounted yet, as while the step animates in, when the button found may be the last step's:
       // touch nothing, and since nothing says it can never fit, the next press measures again.
       if (!sentence || !button) return true;
-      const foot = (sentence.closest?.('.onb-float-foot') ?? button) as { scrollIntoView?: (o?: object) => void } | null;
-      foot?.scrollIntoView?.({ block: 'end' });
+      // The quiet button follows the main one. Scrolling to the end of the whole foot can hide the sentence.
+      button.scrollIntoView?.({ block: 'end' });
       button.focus?.({ preventScroll: true });
       return measure();
     },
