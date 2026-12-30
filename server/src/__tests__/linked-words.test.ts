@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { hashDecisionItem, type ClosedByWords, type StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { AnswerReader } from '../answers/reader.js';
 import { Store } from '../db.js';
+import { extractDecisionProgress } from '../services/decisions.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { EnvironmentAskStore } from '../t3-host/asks.js';
@@ -1007,14 +1009,10 @@ describe('An ask that the person moves to another day', () => {
     expect(now.alerts.slice(now === d ? was : 0)).toEqual(['ask-2']);
   });
 
-  /** The paired link and the local history reader see the same conversation. */
-  async function repeatWithBoth(first: string, second: string[], closed = false) {
+  /** T3 on this computer, with or without its history reader. */
+  async function onThisComputer(talk: Thread, first: string, dbPath = database(), readers: Parameters<typeof server>[4] = {}) {
     const t3 = await anotherMachine('studio');
     const history = ownHistory();
-    const talk = thread();
-    talk.ends('ask-1', ASKS(...POINTS), 1);
-    talk.says({ ...said('go', 'user', 'Look at the lights too.', 2), createdBy: 'agent', runId: 'run-2' });
-    talk.run({ id: 'run-2', startedAt: at(2), userMessageId: 'go' });
     let write = 0;
     const hold = () => {
       const [row] = talk.snapshot().threads;
@@ -1026,7 +1024,8 @@ describe('An ask that the person moves to another day', () => {
     };
     hold();
     if (first === 'history returns') history.breaks();
-    const d = await server(t3, database(), history.config);
+    const config = first === 'link alone' ? { t3EnvironmentId: 'studio' } : history.config;
+    const d = await server(t3, dbPath, config, undefined, readers);
     const heard = vi.spyOn(EnvironmentAggregator.prototype, 'update');
     await d.sync.syncNow(true);
     await d.environments.checkLocal();
@@ -1045,6 +1044,100 @@ describe('An ask that the person moves to another day', () => {
       if (first !== 'local first') await d.sync.syncNow(true);
     };
     const cards = () => d.store.listCards('open').filter((one) => one.threadTitle === 'New shop');
+    return { t3, history, d, both, cards };
+  }
+
+  const plain = 'Should I remove the redirect?';
+  const orders = ['link alone', 'local first', 'link first'];
+
+  async function withReport(first: string, list: boolean) {
+    const talk = thread();
+    talk.ends('ask-1', list ? ASKS(...POINTS) : 'The page is ready.', 1);
+    const dbPath = database();
+    const seed = new Store(dbPath);
+    for (const key of ['done_rule_from', 'answers_read_since', 'agent_turns_quiet_before', 'plain_questions_quiet_before', 'discovery_start']) {
+      seed.setMeta(key, at(0));
+    }
+    seed.close();
+    const reads = plan();
+    const { d, both, cards } = await onThisComputer(talk, first, dbPath, list ? {} : { readAnswer: reads.readAnswer });
+    const start = (id: string, minute: number) => {
+      talk.says({ ...said(id, 'user', 'Check the page too.', minute), createdBy: 'agent', senderThreadId: 'lead', runId: id });
+      talk.run({ id, startedAt: at(minute), userMessageId: id });
+    };
+    if (list) {
+      start('repeat', 4);
+      talk.queues(answerTo('ask-1'), queuedReply, 5, 'reply');
+      await both();
+      await soon(() => expect(cards()[0]?.items[1].needed?.day).toBe(movedTo));
+      talk.ends('ask-2', ASKS(...[...POINTS].reverse()), 7);
+      await both();
+      talk.run({ id: 'reply', status: 'running', startedAt: at(8) });
+      talk.ends('on', 'I noted the day.', 9);
+      await both();
+      await soon(() => expect(cards()[0]?.askMessageId).toBe('ask-2'));
+    }
+    // The history reader never files a plain question. Let the link file it straight away.
+    const { askWaitMs } = READER_BOUNDS;
+    Object.assign(READER_BOUNDS, { askWaitMs: 0 });
+    cleanup.push(() => { Object.assign(READER_BOUNDS, { askWaitMs }); });
+    start('report', 10);
+    talk.ends('plain', plain, 11);
+    await both();
+    await soon(() => expect(cards().some((card) => card.askMessageId === 'plain')).toBe(true));
+    expect(new EnvironmentAskStore(d.store.db).get('@studio/shop/plain')?.content.agentTurn).toBe(true);
+    return { d, talk, both, cards, reads };
+  }
+
+  it.each(orders)('keeps the repeated list beside a question from another agent’s turn, %s', async (first) => {
+    const { d, both, cards } = await withReport(first, true);
+    await both();
+    expect(cards().map((card) => card.askMessageId).sort()).toEqual(['ask-2', 'plain']);
+    const list = cards().find((card) => card.askMessageId === 'ask-2')!;
+    expect(list.items.map((item) => item.ask)).toEqual([...POINTS].reverse());
+    expect(list.items[1].needed?.day).toBe(movedTo);
+    expect(extractDecisionProgress(list).items[2]?.text).toBe('Done.');
+    expect(d.alerts).toHaveLength(2);
+  });
+
+  it.each([...orders.map((first) => ({ first, how: 'Wait until Monday.' })), { first: 'link alone', how: 'Later' }])(
+    'keeps a question from another agent’s turn moved when RUNNING repeats it, $how, $first', async ({ first, how }) => {
+      const { d, talk, both, cards, reads } = await withReport(first, false);
+      const [card] = cards();
+      const monday = [1, 2, 3, 4, 5, 6, 7].map(day).find((date) => new Date(date).getUTCDay() === 1)!;
+      if (how === 'Later') {
+        const res = await d.call('POST', `/cards/${encodeURIComponent(card.id)}/status`, {
+          status: 'snoozed', snoozedUntil: '2099-01-01T00:00:00.000Z',
+        });
+        expect(res.status).toBe(200);
+      } else {
+        const id = answerTo('plain');
+        talk.says({ ...said(id, 'user', how, 12), runId: 'reply' });
+        talk.run({ id: 'reply', userMessageId: id, startedAt: at(12) });
+        talk.ends('on', 'I noted the day.', 13);
+        await both();
+        await soon(() => expect(reads.asked).toHaveLength(1));
+        reads.says({}, { moved: { 1: { words: 'Wait until Monday', day: monday } } });
+        await soon(() => expect(cards()[0]?.items[0].needed?.day).toBe(monday));
+      }
+      talk.begins('work', 14);
+      talk.ends('again', `I checked it.\n\nRUNNING\nNeeds operator: ${plain}\nDefault: wait`, 15);
+      await both();
+      await soon(() => expect(d.asks()['shop/again']).toBe('open'));
+      await both();
+      const waiting = [...cards(), ...d.store.listCards('snoozed')];
+      expect(waiting.map((one) => one.id)).toEqual([card.id]);
+      if (how === 'Later') expect(waiting[0].status).toBe('snoozed');
+      else expect(waiting[0].items[0].needed?.day).toBe(monday);
+      expect(d.alerts).toEqual([card.id]);
+    });
+
+  async function repeatWithBoth(first: string, second: string[], closed = false) {
+    const talk = thread();
+    talk.ends('ask-1', ASKS(...POINTS), 1);
+    talk.says({ ...said('go', 'user', 'Look at the lights too.', 2), createdBy: 'agent', runId: 'run-2' });
+    talk.run({ id: 'run-2', startedAt: at(2), userMessageId: 'go' });
+    const { t3, history, d, both, cards } = await onThisComputer(talk, first);
     const close = () => d.call('POST', `/cards/${encodeURIComponent(cards()[0].id)}/status`, { status: 'done' });
     talk.queues('typed', queuedReply, 5, 'run-3');
     await both();
