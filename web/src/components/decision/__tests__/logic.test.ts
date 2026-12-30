@@ -96,6 +96,13 @@ describe('row models', () => {
     item(ask, { defaultAction: '', hasDefault: false, reversible: false, defaultNote, ...extra });
 
   it.each([
+    'Your OK on which of the two texts to send', 'Your go on one of the two drafts', 'Your yes to either draft',
+    'Your yes to the wording and a date for the call', 'Your go on option 1 and your user ID', 'Your OK on the wording, the price',
+    'Your yes to the wording, and your user ID', 'Your answer on the price',
+    'Your OK and say how to send it', 'Your go and say the date', 'Your OK, tell me the price',
+    'Your yes to what to write', 'Your go on when to start', 'Your OK on where to send it', 'Your go on who to ask',
+    'Confirm points 1 and 2, or tell me what to change', 'Confirm option 1 or 2',
+    'Your reply', 'Your reply on the three rows', 'Your reply to 2', 'Your reply to both questions',
     'Give me the exact day for the call', 'Give me a short name for the shop', 'The exact time of the call',
     'Your travel dates for the trip', 'Two dates for the call', 'Your two answers', 'The three decisions from the last call',
     'Set a new day for the call', 'Your reply by number.', 'Your reply by number on the eleven rows.',
@@ -121,7 +128,7 @@ describe('row models', () => {
 
   it.each([
     'Give me a yes for the text', 'Give me the go for option 1', 'The go for the deploy',
-    'Your OK on the text', 'Your go-ahead for the deploy',
+    'Your OK on the text', 'Your go-ahead for the deploy', 'Your yes to the wording, then I send it.',
     'A yes to this text, so I can send it on.', 'Your yes to the wording.', 'A go on option 1.',
     'Confirm whether to close the old ticket.',
   ])('offers Yes only on the ordinary item for "%s"', (ask) => {
@@ -131,7 +138,26 @@ describe('row models', () => {
     expect(labels(sensitive)).toEqual(['Answer', 'Not now']);
   });
 
+  it('keeps the existing choices and Send step for a go-ahead to somebody else', () => {
+    const [row] = buildRowModels(card([waits('Your go-ahead to Dana', undefined)]));
+    expect(labels(row)).toEqual(['Done', 'Approve', 'Answer', 'Not now']);
+    expect(row.presses.map(goesAtOnce)).toEqual([false, false]);
+  });
+
   it.each([
+    'Your OK to Dana, so she can start', 'Your OK to the client', 'Your OK to both clients',
+    'Your OK to the customer', 'Your OK to the team', 'Your yes to the invitation in the calendar',
+    'Your yes in the portal', 'Your OK in the app', 'Your OK on the phone',
+  ])('keeps Done for permission given elsewhere: "%s"', (ask) => {
+    const [row] = buildRowModels(card([waits(ask, undefined)]));
+    expect(labels(row)).toEqual(['Done', 'Answer', 'Not now']);
+  });
+
+  it.each([
+    'Your reply on the pull request', 'Your reply by email to Dana', 'Your answer for the client about the price',
+    'Your reply to both clients', 'Your name on the contract', 'Your number on the form', 'Your user ID on the sheet',
+    'The date on the contract', 'Set a day for the call through the calendar', 'Set a date via the portal',
+    'Set a time using the app', 'Confirm the payment in the bank app, or tell me what stops you',
     'Your answer to Dana about the price', 'The answer to Dana', 'Your answer to the client, if you have not sent it',
     'Your reply to Dana', 'Set a day for the call in the calendar', 'Set the date for the release in the calendar',
     'Set a time for the call with Dana', 'Fix the time of the backup job', 'Confirm the payment in the bank app or by phone',

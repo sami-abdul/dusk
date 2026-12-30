@@ -4,3 +4,4 @@
 - [x] 1.2 Update the shared rules and the guide. Check the page and server agree.
 - [x] 1.3 Check single and numbered cards with the keyboard in light and dark at three sizes.
 - [x] 1.4 Keep outside steps, recognise short descriptions of values and withhold Yes for a second question.
+- [x] 1.5 Check that mixed requests need words, that replies elsewhere keep Done and that the server accepts the buttons on a card with a masked link.

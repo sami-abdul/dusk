@@ -18,3 +18,7 @@ Without a plan reading, the list, open card and keyboard SHALL omit "Done" when 
 #### Scenario: Permission and a second question
 - **WHEN** an agent asks for the go-ahead and also asks which option to use
 - **THEN** the item asks for words without offering "Yes"
+
+#### Scenario: A task link with a hidden address
+- **WHEN** the page shows the task number and "your yes to the wording" without the hidden address
+- **THEN** the server checks the same words for permission and still checks the original item for changes

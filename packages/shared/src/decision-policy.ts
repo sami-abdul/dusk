@@ -521,7 +521,9 @@ const DESCRIPTION = new RegExp(
   `^(?:an?|another|the|your|our|one|${COUNT}) (?:(?:exact|new|next|short|full|final|other|preferred|travel|${COUNT}) ){0,2}`, 'i'
 );
 const REPLY_VALUE = /^(?:days?|dates?|times?|deadlines?|names?|(?:user )?ids?|(?:(?:phone|order) )?numbers?|email address(?:es)?|counts?|answers?|decisions?|repl(?:y|ies)|choices?|prices?|amounts?)(?=$|[.,?!;:]| (?:for|of|on|from|to|about|by|so|and|or|you)\b)/i;
-const TO_SOMEONE = /^(?:answers?|repl(?:y|ies)) to (?!\d|(?:questions?|the (?:\w+ )?questions?|my|all|both|these)\b)/i;
+const REPLY_TARGET = /^(?:answers? on\b|(?:answers?|repl(?:y|ies))(?:[.!?]*$| by number\b| (?:on|to) (?:\d+\b|(?:(?:the|my|all|both|these) )?(?:\w+ )?(?:points?|questions?|decisions?|options?|items?|rows?)\b)))/i;
+const ELSEWHERE = /\b(?:in (?:the )?(?:\w+ )?(?:app|portal|calendar)|on the phone)\b/i;
+const RECIPIENT = /\bto (?:the |both |our |your )?(?:clients?|customers?|teams?)\b/i;
 const REQUEST_YES = /^(?:confirm whether\b|(?:give (?:me|us) )?(?:a|one|the|your) (?:yes|go(?:-ahead)?|ok)(?=$|[.,?!;:]| (?:to|for|on|or|and)\b))/i;
 const CONFIRM_QUESTION = new RegExp(`^confirm ${WH_WORDS}\\b`, 'i');
 
@@ -539,20 +541,28 @@ export function requestedReply(ask: string): 'yes' | 'words' | null {
 
 function replyFor(body: string, ask: string): 'yes' | 'words' | null {
   if (/, then (?!i\b|we\b)/i.test(body)) return null;
-  if (REQUEST_YES.test(body)) return /\bor\b|\band (?:whether|which|what|tell me)\b/i.test(ask) ? 'words' : 'yes';
+  if (REQUEST_YES.test(body)) {
+    if (ELSEWHERE.test(body) || RECIPIENT.test(body) || /\bto \p{Lu}/u.test(body)) return null;
+    if (/\b(?:or|which|what|when|where|who|how|one of|either|and whether)\b/i.test(ask)) return 'words';
+    const more = ask.split(/, *(?:and )?| and /i).slice(1);
+    return more.some((part) => /^(?:tell me|say)\b/i.test(part) || REPLY_VALUE.test(part.replace(DESCRIPTION, ''))) ? 'words' : 'yes';
+  }
   if (/^confirm /i.test(body)) {
-    const choice = /^confirm [\w:.-]+(?: [ap]m)? or /i.test(body) || /\bor (?:say|tell me|reply)\b/i.test(body);
+    if (ELSEWHERE.test(body)) return null;
+    const choice = /^confirm (?:option )?[\w:.-]+(?: [ap]m)? or /i.test(body) || /\bor (?:say|tell me|reply)\b/i.test(body);
     return choice || CONFIRM_QUESTION.test(body) ? 'words' : null;
   }
   if (/^let (?:me|us) know (?:which|what|who|where|how)\b/i.test(body)) return 'words';
   const time = /^(?:set |suggest |propose |fix (?=a ))/i;
   const request = body.replace(time, '').replace(/^(?:(?:give|send|tell) (?:me|us)|let (?:me|us) know) /i, '');
   const value = request.replace(DESCRIPTION, '');
-  if (value === request || TO_SOMEONE.test(value)) return null;
+  if (value === request) return null;
   if (time.test(body)) {
-    if (/\b(?:with|in|on|to|at)\b/i.test(value)) return null;
+    if (/\b(?:with|in|on|to|at|through|via|using)\b/i.test(value)) return null;
     return /^(?:days?|dates?|times?|deadlines?)(?=$|[.,?!;:]| (?:for|of)\b)/i.test(value) ? 'words' : null;
   }
+  if (/^(?:answers?|repl(?:y|ies))\b/i.test(value)) return REPLY_TARGET.test(value) ? 'words' : null;
+  if (/^(?:names?|(?:(?:phone|order) )?numbers?|(?:user )?ids?|dates?) on\b/i.test(value)) return null;
   return REPLY_VALUE.test(value) ? 'words' : null;
 }
 

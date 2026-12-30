@@ -21,6 +21,7 @@ import {
   parseDeadlineToIso,
   type ThreadEvalMessage,
 } from '../collectors/t3.js';
+import { cleanMaskedCard } from '../collectors/t3-sign-in-links.js';
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
@@ -166,6 +167,10 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
     });
 
     const explicitAnswerAsks = [
+      'Your OK on which of the two texts to send',
+      'Your go on one of the two drafts',
+      'Your yes to the wording and a date for the call',
+      'Your go on option 1 and your user ID',
       'A go on option 1, and whether to raise option 2.',
       'Give me a yes for the text or tell me which lines to edit',
       'Your reply by number.',
@@ -243,6 +248,24 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
         ''
       );
       expect(deferRes).toMatchObject({ ok: true, allResolved: false });
+    });
+
+    it('accepts the bare Approve the page offers after a masked task link, alongside another answer', () => {
+      const ask = '[NW-12](https://example.test/issue/[masked:high-entropy]): your yes to the wording.';
+      const card = makeDecisionCard([ask, 'A day for the call'].map((text, index) => ({
+        itemNumber: index + 1, ask: text, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null,
+      })));
+      const [shown] = cleanMaskedCard(card).items;
+      expect(shown.ask).toBe('NW-12: your yes to the wording.');
+      expect(requiresExplicitAnswer(shown.ask)).toBe(false);
+      const sent = validateAndComposeDecisions(card, {
+        expectedAskMessageId: card.askMessageId!,
+        decisions: [
+          { index: 0, choice: 'approve', expectedAsk: shown.ask, expectedItemHash: shown.sourceHash, expectedDefaultAction: '' },
+          { index: 1, choice: 'override', overrideText: 'Friday' },
+        ],
+      }, '');
+      expect(sent).toMatchObject({ ok: true, allResolved: true, message: expect.stringMatching(/Approved.*Friday/s) });
     });
 
     const permissionAsks = [
