@@ -5,7 +5,7 @@ import { endingHash } from '../asks/readings.js';
 import { readableText } from '../long-texts.js';
 import { ASKED_AGAIN } from '../activity.js';
 import { createLanesAdapter } from '../adapters/lanes.js';
-import { repeatsPlain } from '../collectors/same-question.js';
+import { asksSame, repeatsPlain } from '../collectors/same-question.js';
 import { localHistoryState } from '../adapters/t3-history.js';
 import type { LanesAdapter } from '../adapters/types.js';
 import { hasItems, itemsOf } from '../answers/question.js';
@@ -1731,8 +1731,11 @@ export class EnvironmentAggregator {
         else {
           const closed = closures.get(ask);
           const isMovable = replacesPlain(ask) && !ask.reopenedAt && !isKept(ask);
-          if (closed) this.asks.resolve(ask.id, closed.note, closed);
-          else if (isMovable && !ask.content.reminded && ask.id !== (ask.content.agentTurn ? extra : question)?.id) this.asks.resolve(ask.id, 'superseded_in_t3');
+          if (closed) {
+            this.asks.resolve(ask.id, closed.note, closed);
+            // The same question again stands for both, so it stays as the one before would have.
+            if (!closed.answered && ask.content.reminded && question && question.id !== ask.id && asksSame(question.content, ask.content)) this.asks.remind(question.id);
+          } else if (isMovable && !ask.content.reminded && ask.id !== (ask.content.agentTurn ? extra : question)?.id) this.asks.resolve(ask.id, 'superseded_in_t3');
           // The thread waits for something else first. The question stands, and comes back after that. So does one whose
           // thread is back in the list, once a full read says that nothing dealt with it.
           else if (isMovable && !ask.content.agentTurn && !isUp) {

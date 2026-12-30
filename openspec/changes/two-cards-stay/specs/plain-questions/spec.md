@@ -12,11 +12,11 @@ When another agent starts a turn that repeats a waiting question, Dusk SHALL kee
 
 A repeat SHALL have the same words in the same order, apart from capitals, punctuation and a reminder such as “Still open”. The report SHALL say that the question still waits in its own line or the sentence or heading immediately above it. Only “reminder”, “unanswered”, or “still” followed by “open”, “waiting”, “unanswered”, “undecided”, “pending” or “outstanding” with at most two words between SHALL signal a reminder. “I still need your approval” and “Same question as before” SHALL NOT suffice. A label such as “Waiting on you:” SHALL drop out of the comparison but SHALL NOT by itself signal a repeat. All text below the question SHALL match or be absent, including lists and separate paragraphs. A cut-off question or a report that asks for anything else SHALL count as a different question.
 
-Once a report reminds the person about an ordinary question, a different question SHALL NOT replace it. The person can still answer or close it. A later ordinary turn that asks the same question in the same words SHALL replace it only if the text below the question also matches or is absent. Closing lines and DONE in the question's own run SHALL still settle it as before. When a plan finds that a reply left a question unanswered, Dusk SHALL ignore remembered reminders when restoring questions and accepting replies.
+Once a report reminds the person about an ordinary question, a different question SHALL NOT replace it. The person can still answer or close it. When a later ordinary turn asks the same question in the same words and the text below matches or is absent, the newer question SHALL take the earlier one’s place and stay just as long. Closing lines and DONE in the question's own run SHALL still settle it as before. When a plan finds that a reply left a question unanswered, Dusk SHALL ignore remembered reminders when restoring questions and accepting replies.
 
 #### Scenario: A schedule asks about a lamp after a reminder
 - **WHEN** a report reminds the person about the redirect and a scheduled turn then asks which lamp to order
-- **THEN** both questions and any separate report question stay open, even if Dusk reads the reminder and the schedule together after time offline. Answering either leaves the others open.
+- **THEN** both questions and any separate report question stay open, even if Dusk reads the reminder and the schedule together after time offline. An answer on the card of either leaves the others open.
 
 #### Scenario: A report repeats a question in Later
 - **WHEN** a report asks the waiting question again

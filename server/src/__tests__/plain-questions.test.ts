@@ -1134,6 +1134,20 @@ describe.each(['link alone', 'local first', 'link first'])('Two questions on one
       }
     });
 
+    it.each([
+      ['plain question', original, 'The prices are here. Still open: '],
+      ['list', 'What I need from you:\n- Remove the redirect.\n- Choose the paint.', '## Still open\n\n'],
+    ])('keeps the newer copy of a %s beside the next scheduled question', async (_, text, lead) => {
+      const box = await inbox({ says: [text] });
+      await box.report(lead + text);
+      const newer = await box.report(text, schedule);
+      expect(messages(box)).toEqual([newer]);
+      const next = await box.report(lamp, schedule);
+      expect(messages(box)).toEqual([newer, next]);
+      await box.restart();
+      expect(messages(box)).toEqual([newer, next]);
+    });
+
     it.each(['behind an approval', 'while offline'])('keeps both questions when the first came %s', async (when) => {
       const approval = when === 'behind an approval';
       const box = await inbox({ says: [approval ? original : third] }, approval ? 'approval' : 'open');
