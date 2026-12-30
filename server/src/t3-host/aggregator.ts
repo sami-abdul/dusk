@@ -31,7 +31,7 @@ import { signInLine, signInOf, type CardSignIn } from '@dusk/shared/t3-sign-ins'
 import type { EnvironmentSource, HostStatus, RunFailure, ScanMachineState } from '@dusk/shared/types';
 import {
   anchorOf, closedIn, closureOf, copiesIn, emptyEvidence, failedRunOf, finishedInTurn, holdsDraft, inOrder, isForAgent, isHeld, isTakenBack, isInPassing, isPlaceholder,
-  lastSaid, latestClosing, laterHuman, newestAsking, newestOf, notAnswers, noteGap, noteHuman, noteMessage, noteRead, onOneRun, onRun, openClosingAsks,
+  lastSaid, latestClosing, laterHuman, newestAsking, newestOf, notAnswers, noteGap, noteHuman, noteMessage, noteRead, noteStarters, onOneRun, onRun, openClosingAsks,
   openPlainAsk, replyCovers, resolveRun, runMovedOn, sameFailure, sameMomentBefore, saysDone, saysNothingNew, stands, stopped, takenBackBy, tellsOfFailure, time,
   wasAnswered, withAsides, withoutCopies, wordedAt, BEHIND, LEFT_LIST, NOT_PENDING, RECOVERED, UNDONE,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
@@ -811,6 +811,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     noteRuns(state, [event.run]);
     noteBegun(state, event.run);
   }
+  if ('run' in event && event.run.userMessageId) noteStarters(state.evidence, [event.run]);
   return touched([event.threadId]);
 }
 
@@ -1454,7 +1455,7 @@ export class EnvironmentAggregator {
       for (const ask of this.asks.undoable(environmentId, threadId)) {
         if (ask.kind === 'request') continue;
         const later = window && ask.closure?.answered && ask.closure.tie ? laterHuman(window, ask) : null;
-        const now = closureOf({ ...ask, kind: ask.kind }, state.evidence, stillFailed, runs);
+        const now = closureOf({ ...ask, kind: ask.kind }, state.evidence, stillFailed, runs, true);
         if (later) this.asks.confirmAnswered(ask.id, { ...ask.closure, by: later.id });
         else if (now?.answered && !now.tie) {
           const report = now.report ? { report: now.report, reportAt: now.reportAt ?? null }

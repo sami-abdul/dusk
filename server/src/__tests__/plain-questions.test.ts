@@ -8,7 +8,7 @@ import { Store } from '../db.js';
 import { askAlias, askPushAlias, pushKey } from '../services/push.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
-import { closedIn, closureOf, emptyEvidence, EnvironmentAskStore, noteWindow, openPlainAsk, withAsides } from '../t3-host/asks.js';
+import { closedIn, closureOf, emptyEvidence, EnvironmentAskStore, noteRead, noteWindow, openPlainAsk, withAsides } from '../t3-host/asks.js';
 import { linkedSource } from '../t3-host/linked-source.js';
 import { questionOf } from '../t3-host/questions.js';
 import type { Message, Projection, ShellThread } from '../t3-host/types.js';
@@ -1647,6 +1647,61 @@ describe('What an agent does after its question', () => {
     }
   });
 
+  const typed = '48fb0001-4522-4664-87cf-7f573b8eb916';
+  const askedBack = 'message:mcp:client:reply';
+  const otherAgent = 'message:mcp:worker:thread-send:' + typed;
+
+  it.each([
+    ['asked back', askedBack], ['Later', typed], ['reopened', typed], ['run update', typed], ['report', otherAgent], ['unknown', undefined],
+  ] as const)('keeps the right question after a second report when the starting message is missing, %s', (how, id) => {
+    const first = byHand();
+    const { store } = first;
+    const original = ran('page', 'Page', ASKED);
+    first.list(original[0]);
+    first.read(original);
+    const [card] = store.listCards('open');
+    const own = id === typed || id === askedBack;
+    const by = own ? { id, text: 'What does it cost?' } : { ...BY_ITSELF[4][1], id };
+    if (how === 'asked back') {
+      const reply = store.recordDispatchedReply(card.threadId!, card.id, 'hash', at(2), id, card.askMessageId);
+      store.leavesAskOpen(reply, card.askMessageId!);
+      store.noteReplyWritten(id, at(2));
+    }
+    if (how === 'Later') store.updateCardStatus(card.id, 'snoozed', { snoozedUntil: '2099-01-01T00:00:00.000Z' });
+    if (how === 'reopened' || how === 'run update') {
+      const started = ran('page', 'Page', ASKED, { by, says: progress(1), status: 'running' });
+      first.row(started[0]);
+      first.read(started);
+      expect(store.getCardById(card.id)?.status).toBe('done');
+      store.updateCardStatus(card.id, 'open');
+      store.movedByHand([card.id]);
+      first.machines.check();
+      expect(store.getCardById(card.id)?.status).toBe('open');
+    }
+    first.machines.stop();
+
+    const d = byHand(store);
+    const turn = { by, says: [...progress(80), 'Should I order the lamps?'] };
+    const show = (...more: Run[]) => {
+      const thread = lastPage(ran('page', 'Page', ASKED, turn, ...more));
+      thread[2][1].userMessageId = id;
+      d.list(thread[0]);
+      d.read(thread);
+    };
+    if (how === 'run update') {
+      const running = lastPage(ran('page', 'Page', ASKED, { ...turn, status: 'running' }));
+      d.list(running[0]);
+      d.read(running);
+      d.machines.update('studio', { type: 'run.updated', threadId: 'page',
+        run: { id: 'run:page:2', userMessageId: id, status: 'completed', startedAt: at(2), completedAt: at(83) } });
+    } else show();
+    expect(ordered(d)).toContain('page-2-81');
+    show(workerAsk);
+    expect(ordered(d)).toContain('page-3-1');
+    if (own) expect(ordered(d)).toContain('page-2-81');
+    else expect(ordered(d)).toEqual(['page-1-1', 'page-3-1']);
+  });
+
   it('keeps only the new question after the person starts a long turn, live and on restart', () => {
     const d = byHand();
     const own = ran('page', 'Page', ASKED);
@@ -2118,6 +2173,29 @@ describe('What the messages of a thread say of a question in plain words', () =>
     return { finds: openPlainAsk(held)?.id === 'm0', weighs: closureOf(ask, held) === null,
       answers: closedIn(ask, sent, [], { ...emptyEvidence(), doneRuleFrom }, asides) === null };
   };
+  it('keeps the starting message ID only while a run has messages in view', () => {
+    const evidence = emptyEvidence();
+    const sent = messages([ASKS, ['agent', 2, NEXT]], true);
+    const runs = sent.map(({ runId }, i) => ({ id: runId!, status: 'completed', userMessageId: 'start-' + i }));
+    noteRead(evidence, { messages: sent, runs }, 1);
+    expect(evidence.begunBy).toEqual(new Map([['run-2', 'start-1']]));
+    noteRead(evidence, { messages: sent.slice(1), runs: [] }, 1);
+    expect(evidence.begunBy).toEqual(new Map([['run-2', 'start-1']]));
+    noteRead(evidence, { messages: [{ ...sent[1], id: 'new', runId: 'run-3', createdAt: at(3), updatedAt: at(3) }], runs: [] }, 1);
+    expect(evidence.begunBy?.size).toBe(0);
+  });
+
+  it.each([
+    ['sent by Dusk', 'message:mcp:client:reply', true],
+    ['typed in T3', '48fb0001-4522-4664-87cf-7f573b8eb916', true],
+    ['another agent', 'message:mcp:worker:thread-send:48fb0001-4522-4664-87cf-7f573b8eb916', false],
+  ] as const)('uses the starting message ID from the fresh read before a reply, %s', (who, userMessageId, own) => {
+    const sent = messages([ASKS, ['agent', 2, NEXT]], true);
+    const known = { ...emptyEvidence(), waitingPlain: true, sent: new Map([['message:mcp:client:reply', 'm0']]) };
+    const runs = [{ id: 'run-2', status: 'completed', userMessageId }];
+    expect(closedIn({ kind: 'plain', askId: 'm0', askAt: at(0) }, sent, runs, known)).toBe(own ? 'superseded_in_t3' : null);
+  });
+
   const all = (stand: boolean) => ({ finds: stand, weighs: stand, answers: stand });
   const ASKS: Step = ['agent', 1, QUESTION];
 

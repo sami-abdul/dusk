@@ -17,3 +17,9 @@
 - [x] 3.1 Reproduce the loss after a long thread and after returning to an earlier Dusk.
 - [x] 3.2 Keep stored question kinds, check unrecognised turns and test answers and restarts.
 - [x] 3.3 Verify the old and new versions on one database and run the linked checks both ways.
+
+## 4. Recognise who started a long turn
+
+- [x] 4.1 Check questions after a reply from Dusk, a message in T3, a report and a run without a known starting message.
+- [x] 4.2 Use the starting message ID in the inbox and before a reply. Keep only IDs for the messages in view.
+- [x] 4.3 Skip the search for a replacement when checking only for an answer and verify the long threads.
