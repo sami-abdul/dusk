@@ -121,3 +121,10 @@ The stand-in T3 server in the tests SHALL pass the list of checks that real T3 s
 #### Scenario: A test of something T3 never does
 - **WHEN** a test lets the stand-in send a value, a state or an order of messages that T3 does not have
 - **THEN** that test fails there, and says what is wrong with it
+
+### Requirement: Answering makes the thread the person's
+The check SHALL answer a question in Dusk on each machine in a thread an agent opened, then watch the thread and its next card.
+
+#### Scenario: Two ways the agent can ask again
+- **WHEN** the agent asks at the end of that turn or in a later turn an agent starts
+- **THEN** the check requires a card with that request and one thread for it in each case

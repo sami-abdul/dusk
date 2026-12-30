@@ -37,7 +37,7 @@ The tidying step SHALL list every subscription that can run tidying, with no fol
 
 #### Scenario: Five subscriptions
 - **WHEN** T3 has five subscriptions that can run tidying
-- **THEN** all five are listed, the one with the most room is marked Recommended, and none is picked
+- **THEN** setup lists all five and picks none. It marks the first plan in tidying order Recommended only if it has a fixed price and shows how much room it has
 
 ### Requirement: The Scan Names Every Machine
 The scan's answer SHALL list this device when its T3 was read and every machine in Connections, each with its name, the number of its threads in the scan and its state: read, still sending, offline, signed out or turned off. The numbers SHALL add up to the scan's total. The sample SHALL list no machine. A scan taken while a machine was still sending SHALL NOT be reused, and a kept scan SHALL NOT be reused after a machine changed its state. The answer SHALL NOT say of a machine that is signed out or turned off that its threads are on the way.
@@ -71,7 +71,7 @@ The scan's answer SHALL list this device when its T3 was read and every machine 
 - **THEN** it is listed as still sending, and as signed out only once no other route is left to try
 
 ### Requirement: Tidying Has Its Own Step
-Setup SHALL ask for the plan that runs tidying on its own step, right after the connect step. The step SHALL show the sentence "Dusk sorts your work and clears asks that no longer need you. Pick the plan that runs this." with the product's name, and one card per plan with its logo, its name, the model and effort that would run, and the room left in words and as a bar. With two or more plans listed, the first plan in the order tidying tries them SHALL be marked Recommended while it can run and its room is known. The plan tidying runs on now SHALL be marked as in use. The model and effort SHALL be changed behind "Change model" on the picked card.
+Setup SHALL ask for the plan that runs tidying on its own step, right after the connect step. The step SHALL show the sentence "Dusk sorts your work and clears asks that no longer need you. Pick the plan that runs this." with the product's name, and one card per plan with its logo, its name, the model and effort that would run, and the room left in words and as a bar. With two or more plans listed, the first fixed-price plan in the order tidying tries them SHALL be marked Recommended while it can run and its room is known. A plan that may charge by use SHALL never be recommended. The plan tidying runs on now SHALL be marked as in use. The model and effort SHALL be changed behind "Change model" on the picked card.
 
 #### Scenario: Nothing picked in advance
 - **WHEN** the step opens in a run of setup in which no plan was agreed to, a replay of a finished setup included
@@ -81,8 +81,29 @@ Setup SHALL ask for the plan that runs tidying on its own step, right after the 
 - **WHEN** the person picks the card of the plan "Studio Max"
 - **THEN** the main button turns on and reads "Tidy with Studio Max", and pressing it moves on
 
-#### Scenario: No way past without picking
-- **WHEN** plans are listed, none is picked, and the person presses Enter, holds Enter or presses a later step's dash
+#### Scenario: Go on without a plan
+- **WHEN** plans are listed, setup knows of no current plan and the main button does not say "Continue"
+- **THEN** the foot SHALL also offer "Go on without a plan" with "You can pick one later in Settings." Tab reaches it and Enter or Space moves on once, clearing any draft pick and agreement
+- **AND** the answer counts for later steps, a reload, another window and completion
+
+#### Scenario: A plan runs already
+- **WHEN** the latest successful scan lists plans and confirms tidying has one in use
+- **THEN** the second button says "Keep the plan in use" with "Tidying goes on as it does now." It clears the draft pick and agreement without recording a refusal or changing the plan in use
+
+#### Scenario: Another window saves a draft
+- **WHEN** another window agrees to a plan without finishing setup
+- **THEN** setup SHALL read the plans again before offering either quiet answer. If none is in use it SHALL offer "Go on without a plan"
+
+#### Scenario: A refusal conflicts with keeping a plan
+- **WHEN** the person chose "Keep the plan in use" and a later step receives a refusal saved in another window
+- **THEN** setup SHALL return to the tidying step for a fresh answer before finishing
+
+#### Scenario: No second button
+- **WHEN** setup reads the list, the read fails or setup offers "Continue" or "Pick a plan later"
+- **THEN** the second button is absent. After a failed read, "Check again" remains available
+
+#### Scenario: No way past without answering
+- **WHEN** plans are listed, nothing has been answered, and the person presses Enter outside a control, holds Enter or presses a later step's dash
 - **THEN** the step stays and nothing is recorded
 
 #### Scenario: Double-click on the button before it
@@ -94,7 +115,7 @@ Setup SHALL ask for the plan that runs tidying on its own step, right after the 
 - **THEN** that plan is picked, and picking another one needs the button again before any later step opens
 
 ### Requirement: Plans That Cannot Run Are Not Picked By Accident
-A plan that is out of room, signed out or failing SHALL be listed with that reason. A plan that is turned off in T3 SHALL have no card, as in T3's own lists, unless tidying runs on it: then it SHALL have one with that reason. A click on the card of a plan that cannot run, the arrow keys and Enter SHALL NOT pick it. The card's own "Pick it anyway" button SHALL, and the card SHALL then say what happens until the plan can run: tidying uses another of the person's plans, or waits when none of them can run.
+A plan that is out of room, signed out or failing SHALL be listed with that reason. A plan that is turned off in T3 SHALL have no card, as in T3's own lists, unless tidying runs on it: then it SHALL have one with that reason. A click on the card of a plan that cannot run, the arrow keys and Enter SHALL NOT pick it. The card's own "Pick it anyway" button SHALL, and the card SHALL then say what happens until the plan can run: tidying uses another fixed-price plan that can run, or waits if none can.
 
 #### Scenario: Out of room
 - **WHEN** a plan is out of room and the person clicks its card
@@ -109,7 +130,7 @@ A plan that is out of room, signed out or failing SHALL be listed with that reas
 - **THEN** no card is shown for it, and the step says that none of the plans can tidy yet, and in a row that this one is turned off in T3 and can be turned on there
 
 #### Scenario: Another plan can run
-- **WHEN** the person picks a signed-out plan with "Pick it anyway" while another plan can run
+- **WHEN** the person picks a signed-out plan with "Pick it anyway" while another fixed-price plan can run
 - **THEN** the card says that tidying uses another of their plans until they sign in to it
 
 ### Requirement: No Plan Is Not A Dead End
@@ -156,7 +177,7 @@ When T3 has no plan that can run tidying, the step SHALL say so and where to add
 - **THEN** its card has the model, sign-in state and room that T3 reports
 
 ### Requirement: Earlier Setups Fit The New Steps
-A setup in progress that a build with five screens saved past the import step SHALL resume on the tidying step, once, with its other choices kept and without the plan that build had picked for the person. A finished or skipped setup SHALL stay finished or skipped and SHALL NOT open again on its own. A new run of a finished setup SHALL start without the earlier agreement to a plan, and the plan in use SHALL stay in force until the person agrees to one.
+A setup in progress that a build with five screens saved past the import step SHALL resume on the tidying step, once, with its other choices kept and without the plan that build had picked for the person. A finished or skipped setup SHALL stay finished or skipped and SHALL NOT open again on its own. A new run of a finished setup SHALL start without the earlier agreement to a plan, and the plan in use SHALL stay in force until the person finishes setup with another plan or an explicit choice to go without one.
 
 #### Scenario: Left on the tools screen
 - **WHEN** a build with five screens saved a setup on its fourth screen, the tools screen, and this build starts
@@ -365,7 +386,7 @@ On a new install Dusk SHALL show six screens in this order: sample inbox, connec
 
 #### Scenario: Skipping setup
 - **WHEN** the operator skips setup or presses Escape
-- **THEN** the draft is not committed, and nothing in the running inbox changes but for what counted at once
+- **THEN** the draft is not committed. Dusk drops the draft plan and agreement but remembers an explicit choice to go without a plan for reminders
 
 #### Scenario: Existing install
 - **WHEN** an install that already has synced cards upgrades

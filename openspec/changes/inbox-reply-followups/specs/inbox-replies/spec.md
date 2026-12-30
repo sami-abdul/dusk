@@ -162,14 +162,14 @@ A message SHALL carry the ask that was on the card when the person pressed Send,
 - **THEN** the message waits under the conversation, and the question still offers its choices
 
 ### Requirement: Text Of A Closed Card Is Kept
-When a card closes because the agent asked something newer in its thread, what waits on it SHALL go to the card of that newer ask: the text joins what stands in its box, with the line that the ask changed, and files, the lane and messages that stopped go with it. A card on screen SHALL be followed by that newer one, where a person who is typing goes on typing. Without such an ask, what still waits on a closed card SHALL show in the Inbox under "Not sent", with the thread's title, Copy, and Delete with Undo, also when Dusk no longer has the card. The requirement "Not Sent Lists Only What Still Waits" says what that is. When something came in there while the list was not on screen, the list SHALL come back at its top. A card on screen whose text has nowhere to go SHALL stay there when it closes, and say that it is closed and that the text was not sent, unless the person put the card away. Send SHALL do nothing for a second and a half on a card that came on screen because the one before it closed by itself. Done, Snooze and Hide SHALL leave a card open while a message is on its way to it, and say so.
+When a card closes because the agent asked something newer in its thread, what waits on it SHALL go to the card of that newer ask: the text joins what stands in its box, with the line that the ask changed, and files, the lane and messages that stopped go with it. A separate question that leaves the first card open SHALL take none of its text or files. When the first card closes for a replacement, the page SHALL follow it to the new card, where a person who is typing goes on typing. Without such an ask, what still waits on a closed card SHALL show in the Inbox under "Not sent", with the thread's title, Copy, and Delete with Undo, also when Dusk no longer has the card. The requirement "Not Sent Lists Only What Still Waits" says what that is. When something came in there while the list was not on screen, the list SHALL come back at its top. A card on screen whose text has nowhere to go SHALL stay there when it closes, and say that it is closed and that the text was not sent, unless the person put the card away. Send SHALL do nothing for a second and a half on a card that came on screen because the one before it closed by itself. Done, Snooze and Hide SHALL leave a card open while a message is on its way to it, and say so.
 
 #### Scenario: The ask is answered elsewhere while the person types
 - **WHEN** a person is typing on a card and the ask is answered in T3
 - **THEN** the card stays on screen with the text, the line that the ask is closed and Copy, and no key press reaches another card
 
 #### Scenario: The agent asks something newer while the person types
-- **WHEN** a person is typing on a card, on a computer or a phone, and the agent asks something newer in that thread
+- **WHEN** a person is typing on a card, on a computer or a phone, and a newer ask replaces that card
 - **THEN** the page shows the newer ask with the text in its box, the line that the ask changed and the caret where it was, and the next letters go there
 
 #### Scenario: Text in both boxes
@@ -177,11 +177,11 @@ When a card closes because the agent asked something newer in its thread, what w
 - **THEN** that box holds its own text with the other below it, once
 
 #### Scenario: A refused answer on a card that closed
-- **WHEN** a message waits for a machine, the agent there asks something newer, and the message is refused
+- **WHEN** a message waits for a machine, a new ask there replaces the old one, and the machine refuses the message
 - **THEN** it stands under the conversation of the newer ask with Edit and Remove, and does not go out by itself
 
 #### Scenario: The card closes while the person speaks
-- **WHEN** a person dictates on a card and the agent asks something newer in that thread
+- **WHEN** a person dictates on a card and a newer ask replaces it
 - **THEN** the card stays on screen until the words are written down, and then all of the text goes to the newer ask
 
 #### Scenario: Done with text in the box
@@ -209,7 +209,7 @@ When a card closes because the agent asked something newer in its thread, what w
 - **THEN** the card stays open with a notice that the reply is on its way, and closes by itself once T3 there has the answer
 
 ### Requirement: Cards Of Linked Machines Use The Same Reply Box
-A card of a linked machine SHALL have the same reply box, decisions, messages and lines as a card of this device, and its text SHALL survive a change of card and a reload. The card SHALL name the machine that the answer goes to. It SHALL offer no plan, model or lane, which are set in the T3 of that machine, and it SHALL take files only for an agent on this device. Its replies, choices and defaults SHALL go through the same routes, over that machine's link alone, and SHALL reach T3 there once. Before each send the thread SHALL be read on that machine, and nothing SHALL go out when a person answered the ask there, the agent asked something newer, or T3 waits on a question or an approval of its own. An ask older than the messages T3 returns SHALL still take an answer in the person's own words, which quotes it, while nothing later answers it. It SHALL take no approval and no default, because the agent may wait for something else by then.
+A card of a linked machine SHALL have the same reply box, decisions, messages and lines as a card of this device, and its text SHALL survive a change of card and a reload. The card SHALL name the machine that the answer goes to. It SHALL offer no plan, model or lane, which are set in the T3 of that machine, and it SHALL take files only for an agent on this device. Its replies, choices and defaults SHALL go through the same routes, over that machine's link alone, and SHALL reach T3 there once. Before each send the thread SHALL be read on that machine, and nothing SHALL go out when a person answered the ask there, the agent replaced that ask, or T3 waits on a question or an approval of its own. An ask older than the messages T3 returns SHALL still take an answer in the person's own words, which quotes it, while nothing later answers it. It SHALL take no approval and no default, because the agent may wait for something else by then.
 
 #### Scenario: Three questions of a linked machine
 - **WHEN** the card of a linked machine asks three things, two of them with a default
@@ -284,7 +284,7 @@ A card of a linked machine SHALL have the same reply box, decisions, messages an
 - **THEN** nothing is sent, and the card says that replies are not allowed there and where to allow them
 
 ### Requirement: An Ask Counts From When The Agent Finished It
-An agent can ask for something and go on in the same run. An ask of a linked machine SHALL count from when the agent finished writing it, whatever time T3 gives it as the run ends: from when the agent began its next message at the latest. What a person sends after that SHALL answer the ask. What they sent before that, what another agent sends, and what Dusk sent without closing the ask SHALL NOT. A message that was sent before the ask and waits for its run to end SHALL NOT close the ask either, also when T3 no longer returns the ask itself. A failure that T3 reports SHALL count from when its run ended, whatever the agent and a person wrote to each other before that.
+An agent can ask for something and go on in the same run. An ask of a linked machine SHALL count from when the agent finished writing it, whatever time T3 gives it as the run ends: from when the agent began its next message at the latest. A message the person writes in T3 after that SHALL answer the ask. An answer in Dusk SHALL count for its own card and leave a separate plain question open. What they sent before that, what another agent sends, and what Dusk sent without closing the ask SHALL NOT. A message that was sent before the ask and waits for its run to end SHALL NOT close the ask either, also when T3 no longer returns the ask itself. A failure that T3 reports SHALL count from when its run ended, whatever the agent and a person wrote to each other before that.
 
 #### Scenario: Asked and answered before Dusk was connected
 - **WHEN** a person answered an ask in T3 while the agent went on, its run has ended since, and Dusk sees the thread for the first time

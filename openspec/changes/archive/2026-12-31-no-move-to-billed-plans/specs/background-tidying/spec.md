@@ -20,11 +20,23 @@ Dusk SHALL read each subscription's quota and health from the paired local T3: t
 - **THEN** setup lists the plans with that reason, marks none Recommended, and never says no subscription has room
 
 ### Requirement: Pick, Move On, Then Ask
-Dusk SHALL pick no subscription for the person, and SHALL send no stored conversation to any subscription until the person has picked one. When the chosen subscription cannot serve, tidying SHALL use the next fixed-price plan with room for that pass. When none can serve, the fixed rules SHALL still run and Dusk SHALL raise one Needs You card, which closes once a subscription can serve again. When nobody has picked a plan, Dusk SHALL save nothing and run only the fixed rules. If a fixed-price plan can run, the pick card SHALL name the first such plan in Settings and say tidying sends the text of waiting conversations to it. When only plans that may charge by use can run, Dusk SHALL explain why it waits for a pick instead of suggesting one.
+Dusk SHALL pick no subscription for the person, and SHALL send no stored conversation to any subscription until the person has picked one. When the chosen subscription cannot serve, tidying SHALL use the next fixed-price plan with room for that pass. When none can serve, the fixed rules SHALL still run and Dusk SHALL raise one Needs You card, which closes once a subscription can serve again. When nobody has picked a plan, Dusk SHALL save nothing and run only the fixed rules. Unless the person has explicitly declined a plan, Dusk SHALL ask for a choice as follows. If a fixed-price plan can run, the pick card SHALL name the first such plan in Settings and say tidying sends the text of waiting conversations to it. When only plans that may charge by use can run, Dusk SHALL explain why it waits for a pick instead of suggesting one.
 
 Dusk SHALL treat a plan as fixed-price only when its sign-in says so or, if unclear, a session or weekly limit covers the whole plan. A sign-in billed by use SHALL override any limit. Setup and Settings SHALL list runnable fixed-price plans before other runnable plans, mark only fixed-price plans as Recommended and label only checked plans without fixed-price evidence "May be billed by use". When T3 says nothing about a runnable plan and the kit has no reading, Dusk SHALL leave its price unknown, never switch to it, ask for a first pick without a suggestion if no fixed-price plan can run, and explain the missing information if the picked plan fails.
 
 Dusk SHALL treat a custom destination as billed by use even on a subscription, and an unverified destination or sign-in as unknown. Before each send after an automatic move, Dusk SHALL check the replacement against the last list from T3 and stop if it no longer qualifies. A manual pick still runs while T3 starts.
+
+#### Scenario: Explicitly going on without a plan
+- **WHEN** the person chooses "Go on without a plan" and finishes setup
+- **THEN** Dusk SHALL clear any plan now in use for this profile, including one saved by a finish whose reply was lost. It SHALL ask no model and show no plan request, including after restart or a scheduled run. Settings still offers the plans
+
+#### Scenario: Skip after going on without a plan
+- **WHEN** the person chooses "Go on without a plan" and skips a later step
+- **THEN** Dusk SHALL remember the refusal and show no plan request, including after a scheduled run and restart
+
+#### Scenario: Tidying after an explicit no
+- **WHEN** the person declines a plan and presses "Tidy now" while T3 checks a plan or offers only one that may charge by use
+- **THEN** Dusk SHALL close any open plan request and raise neither "Pick a plan for tidying" nor "Give tidying a plan". It SHALL say "Tidying has no plan yet" and "It can find more once you pick one."
 
 #### Scenario: Only a plan billed by use is left
 - **WHEN** the picked plan runs out and the remaining plan may charge by use

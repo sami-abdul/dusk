@@ -6,7 +6,13 @@ How Dusk connects to one or more T3 servers over whichever route works, keeps ea
 ## Requirements
 
 ### Requirement: This Device Joins on Its Own
-On an existing install, or once setup is completed, the server SHALL add this device to Connections at startup when no stored environment has a local route. It SHALL pair over T3's own interface when the local T3 server answers, and SHALL fall back to compatibility mode only when local history can be read. A fresh install SHALL NOT pair this device, and SHALL NOT open a T3 session for the provider catalog, before the operator finishes setup. Disconnecting a machine SHALL be remembered under its environment ID across restarts until the operator pairs it again, also when T3 is stopped and its ID cannot be read. The server's own check SHALL NOT clear that mark or pair that machine again, and a disconnect SHALL cancel a check that is pairing this device. The server SHALL NOT pair this device on its own while its identity is the `local` placeholder. On an install not bound yet, the operator's removal of the placeholder SHALL count as removing this device, so the server SHALL NOT add this device on its own under the ID T3 writes later; the operator's own pairing of this device SHALL take back both marks. Compatibility mode SHALL require the local history reader, T3's database in the folder the server found, and a check through the reader that read T3's own tables and returned the row it asked for. Pairing this device SHALL run that check first, so the pairing starts with local history on whenever the reader works. That check SHALL end within a bound below the pairing's own deadline. When it fails or times out, a pairing over T3's interface SHALL be stored with local history off: the reader SHALL NOT fail such a pairing. Before the inbox is bound to a T3 profile, this device SHALL be the stored environment whose ID is the T3 environment ID the server reads, which is the ID written in the data folder it reads, and a configured environment ID SHALL stand in only while that folder holds none. Once the inbox is bound, this device SHALL be the bound profile. Connections SHALL call a machine this device only when the server marks it so.
+On an existing install, or once setup is completed, the server SHALL add this device to Connections at startup when no stored environment has a local route. It SHALL pair over T3's own interface when the local T3 server answers, and SHALL fall back to compatibility mode only when local history can be read. A fresh install SHALL NOT add this device on its own, and SHALL NOT open a T3 session for the provider catalog, before the operator finishes setup. Disconnecting a machine SHALL be remembered under its environment ID across restarts until the operator pairs it again, also when T3 is stopped and its ID cannot be read. The server's own check SHALL NOT clear that mark or pair that machine again, and a disconnect SHALL cancel a check that is pairing this device. The server SHALL NOT pair this device on its own while its identity is the `local` placeholder. On an install not bound yet, the operator's removal of the placeholder SHALL count as removing this device, so the server SHALL NOT add this device on its own under the ID T3 writes later; the operator's own pairing of this device SHALL take back both marks. Compatibility mode SHALL require the local history reader, T3's database in the folder the server found, and a check through the reader that read T3's own tables and returned the row it asked for. Pairing this device SHALL run that check first, so the pairing starts with local history on whenever the reader works. That check SHALL end within a bound below the pairing's own deadline. When it fails or times out, a pairing over T3's interface SHALL be stored with local history off: the reader SHALL NOT fail such a pairing. Before the inbox is bound to a T3 profile, this device SHALL be the stored environment whose ID is the T3 environment ID the server reads, which is the ID written in the data folder it reads, and a configured environment ID SHALL stand in only while that folder holds none. Once the inbox is bound, this device SHALL be the bound profile. Connections SHALL call a machine this device only when the server marks it so.
+
+Once the person connects this device, the server SHALL renew its session in the last seven days and pair it again if T3 moves ports, including during setup and after Skip.
+
+#### Scenario: Skip after connecting
+- **WHEN** the person connects this device, skips setup and restarts Dusk in the last week of the session
+- **THEN** Dusk renews the connection unless the person disconnected it
 
 #### Scenario: Existing install starts
 - **WHEN** an existing install starts with no environments stored and the local T3 server answers
@@ -17,7 +23,7 @@ On an existing install, or once setup is completed, the server SHALL add this de
 - **THEN** this device appears in compatibility mode, and the server tries T3's interface again later
 
 #### Scenario: Fresh install before setup
-- **WHEN** a fresh install starts and setup has not been completed
+- **WHEN** a fresh install starts and the person has neither connected this device nor completed setup
 - **THEN** no environment is stored and no T3 session is opened for the provider catalog until the operator completes setup
 
 #### Scenario: Operator disconnected this device
@@ -537,7 +543,7 @@ The server SHALL leave out what it cannot read of the settings T3 sends beside t
 - **THEN** the connection ends, and the machine does not count as online
 
 ### Requirement: Connecting a Machine Rings for Nothing That Already Waited
-An ask that an agent wrote on another machine before the person last connected that machine SHALL get its card and SHALL NOT alert. An ask written later SHALL alert once, also when it repeats an earlier one word for word.
+An ask that an agent wrote on another machine before the person last connected that machine SHALL get its card and SHALL NOT alert. A new ask after connection SHALL alert once. A plain reminder SHALL NOT alert again. When the agent repeats an open list before reading the reply, only a new point SHALL alert.
 
 #### Scenario: Machine with waiting threads
 - **WHEN** a person connects a machine on which thirty threads wait
@@ -552,11 +558,11 @@ An ask that an agent wrote on another machine before the person last connected t
 - **THEN** its card appears, and it alerts once
 
 #### Scenario: Same question once more
-- **WHEN** an agent repeats a question that waited before the machine was connected
+- **WHEN** an agent repeats a waiting `NEEDS YOU` question word for word after connection and the person has sent no reply
 - **THEN** the card stays the one it was, and it alerts once
 
 ### Requirement: A Linked Question Closes Only With Its Answer
-A closing block that asks for nothing SHALL leave the open question of a linked thread open, unless it is a DONE that came in the question's own run with no message in between, or a DONE that no message of a person led to after the question's default was due. RUNNING SHALL never close a question. A later question in the thread SHALL still replace the one before it, and any words of a person in T3 SHALL still count as the answer. A prompt that T3's scheduler sends SHALL NOT count as words of a person, and neither SHALL an answer from this inbox to another card of the thread. What was written before the first start with this rule SHALL be read as before, and so SHALL what the agents of a machine passed over before a person connected it. A run that fails after the agent went on from an open question SHALL get a card beside that question.
+A closing block that asks for nothing SHALL leave the open question of a linked thread open, unless it is a DONE that came in the question's own run with no message in between, or a DONE that no message of a person led to after the question's default was due. A `RUNNING` report SHALL leave a question the agent stopped for in closing lines open. A `RUNNING` report that asks for something SHALL replace earlier plain questions, keeping the card and its day or snooze when it asks the same thing. A later stop in closing lines SHALL replace the earlier stop. For plain questions Dusk SHALL track ordinary turns separately from turns another agent started. A new question in one group SHALL leave the other group's question open. A reminder SHALL leave both in place. A message the person writes in T3 SHALL count as an answer to the question the agent stopped for and to both plain questions when both wait. A prompt that T3's scheduler sends SHALL NOT count as words of a person, and neither SHALL an answer from this inbox to another card of the thread. What was written before the first start with this rule SHALL be read as before, and so SHALL what the agents of a machine passed over before a person connected it. A run that fails after the agent went on from an open question SHALL get a card beside that question.
 
 #### Scenario: Another agent's message on a linked machine
 - **WHEN** a question waits on a linked machine, another agent writes in its thread, and the agent says DONE
@@ -579,7 +585,7 @@ A closing block that asks for nothing SHALL leave the open question of a linked 
 - **THEN** the card is still open and takes an answer
 
 ### Requirement: A Linked Card Opened Again Stays Open
-A card that comes over the connection to T3, of a linked machine or of this computer, SHALL stay open after the operator opened it again, whether it holds a question or tells of a failed run, until it is answered, on the card or by a message a person writes in T3 after that, or until its thread leaves T3's list or a person goes back in T3 to before its turn, both after that. A DONE and another question of the agent SHALL NOT close it, and neither SHALL a restart or anything T3 showed until then. When the agent asks the same again, the card SHALL show the newer question. It SHALL take an answer like any other card. While its machine is not linked any more, or its thread is not in T3's list, the card SHALL stay open, and an answer SHALL say why it cannot go out. The card of a question or an approval of T3's own SHALL close again once T3 does not wait for it.
+A card that comes over the connection to T3, of a linked machine or of this computer, SHALL stay open after the operator opened it again, whether it holds a question or tells of a failed run, until it is answered, on the card or by a message a person writes in T3 after that, or until its thread leaves T3's list or a person goes back in T3 to before its turn, both after that. A DONE and another question of the agent SHALL NOT close it, and neither SHALL a restart or anything T3 showed until then. When the agent asks the same again, the card SHALL show the newer question unless a report merely reminds the person about the reopened question. Then the card SHALL keep its original message. It SHALL take an answer like any other card. While its machine is not linked any more, or its thread is not in T3's list, the card SHALL stay open, and an answer SHALL say why it cannot go out. The card of a question or an approval of T3's own SHALL close again once T3 does not wait for it.
 
 #### Scenario: Opened again after a DONE
 - **WHEN** a card of a linked machine closed, the operator opens it again, and T3 sends the thread again
@@ -665,9 +671,9 @@ The box SHALL begin with the plan, the model and the effort that the person pick
 - **THEN** the next try is the same start to T3
 
 ### Requirement: Asks Under RUNNING Or DONE On A Linked Machine
-What a message under `RUNNING` or `DONE` asks SHALL make the same card for a thread of a linked machine as for one of this computer: the same points, priority, defaults and alerts. A linked thread SHALL have at most one such card beside its newest question, and the next message with a `Needs operator:` line SHALL replace it. It SHALL NOT close a question that the agent stopped for, nor be hidden by one. When the agent stops for something newer, both SHALL close with the reason that the agent asked again on a newer card, with the same line in Recent activity as for this computer. Words a person types in T3 SHALL close a card under `RUNNING` or `DONE` only when they fit what it asks. What another card of the thread asks already SHALL have no card of its own. A question in plain words SHALL go on with such a card only when it asks every point there, and otherwise have a card beside it. A message under `RUNNING` or `DONE` that holds a draft SHALL have a card with its text.
+What a message under `RUNNING` or `DONE` asks SHALL make the same card for a thread of a linked machine as for one of this computer: the same points, priority, defaults and alerts. A linked thread SHALL have at most one such card beside its waiting questions, and the next message with a `Needs operator:` line SHALL replace it. It SHALL NOT close a question the agent stopped for in closing lines, nor shall that question hide it. When the agent stops for something newer in closing lines, both SHALL close with the reason that the agent asked again on a newer card, with the same line in Recent activity as for this computer. Words a person types in T3 SHALL close a card under `RUNNING` or `DONE` only when they fit what it asks. What another card of the thread asks already SHALL have no card of its own. A question in plain words SHALL go on with such a card only when it asks every point there, and otherwise have a card beside it. A message under `RUNNING` or `DONE` that holds a draft SHALL have a card with its text.
 
-On a linked thread a newer question that the agent stops for SHALL also take the place of a card in Later, of a failed run that asks nothing, and of a draft that the agent stopped for. That draft SHALL go on waiting under Drafts in Comms. A question that an earlier version left out SHALL stay away when the card of its message was answered, because the answer ended the ask there.
+On a linked thread a newer stop in closing lines SHALL also take the place of a card in Later, of a failed run that asks nothing, and of a draft that the agent stopped for. That draft SHALL go on waiting under Drafts in Comms. A question that an earlier version left out SHALL stay away when the card of its message was answered, because the answer ended the ask there.
 
 #### Scenario: A report every hour on a linked machine
 - **WHEN** an agent on a linked machine writes the same four questions every hour in slightly other words
@@ -686,7 +692,7 @@ On a linked thread a newer question that the agent stops for SHALL also take the
 - **THEN** the question and the newest wish are open, and the nine wishes before it are closed
 
 #### Scenario: Asked twice, and then something else
-- **WHEN** an agent on a linked machine stops for a question, ends a later run with `DONE` and the same question, and then stops for another one
+- **WHEN** an agent on a linked machine stops under `NEEDS YOU` for a question, ends a later run with `DONE` and the same question, and then stops for another one
 - **THEN** only the last question is open, and the first is closed because the agent asked again
 
 #### Scenario: A draft while the agent goes on

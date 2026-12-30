@@ -240,10 +240,10 @@ The backend SHALL persist the last completed sync timestamp across restarts and 
 - **THEN** Dusk opens the keyboard shortcuts guide listing navigation, triage, decision, composer, voice, and view-switching shortcuts, and closes cleanly on Escape
 
 ### Requirement: Operator-Opened T3 Thread Scope
-The system SHALL include every unsettled thread that is the person's, subject to archive, deletion and title exclusions. A thread SHALL be the person's when they opened it in T3, when T3's own command opened it, and from their first own message in it on when another agent or a scheduled task opened it. Until then such a thread SHALL be included only while T3 itself waits in it for an approval or an answer. A part of another thread's work, such as a subagent, a delegated task or a fork, and the old copy of a thread that moved to another machine SHALL stay out. The system SHALL close cached asks of threads it leaves out when T3 confirms whose they are. A settled override or settlement newer than any reopening SHALL hide the thread, its asks and native requests.
+The system SHALL include every unsettled thread that is the person's, subject to archive, deletion and title exclusions. A thread SHALL be the person's when they opened it in T3, when T3's own command opened it, and from their first message, form answer or approval feedback when another agent or a scheduled task opened it. Until then such a thread SHALL be included only while T3 itself waits in it for an approval or an answer. A part of another thread's work, such as a subagent, a delegated task or a fork, and the old copy of a thread that moved to another machine SHALL stay out. The system SHALL close cached asks of threads it leaves out when T3 confirms whose they are. A settled override or settlement newer than any reopening SHALL hide the thread, its asks and native requests.
 
 #### Scenario: Agent-opened root thread is excluded from Inbox and Workstreams
-- **WHEN** an agent or a scheduled task opens a thread, and a run in it fails or ends with `NEEDS YOU`
+- **WHEN** an agent or a scheduled task opens a thread, and a run in it fails or ends with `NEEDS YOU` before the person has taken part
 - **THEN** neither Needs you nor the command palette includes it, nothing alerts, and a successful lookup closes its legacy asks
 
 #### Scenario: T3 waits in a thread that an agent opened
@@ -251,7 +251,7 @@ The system SHALL include every unsettled thread that is the person's, subject to
 - **THEN** until T3 has the answer, Needs you has a card for it and the command palette lists the thread
 
 #### Scenario: The person writes in a thread that an agent opened
-- **WHEN** a person writes there, or answers a question of T3 there with words, in T3 or in Dusk
+- **WHEN** a person writes there, answers a T3 form or gives feedback on an approval, in T3 or in Dusk
 - **THEN** its asks and failed runs count from then on as in a thread of their own, and an ask from before that comes up neither as a card nor as an alert
 
 #### Scenario: A thread that T3's command opened
@@ -1121,7 +1121,7 @@ A DONE from the agent SHALL leave open every question that nobody answered, howe
 - **THEN** the question has a card after the next start, also when the first read of the older messages failed
 
 ### Requirement: A Card Opened Again By Hand Stays Open
-A card that the operator opened again, alone, in a batch or with Undo, SHALL stay open until it is answered or something newer settles it: a DONE, the same question asked again, or a settled thread. What was written before it was opened again SHALL NOT close it, and neither SHALL a rule, a merged pull request, a duplicate, a newer question about something else, or a sync that was reading at that time, also when the agent asked the same again since. It SHALL take an answer like any other card, also in a thread that was settled before. An answer typed in T3 after that SHALL close it. A health alert, a tracker card, an item of a linked service and a request of T3 SHALL follow their source as before.
+A card that the operator opened again, alone, in a batch or with Undo, SHALL stay open until it is answered or something newer settles it: a DONE, the same question asked again, or a settled thread. A reminder of a reopened plain question SHALL keep the original message and leave the card open. What was written before it was opened again SHALL NOT close it, and neither SHALL a rule, a merged pull request, a duplicate, a newer question about something else, or a sync that was reading at that time, also when the agent asked the same again since. It SHALL take an answer like any other card, also in a thread that was settled before. An answer typed in T3 after that SHALL close it. A health alert, a tracker card, an item of a linked service and a request of T3 SHALL follow their source as before.
 
 #### Scenario: Opened again after a DONE
 - **WHEN** a DONE closed a card, the operator opens it again, and syncs follow
@@ -2030,11 +2030,11 @@ An open ask that stands under a later day in Needs you SHALL NOT alert before th
 - **THEN** none of them alerts again
 
 ### Requirement: A Conversation Shows Its Newest Question
-A thread SHALL have at most one open question that its agent stopped for, the newest. It SHALL take the place of every older question of the thread, however many there are and whatever their priority or their default. What the agent asks under `RUNNING` or `DONE` SHALL have at most one card beside it, and SHALL NOT take the place of a question that the agent stopped for. An answer that the operator types in T3 SHALL count for the question that the agent stopped for. Lines that begin with the numbers of its points SHALL count for what the agent asked in passing after that question.
+The newest question an agent stops for in closing lines SHALL replace earlier stops regardless of priority or default, subject to the exceptions below. For questions in plain words Dusk SHALL keep the ordinary question and the newest question from a turn another agent started separately. A reminder adds no card and protects the ordinary question from replacement by a different plain question. What the agent asks under `RUNNING` or `DONE` SHALL have at most one card beside a stop in closing lines and SHALL NOT replace that stop. An answer typed in T3 SHALL count for the question the agent stopped for. When both plain questions wait, it SHALL count for both. An answer on one of their cards SHALL leave the other open. Lines that begin with the numbers of its points SHALL count for what the agent asked in passing after that question.
 
 A question that gives way SHALL close with the reason that the agent asked again on a newer card. It SHALL keep its message and its points, and nothing SHALL alert. Recent activity SHALL say so in one line for each thread, with Undo.
 
-A card that the operator opened again, a card in Later, one with a point that the operator moved to another day, a draft that waits, what T3 itself asks, and a failed run that asks nothing SHALL stay beside a newer question. The one with a moved point SHALL give way once the agent stops for all that is open there, and to no report or wish. A card that is back from Later SHALL give way only to a question from after that time. A card opened again SHALL go on with the question that the agent stops for when that asks all of its points again. A question SHALL NOT take the place of one that was asked after it. On this computer a question that shows no card SHALL NOT take the place of one that does: one in the words of a card that the operator had dismissed or has in Later, or one that a rule of theirs hides.
+A card that the operator opened again, a card in Later, one with a point that the operator moved to another day, a draft that waits, what T3 itself asks, and a failed run that asks nothing SHALL stay beside a newer question. The one with a moved point SHALL give way only when the agent stops for all that is open there. A repeat before the agent reads the reply SHALL carry the day forward. A reminder, report or wish SHALL NOT take it away. A card that is back from Later SHALL give way only to a question from after that time. A card opened again SHALL go on with the question that the agent stops for when that asks all of its points again. A question SHALL NOT take the place of one that was asked after it. On this computer a question that shows no card SHALL NOT take the place of one that does: one in the words of a card that the operator had dismissed or has in Later, or one that a rule of theirs hides.
 
 #### Scenario: Twelve requests in a row
 - **WHEN** an agent ends twelve messages with `NEEDS YOU`, the first asking for "Merge 1" and the last for "Merge 12"
@@ -2046,7 +2046,7 @@ A card that the operator opened again, a card in Later, one with a point that th
 - **THEN** only the newer question is open
 
 #### Scenario: A question after a report
-- **WHEN** a question and a report wait in one thread, and the agent stops for something else
+- **WHEN** a question and a report wait in one thread, and the agent stops for something else under `NEEDS YOU`
 - **THEN** only the newest question is open, and Recent activity has one line for the two that gave way
 
 #### Scenario: Undo
@@ -2243,11 +2243,11 @@ Dusk SHALL keep with a question in plain words which run of its thread asked it,
 - **THEN** both cards are still open, without a new alert
 
 ### Requirement: An Approval Asked For Once More Is A New One
-When an agent needs an answer for its next step, T3 can ask for it under the ID of the approval or the form before it. Dusk SHALL tell the two apart by the time that T3 gives each. One with a later time SHALL count as a new one, whatever became of the one before: its card SHALL be open, SHALL stand in front of the other questions of its thread, and SHALL alert once. This SHALL hold no matter whether T3's list, a read of the thread or its live news names it first, also for a later run of the agent, and also when Dusk was off or the machine was away in between. Its card SHALL show its own words, and SHALL wait for them when it is a form. News of one that is over SHALL open nothing, and only the whole list that T3 sends when Dusk connects again says that it waits after all. News of one that is over SHALL NOT close a later one either. Each sign-in has an ID of its own, so one that is over SHALL stay over whatever time T3 gives it. A card that never left the list SHALL stay there without a second alert. While nothing told Dusk that the first one was over, a card in Later SHALL stay there until its time.
+When an agent needs an answer for its next step, T3 can ask for it under the ID of the approval or the form before it. Dusk SHALL tell the two apart by the time that T3 gives each. One with a later time SHALL count as a new one, whatever became of the one before: its card SHALL be open, SHALL stand in front of ordinary questions but beside a plain question from a turn another agent started, and SHALL alert once. This SHALL hold no matter whether T3's list, a read of the thread or its live news names it first, also for a later run of the agent, and also when Dusk was off or the machine was away in between. Its card SHALL show its own words, and SHALL wait for them when it is a form. News of one that is over SHALL open nothing, and only the whole list that T3 sends when Dusk connects again says that it waits after all. News of one that is over SHALL NOT close a later one either. Each sign-in has an ID of its own, so one that is over SHALL stay over whatever time T3 gives it. A card that never left the list SHALL stay there without a second alert. While nothing told Dusk that the first one was over, a card in Later SHALL stay there until its time.
 
 #### Scenario: The person put the first one away
 - **WHEN** the person puts the card of an approval away, and T3 asks for the agent's next step under the same ID with a later time
-- **THEN** the card is open again with one alert, and a question that has its card meanwhile waits behind it
+- **THEN** the card is open again with one alert, and an ordinary question that has its card meanwhile waits behind it
 
 #### Scenario: The first one was given in T3
 - **WHEN** an approval was given in T3, and a later run of the agent needs one under the same ID
@@ -2477,3 +2477,35 @@ An answer on a row SHALL go out alone, and the other rows of the card SHALL stay
 #### Scenario: Hidden with all it asks
 - **WHEN** the person hides that card from its row for today
 - **THEN** both rows go, and the notice says that one question for another day went along
+
+### Requirement: Each answer fits its question
+The inbox SHALL show the full text of every offered answer inside its button and its question, including a word wider than the button. A recommendation SHALL affect emphasis only. Short answers SHALL keep their size and position.
+
+#### Scenario: A long alternative
+- **WHEN** a question offers a short recommendation and a long alternative on a narrow screen
+- **THEN** the alternative wraps, its focus ring encloses the whole answer and the person can choose it with the keyboard
+- **AND** "Something else" and "Not now" each stay on one line
+
+#### Scenario: Several answers on a card
+- **WHEN** a card has several questions and one offers four long answers or a word without spaces
+- **THEN** each answer stays within its own question and the person can select answers before sending them together
+
+### Requirement: The last line of Health shows the computer's resources
+On macOS and Linux, Health SHALL keep one text summary for the computer that runs Dusk. It SHALL show how many processors were busy on average since the previous reading, rounded to the nearest whole processor, then memory in use and the space available to write on the disk holding Dusk's data. Only memory SHALL affect the state, advice or alert. A change in the readings alone SHALL NOT create another card or notification.
+
+#### Scenario: All readings are available
+- **WHEN** 32 processors spent 43.75 percent of their time working and the disk has 1,240 billion bytes available
+- **THEN** the line reads "Dusk runs on Studio. 14 of 32 processors busy. 140 of 512 GB of memory in use. 1,240 GB of disk free." for Studio with 140 of 512 GB in use
+
+#### Scenario: First reading or missing numbers
+- **WHEN** the server starts
+- **THEN** Health returns without waiting for a second processor reading and the server takes it after one second
+- **AND** Health omits processors without a valid interval of at least a second, and disk space if the disk reports no blocks or fails to answer within two seconds
+
+#### Scenario: Disk sizes
+- **WHEN** the disk has 9.6 or 10,000 billion bytes available
+- **THEN** the line says "9.6 GB of disk free." or "10,000 GB of disk free." with one decimal below 10 GB and whole GB otherwise
+
+#### Scenario: A disk keeps processors waiting
+- **WHEN** four processors spend 1.2 seconds working, 2.5 waiting for disk and 0.3 idle in one second on Linux
+- **THEN** Health shows one busy processor and counts free space in the units the file system uses for available blocks

@@ -78,16 +78,18 @@ When the message says that the asked work is done and only offers more, a card f
 - **THEN** the card stands at the end of the list and no alert is sent
 
 ### Requirement: A Question Stays Until It Is Dealt With
-The newest question that an agent asked since the person last wrote in its thread SHALL stay on the list, whatever the agent does after it. A message of the person SHALL close it, and a newer question of the agent SHALL take its place, also one with closing lines under any word but `DONE`. An offer SHALL NOT take the place of a question. A question that the person asks back in the Inbox SHALL NOT close it, neither SHALL what the agent replies to that, nor an answer in the Inbox to another card of the thread.
+Dusk SHALL look separately at runs another agent began and at all other runs. The first group SHALL add its newest question beside the ordinary cards. An earlier card the person reopened or moved to another day can still wait alongside it. A question in one group SHALL NOT replace a plain question in the other. Within each group, only the newest offer SHALL stand while no question waits. Dusk SHALL keep each stored question in its original group and count a new plain question whose turn has no visible start as a separate report while an ordinary question waits unanswered, including when checking a reply. When T3 names the starting message, a later report or helper notice SHALL NOT count as the start. Dusk SHALL treat the turn as the person's own if they wrote during it or if the missing starting message has a plain UUID or an ID that Dusk sent.
 
-Neither `RUNNING` nor a `FAILED` that needs nothing from the person SHALL close it. A `DONE` SHALL close it only when the agent wrote both in one run with no message in between, as with a question that has closing lines, whether that `DONE` asks for something itself or not. A `DONE` from before the machine was connected for the first time, or from before the first start with this rule, SHALL close what was asked before it.
+In each group the newest question that an agent asked since the person last wrote in its thread SHALL stay on the list, whatever the agent does after it. A message the person writes in T3 SHALL close it. A newer question in that group SHALL take its place, subject to the rules for reopened cards, moved items and reminders. Closing lines that ask for something under any word but `DONE` SHALL replace both. An offer SHALL NOT take the place of a question. A question that the person asks back in the Inbox SHALL NOT close it, neither SHALL what the agent replies to that, nor an answer in the Inbox to another card of the thread.
+
+Closing lines under `RUNNING` or `FAILED` that ask for nothing SHALL leave it open. A `DONE` SHALL close it only when the agent wrote both in one run with no message in between, as with a question that has closing lines, whether that `DONE` asks for something itself or not. A `DONE` from before the machine was connected for the first time, or from before the first start with this rule, SHALL close what was asked before it.
 
 When closing lines under `RUNNING` or `DONE` take its place and ask the same, its card SHALL go on with them, with its snooze and without another alert.
 
 What an agent, the system or a schedule puts into the thread SHALL NOT count as a message of the person, also when T3 names the person who made the schedule as its author.
 
 #### Scenario: The agent wakes up by itself
-- **WHEN** an agent asks and stops, and later a test in the background ends, a helper sends its result, a schedule starts or another agent writes, and the agent answers that
+- **WHEN** an agent asks and stops, and later a test in the background ends, a helper sends its result, a schedule starts or another agent writes, and the agent answers without asking anything
 - **THEN** the card stays as it is the whole time, and no second alert is sent
 
 #### Scenario: One more line in the same run
@@ -95,7 +97,7 @@ What an agent, the system or a schedule puts into the thread SHALL NOT count as 
 - **THEN** the question has a card
 
 #### Scenario: A newer question
-- **WHEN** the agent goes on by itself and asks something else
+- **WHEN** the agent goes on in the same group and asks something else without an intervening reminder
 - **THEN** the card shows the newer question, and it alerts
 
 #### Scenario: The person answers in T3
@@ -147,7 +149,7 @@ What an agent, the system or a schedule puts into the thread SHALL NOT count as 
 - **THEN** the card closes
 
 ### Requirement: Only Questions for the Person
-A message SHALL count whole only when it ended a run that got through. When the agent went on after it in the same run, or the run failed or was stopped, it SHALL count only when its question speaks to the person or it says that the agent waits for them. A question in a run that another agent began SHALL NOT make a card, unless the person wrote into that run too. While a message of the person waits that the agent has not read, a question SHALL have no card.
+A message SHALL count whole only when it ended a run that got through. When the agent went on after it in the same run, or the run failed or was stopped, it SHALL count only when its question speaks to the person or it says that the agent waits for them. In a thread that belongs to the person, a question SHALL count whoever began the run. In a thread an agent or schedule opened, the extra question from a run another agent began SHALL count only after the person's first message, form answer or feedback with an approval. Other questions SHALL keep their earlier limits. A thread the person or T3's command opened SHALL have no such limit. While a message of the person waits that the agent has not read, a question SHALL have no card.
 
 #### Scenario: An agent talks to itself
 - **WHEN** an agent writes "I need the log first." or "Is the build through?" and goes on in the same run
@@ -161,15 +163,49 @@ A message SHALL count whole only when it ended a run that got through. When the 
 - **WHEN** the person wrote to an agent and the connection breaks while it works on that, and T3 does not name that run any more once the connection is back
 - **THEN** the run counts as over, and what the agent asked at the end of a later run has a card
 
+#### Scenario: The person answers in Dusk
+- **WHEN** an agent opens a thread, the person answers a T3 form in Dusk and the agent ends that run with a plain question
+- **THEN** the question has a card
+
+#### Scenario: The person answers in T3
+- **WHEN** the person answers the same form in T3 and the agent ends that run with a plain question
+- **THEN** the question has a card
+
 #### Scenario: Another agent asked something
-- **WHEN** another agent writes into a thread and its agent answers "Which branch do you mean?"
-- **THEN** there is no card
+- **WHEN** a report from another agent starts a run in the person's thread and the agent asks "Should I merge it?"
+- **THEN** the question has a card and a later report that asks nothing leaves it open
+
+#### Scenario: Only agents have written
+- **WHEN** an agent opens a thread and its agent asks a plain question before the person has written there
+- **THEN** the question has no card and stays closed after the person's first message
+
+#### Scenario: The person wrote earlier
+- **WHEN** the person has written in a thread that an agent opened and another agent starts a later run that ends in a plain question
+- **THEN** the new question has a card
 
 #### Scenario: The run was stopped
 - **WHEN** a run is stopped right after "Should I publish it now, or wait until Monday?"
 - **THEN** the question has a card
 
+#### Scenario: First words with an approval
+- **WHEN** the first thing the person writes in a thread an agent or schedule opened is feedback on an approval
+- **THEN** an earlier question from a run another agent started stays closed and a question at the end of that same run has a card
+
+#### Scenario: A report leads to a new question
+- **WHEN** another agent starts a run that ends with a new question while a card still waits
+- **THEN** both questions have a card and only the new one alerts
+
+#### Scenario: A second report
+- **WHEN** a second report starts another run with a new question
+- **THEN** it takes the place of the question after the first report, Closed says why and only the new card alerts
+
+#### Scenario: Two cards and an answer
+- **WHEN** the person answers either question in Dusk
+- **THEN** the other stays open, also after a restart, and a message in T3 answers both
+
 ### Requirement: One Card for One Stop
+A plain question from a run another agent began SHALL stand beside these cards, including a pending form or approval. It SHALL NOT hold back another card. The rules below concern ordinary questions.
+
 A question in plain words SHALL have no card while another card of its thread stands in front of it: that of something T3 itself asks, of closing lines that the agent stopped with, or of the run that asked it and then failed, whose card says both. What the agent asks under `RUNNING` or `DONE` SHALL NOT stand in front of it. Once that other card is closed, or the person has put it away, the question SHALL have its card, also when T3 no longer sends its message. A card that was there before SHALL come back as it was, without a second alert. In the same way, closing lines and a failed run SHALL wait behind what T3 itself asks, and SHALL have their card when the person puts that one away.
 
 An answer in the Inbox to closing lines or to a failed run is a message of the person, so it SHALL count for the question behind that card too, and the question SHALL NOT come up while the answer is on its way to T3. An approval says nothing to a question. An answer to one of T3's own forms SHALL close what the agent asked in its text before that form. When the person gives that answer in the Inbox, the form SHALL count as in front until T3 says that it has it, and neither a question nor closing lines SHALL come up in between.
@@ -223,6 +259,8 @@ A run that fails after the question is a stop of its own, also when only its clo
 ### Requirement: No Old Questions
 A question in plain words SHALL make a card only when it was written less than three days before its machine was connected for the first time, or later. After an update that brings this rule, the first start with it counts instead of an earlier connection.
 
+A question that only becomes visible because another agent started its run SHALL follow the same three-day limit from the first start after this update. A question from before that start SHALL arrive without an alert. Other questions SHALL keep their earlier limits.
+
 #### Scenario: Setup on a computer with old threads
 - **WHEN** a person connects T3 with threads whose last message is a question from two weeks ago
 - **THEN** none of those is a card, and a question from yesterday is one
@@ -230,6 +268,14 @@ A question in plain words SHALL make a card only when it was written less than t
 #### Scenario: Connected again
 - **WHEN** T3 had signed Dusk out for a week, and the person connects the machine again
 - **THEN** what its agents asked in that week is on the list
+
+#### Scenario: A computer already connected before the update
+- **WHEN** the update finds two questions the earlier rule skipped, one from yesterday and one from four days ago
+- **THEN** the first arrives quietly, the second stays out, and a new question after the update alerts as usual
+
+#### Scenario: The update leaves an older card alone
+- **WHEN** a question has waited six days and a turn another agent started four days ago ended with another question
+- **THEN** the first card stays open by itself on the first and second starts, without an alert
 
 ### Requirement: One Alert for a Machine That Is Back
 All cards that a machine brings as it connects SHALL make one alert, which says how many there are. It SHALL go out once every thread of the machine is read and the words of T3's own forms are here, and at the latest half a minute after the first of these cards. None of them SHALL alert by itself later, also when Dusk starts again before all of them are here. The alert SHALL reach every browser that was signed up when one of these cards was asked. While it cannot go out, such as in the quiet hours or while no browser can be reached, it SHALL wait as one alert, also over a restart, and then count the cards that are still open. Two machines with one name SHALL make two. What an agent asks after the machine sent its list SHALL alert by itself.
@@ -263,3 +309,63 @@ For every connected machine, the server SHALL be able to say how many of its car
 #### Scenario: Setup counts what waits
 - **WHEN** the import step asks for a machine's threads
 - **THEN** it gets the number of cards that the Inbox then shows for that machine
+
+### Requirement: Independent questions survive both readers
+The ordinary question and the additional question from a turn another agent began SHALL remain separate when the history reader checks old cards, when Dusk checks for duplicates or when a plan finds the question on a later card. The additional question SHALL NOT close or take over the ordinary one.
+
+#### Scenario: A report follows an unanswered question
+- **WHEN** a report asks a different question, the readers check the thread again and another report asks a third question
+- **THEN** the original and third questions remain, including after a restart
+
+### Requirement: A repeated plain question waits once
+When another agent starts a turn that repeats a waiting plain question and no earlier answer is still on its way or under review, Dusk SHALL keep one card and send no further alert. The waiting card SHALL keep its answers, day and Later setting. An ordinary question waiting behind another card SHALL keep its place. A repeat SHALL leave every other waiting question unchanged. A question the person moved to another day or opened again SHALL keep its original message. Other report questions SHALL follow their newest message. An answer or manual close SHALL cover every repeat Dusk has seen at that time.
+
+For two plain questions to count as a reminder, they SHALL have the same words in the same order, apart from capitals, punctuation and a reminder such as "Still open". The report SHALL say that the question still waits in its own line or the sentence or heading immediately above it. Only “reminder”, “unanswered”, or “still” followed by “open”, “waiting”, “unanswered”, “undecided”, “pending” or “outstanding” with at most two words between SHALL signal a reminder. “I still need your approval” and “Same question as before” SHALL NOT suffice. A label such as “Waiting on you:” SHALL drop out of the comparison but SHALL NOT by itself signal a repeat. All text below the question SHALL match or be absent, including lists and separate paragraphs. A cut-off question or a report that asks for anything else SHALL count as a different question.
+
+Once a report reminds the person about an ordinary question, a different question SHALL NOT replace it. The person can still answer or close it. When a later ordinary turn asks the same question in the same words and the text below matches or is absent, the newer question SHALL take the earlier one’s place and stay just as long. Closing lines and DONE in the question's own run SHALL still settle it as before. When a plan finds that a reply left a question unanswered, Dusk SHALL ignore remembered reminders when restoring questions and accepting replies.
+
+The separate rule for a list repeated before the agent reads the reply applies even when the points change order.
+
+#### Scenario: A schedule asks about a lamp after a reminder
+- **WHEN** a report reminds the person about the redirect and a scheduled turn then asks which lamp to order
+- **THEN** both questions and any separate report question stay open, even if Dusk reads the reminder and the schedule together after time offline. An answer on the card of either leaves the others open.
+
+#### Scenario: A report repeats a question in Later
+- **WHEN** a report asks the waiting question again
+- **THEN** its one card stays in Later without an alert
+
+#### Scenario: A report asks again after Close
+- **WHEN** the person closes the waiting card and Dusk later sees another request for the same thing
+- **THEN** Dusk shows a new card and alerts once, even if the person moved the original to another day or reopened it before closing it
+
+#### Scenario: A short question depends on its subject
+- **WHEN** the agent says the invoice is ready and asks whether to send it, after asking the same words about an offer
+- **THEN** Dusk keeps both questions because the preceding sentence changes what “it” means
+
+#### Scenario: A report names another thing
+- **WHEN** a report asks the question about chairs again and adds a choice of lamp
+- **THEN** the report gets its own card because the earlier question did not cover the lamp
+
+#### Scenario: A report repeats a question moved to another day
+- **WHEN** the person has said “Wait until Monday.” and another agent starts a turn that repeats the question
+- **THEN** Dusk keeps the day on the card without another alert
+
+#### Scenario: The agent says the question is still open
+- **WHEN** a report says “The prices are here. Still open: should I remove the redirect?” while “Should I remove the redirect?” waits
+- **THEN** Dusk keeps one card and sends no new alert
+
+#### Scenario: The same words without a reminder
+- **WHEN** two turns about different changes both end with the single message “Should I merge it?”
+- **THEN** Dusk adds a second card and alerts because the agent did not say the question still waits
+
+#### Scenario: A reminder follows another report
+- **WHEN** the person has a question about a page and a report asks about chairs, then a later report reminds them about the page
+- **THEN** both original cards stay open without another alert, even after a restart
+
+#### Scenario: The person opened a report question again
+- **WHEN** the person opens a closed question again, then a report reminds them about it and another asks something else
+- **THEN** the reopened card and the new question both stay on the list
+
+#### Scenario: A reminder arrives while Dusk reads an answer
+- **WHEN** a report asks again while the person's earlier words are on their way or a plan is reading them
+- **THEN** the report gets its own card and stays open when the earlier answer closes the original

@@ -256,3 +256,10 @@ A copy whose packages lie outside already, because an earlier version or a build
 #### Scenario: A copy that moved
 - **WHEN** Dusk was moved, and the versions in it still name the packages in its old folder
 - **THEN** the next build keeps its packages in the new folder
+
+### Requirement: Removal names the interface in T3
+Removal SHALL leave the interface folder alone and name it only when the default folder carries the marker that Dusk wrote.
+
+#### Scenario: Dusk in T3
+- **WHEN** the person removes Dusk with that folder in place
+- **THEN** the final list tells them to choose View > Restore Bundled Frontend on this computer before deleting the folder
