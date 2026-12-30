@@ -1030,7 +1030,7 @@ describe('An ask that the person moves to another day', () => {
     await d.sync.syncNow(true);
     await d.environments.checkLocal();
     await d.shows('New shop');
-    const both = async () => {
+    const both = async (messageId?: string) => {
       const row = hold();
       const send = async () => {
         const update = t3.updated(row);
@@ -1038,6 +1038,8 @@ describe('An ask that the person moves to another day', () => {
         await soon(() => expect(heard).toHaveBeenCalledWith('studio', expect.objectContaining({
           type: 'thread.updated', sequence: update.sequence,
         })));
+        if (messageId) await soon(() => expect(heard.mock.calls.some(([, event]) =>
+          event.type === 'projection' && event.projection.messages.some((m) => m.id === messageId))).toBe(true));
       };
       if (first === 'local first') await d.sync.syncNow(true);
       await send();
@@ -1047,12 +1049,14 @@ describe('An ask that the person moves to another day', () => {
     return { t3, history, d, both, cards };
   }
 
+  const monday = [1, 2, 3, 4, 5, 6, 7].map(day).find((date) => new Date(date).getUTCDay() === 1)!;
   const plain = 'Should I remove the redirect?';
   const orders = ['link alone', 'local first', 'link first'];
 
-  async function withReport(first: string, list: boolean) {
+  async function beforeReport(first: string, initial: 'list' | 'ordinary' | 'report') {
+    const list = initial === 'list';
     const talk = thread();
-    talk.ends('ask-1', list ? ASKS(...POINTS) : 'The page is ready.', 1);
+    talk.ends('ask-1', list ? ASKS(...POINTS) : initial === 'ordinary' ? plain : 'The page is ready.', 1);
     const dbPath = database();
     const seed = new Store(dbPath);
     for (const key of ['done_rule_from', 'answers_read_since', 'agent_turns_quiet_before', 'plain_questions_quiet_before', 'discovery_start']) {
@@ -1077,17 +1081,79 @@ describe('An ask that the person moves to another day', () => {
       await both();
       await soon(() => expect(cards()[0]?.askMessageId).toBe('ask-2'));
     }
+    const moveToMonday = async (ask: string, minute: number) => {
+      const id = answerTo(ask);
+      talk.says({ ...said(id, 'user', 'Wait until Monday.', minute), runId: 'reply' });
+      talk.run({ id: 'reply', userMessageId: id, startedAt: at(minute) });
+      talk.ends('on', 'I noted the day.', minute + 1);
+      await both();
+      await soon(() => expect(reads.asked).toHaveLength(1));
+      reads.says({}, { moved: { 1: { words: 'Wait until Monday', day: monday } } });
+      await soon(() => expect(cards()[0]?.items[0].needed?.day).toBe(monday));
+    };
+    return { d, talk, both, cards, moveToMonday, start };
+  }
+
+  function filePlainAtOnce() {
     // The history reader never files a plain question. Let the link file it straight away.
     const { askWaitMs } = READER_BOUNDS;
     Object.assign(READER_BOUNDS, { askWaitMs: 0 });
     cleanup.push(() => { Object.assign(READER_BOUNDS, { askWaitMs }); });
+  }
+
+  async function withReport(first: string, list: boolean) {
+    const { d, talk, both, cards, moveToMonday, start } = await beforeReport(first, list ? 'list' : 'report');
+    filePlainAtOnce();
     start('report', 10);
     talk.ends('plain', plain, 11);
     await both();
     await soon(() => expect(cards().some((card) => card.askMessageId === 'plain')).toBe(true));
     expect(new EnvironmentAskStore(d.store.db).get('@studio/shop/plain')?.content.agentTurn).toBe(true);
-    return { d, talk, both, cards, reads };
+    return { d, talk, both, cards, moveToMonday };
   }
+
+  it.each(orders.flatMap((first) => [false, true].map((another) => ({ first, another }))))(
+    'keeps Monday after a Still open reminder, $first, later question: $another', async ({ first, another }) => {
+      filePlainAtOnce();
+      const { d, talk, both, cards, moveToMonday, start } = await beforeReport(first, 'ordinary');
+      await soon(() => expect(cards()[0]?.askMessageId).toBe('ask-1'));
+      const [card] = cards();
+      await moveToMonday('ask-1', 3);
+      start('report', 6);
+      talk.ends('reminder', 'Still open: ' + plain, 7);
+      await both();
+      await soon(() => expect(d.asks()['shop/reminder']).toBe('repeated_question'));
+      expect(cards().map((one) => one.id)).toEqual([card.id]);
+      expect(d.alerts).toEqual([card.id]);
+      if (another) {
+        talk.says({ ...said('check', 'user', 'Check the lights.', 8), scheduledTaskId: 'lights', runId: 'next' });
+        talk.run({ id: 'next', startedAt: at(8), userMessageId: 'check' });
+        talk.ends('lamp', 'Which lamp do you want?', 9);
+        await both();
+        await soon(() => expect(cards().some((one) => one.askMessageId === 'lamp')).toBe(true));
+      }
+      await both();
+      expect(cards().map((one) => one.askMessageId).sort()).toEqual(another ? ['ask-1', 'lamp'] : ['ask-1']);
+      expect(d.store.getCardById(card.id)?.items[0].needed?.day).toBe(monday);
+      expect(d.alerts).toHaveLength(another ? 2 : 1);
+    });
+
+  it.each(orders)('keeps the moved list and its answers after a Still open reminder, %s', async (first) => {
+    const { d, talk, both, cards, start } = await beforeReport(first, 'list');
+    const [card] = cards();
+    const second = [...POINTS].reverse();
+    filePlainAtOnce();
+    start('report', 10);
+    talk.ends('reminder', 'Still open:\n' + second.map((item, i) => `${i + 1}. ${item}`).join('\n'), 11);
+    await both('reminder');
+    await both();
+    expect(cards().map((one) => one.id)).toEqual([card.id]);
+    const [list] = cards();
+    expect(list.items.map((item) => item.ask)).toEqual(second);
+    expect(list.items[1].needed?.day).toBe(movedTo);
+    expect(extractDecisionProgress(list).items[2]?.text).toBe('Done.');
+    expect(d.alerts).toHaveLength(1);
+  });
 
   it.each(orders)('keeps the repeated list beside a question from another agent’s turn, %s', async (first) => {
     const { d, both, cards } = await withReport(first, true);
@@ -1102,24 +1168,14 @@ describe('An ask that the person moves to another day', () => {
 
   it.each([...orders.map((first) => ({ first, how: 'Wait until Monday.' })), { first: 'link alone', how: 'Later' }])(
     'keeps a question from another agent’s turn moved when RUNNING repeats it, $how, $first', async ({ first, how }) => {
-      const { d, talk, both, cards, reads } = await withReport(first, false);
+      const { d, talk, both, cards, moveToMonday } = await withReport(first, false);
       const [card] = cards();
-      const monday = [1, 2, 3, 4, 5, 6, 7].map(day).find((date) => new Date(date).getUTCDay() === 1)!;
       if (how === 'Later') {
         const res = await d.call('POST', `/cards/${encodeURIComponent(card.id)}/status`, {
           status: 'snoozed', snoozedUntil: '2099-01-01T00:00:00.000Z',
         });
         expect(res.status).toBe(200);
-      } else {
-        const id = answerTo('plain');
-        talk.says({ ...said(id, 'user', how, 12), runId: 'reply' });
-        talk.run({ id: 'reply', userMessageId: id, startedAt: at(12) });
-        talk.ends('on', 'I noted the day.', 13);
-        await both();
-        await soon(() => expect(reads.asked).toHaveLength(1));
-        reads.says({}, { moved: { 1: { words: 'Wait until Monday', day: monday } } });
-        await soon(() => expect(cards()[0]?.items[0].needed?.day).toBe(monday));
-      }
+      } else await moveToMonday('plain', 12);
       talk.begins('work', 14);
       talk.ends('again', `I checked it.\n\nRUNNING\nNeeds operator: ${plain}\nDefault: wait`, 15);
       await both();
