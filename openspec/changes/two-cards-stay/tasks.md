@@ -10,3 +10,8 @@
 ## 3. Leave other questions alone
 - [x] 3.1 Require an explicit reminder with no other request and no change below the question.
 - [x] 3.2 Ignore reminders when looking for the latest question, including after a restart. Keep moved and reopened cards.
+
+## 4. Keep a question that a report said still waits
+- [x] 4.1 Keep it through later questions, approvals and restarts. Check replies to both cards.
+- [x] 4.2 Restore unanswered questions after a plan reads a reply and keep later requests while any words remain unread.
+- [x] 4.3 Distinguish explicit reminders from first requests for approval.

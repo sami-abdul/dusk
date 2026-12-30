@@ -6157,7 +6157,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       cardId: c.id,
       resolvedAt: null,
     });
-    if (c.metadata?.agentTurn) beside.add(preWindowAsks.at(-1)!);
+    if (c.metadata?.agentTurn || c.metadata?.reminded) beside.add(preWindowAsks.at(-1)!);
     const { reportedAt } = c.metadata ?? {};
     lastAskedMs.set(preWindowAsks.at(-1)!, typeof reportedAt === 'string' ? Date.parse(reportedAt) : cMs);
   }

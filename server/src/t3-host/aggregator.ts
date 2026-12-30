@@ -131,6 +131,7 @@ type Thread = {
 interface Weighed { read: WordsRead | null; asides: readonly Aside[]; waits?: boolean }
 const NO_WORDS: Weighed = { read: null, asides: [] };
 const awaitingWords = ({ waits, read }: Weighed) => waits || [...read?.words.values() ?? []].includes('wait');
+const hasUnreadWords = ({ waits, read }: Weighed) => waits || [...read?.words.values() ?? []].some((how) => how !== 'read');
 /** What a thread shows of its messages, and of how far the agent got with them. */
 type Talk = Pick<Thread, 'evidence' | 'runStarts' | 'runStates' | 'unbegun' | 'unseen'>;
 let lastNews = 0;
@@ -1012,6 +1013,7 @@ function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state:
       cardKind: 'decision', summary, body: point.text || summary, items: [], priority: 'high', runId: point.runId, ...wrote(point),
       // Versions before agentTurn recognise handed as a question that stands beside the others.
       ...(point === extra ? { agentTurn: true, handed: true } : point.handed && { handed: true }),
+      ...(since.plainKinds?.get(point.id) === 'reminded' && { reminded: true }),
       ...(offer ? { offer } : {}),
     }));
   }
@@ -1674,16 +1676,26 @@ export class EnvironmentAggregator {
       if (isSure && extra && !this.asks.get(extra.id)) {
         // Close can leave the stored question open after the person moved or reopened its card.
         const waiting: AskInput[] = stored.filter((ask) => {
-          if (ask.status !== 'open' || !replacesPlain(ask) || closures.get(ask) || !(ask.reopenedAt || isKept(ask))) return false;
+          if (ask.status !== 'open' || !replacesPlain(ask) || closures.get(ask) || !(ask.reopenedAt || ask.content.reminded || isKept(ask))) return false;
           if (!ask.cardId) return true;
           const card = this.store.getCardById(ask.cardId);
           return card?.status === 'open' || card?.status === 'snoozed';
         });
-        if (question && waits(question)) waiting.unshift(question);
+        // After time offline a later turn can already be here. Compare a still-open report with what waited when it came.
+        const { marks } = state.evidence;
+        const at = marks.findIndex((mark) => mark.id === extra.askId);
+        if (question && at >= 0 && marks.findIndex((mark) => mark.id === question.askId) > at) {
+          const then = { ...state, evidence: { ...state.evidence, marks: marks.slice(0, at) } };
+          const prior = liveAsks(host.adapter, host.providers, then, isInFront, onWords, isKept, extraAsides).find(ordinaryPlain);
+          if (prior && (storedById.has(prior.id) ? isInFront(prior.id) : !this.asks.get(prior.id))) waiting.unshift(prior);
+        } else if (question && waits(question)) waiting.unshift(question);
         // The person's earlier words may already answer the original. A later reminder then needs its own card.
-        if (waiting.some((ask) => !awaitingWords(onWords(ask)) && repeatsPlain(extra.content, ask.content))) {
+        const original = waiting.find((ask) => !hasUnreadWords(onWords(ask)) && repeatsPlain(extra.content, ask.content));
+        if (original) {
           record(extra);
           this.asks.resolve(extra.id, 'repeated_question');
+          if (!this.asks.get(original.id)) record(original);
+          this.asks.remind(original.id);
           // Each pass rules out one new message. Find the previous report before closing any waiting card.
           threads.push(threadId);
           continue;
@@ -1720,7 +1732,7 @@ export class EnvironmentAggregator {
           const closed = closures.get(ask);
           const isMovable = replacesPlain(ask) && !ask.reopenedAt && !isKept(ask);
           if (closed) this.asks.resolve(ask.id, closed.note, closed);
-          else if (isMovable && ask.id !== (ask.content.agentTurn ? extra : question)?.id) this.asks.resolve(ask.id, 'superseded_in_t3');
+          else if (isMovable && !ask.content.reminded && ask.id !== (ask.content.agentTurn ? extra : question)?.id) this.asks.resolve(ask.id, 'superseded_in_t3');
           // The thread waits for something else first. The question stands, and comes back after that. So does one whose
           // thread is back in the list, once a full read says that nothing dealt with it.
           else if (isMovable && !ask.content.agentTurn && !isUp) {
