@@ -70,6 +70,7 @@ import {
   environmentIdSchema,
   finishedReplyRequestSchema,
   LATER_ACTIVITY_CODE,
+  MAX_CARD_ID_LENGTH,
   takeDefaultRequestSchema,
   closeQuestionsRequestSchema,
   undoMoveRequestSchema,
@@ -1682,7 +1683,7 @@ export async function createApp(opts?: {
   };
 
   const app = Fastify({
-    logger: { level: 'warn' }, routerOptions: { maxParamLength: 1400 },
+    logger: { level: 'warn' }, routerOptions: { maxParamLength: MAX_CARD_ID_LENGTH },
     // How long a request may take to arrive, also a voice note on a weak line. Node's own limit, which Fastify turns off.
     requestTimeout: 5 * 60_000,
   });
@@ -2831,7 +2832,7 @@ export async function createApp(opts?: {
    * snapshot would show them. `gone` are those that Dusk has no more. One of a hidden group is in neither.
    */
   app.get('/api/cards/closed', async (req) => {
-    const id = z.string().min(1).max(200);
+    const id = z.string().min(1).max(MAX_CARD_ID_LENGTH);
     const { id: asked } = z.object({ id: z.union([id.transform((one) => [one]), z.array(id).max(100)]) }).strict().parse(req.query);
     // Asked before a card is read, because that brings the group of each up to date.
     const hidden = contexts.hiddenGroups();
