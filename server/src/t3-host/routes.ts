@@ -1087,9 +1087,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       if (!force && Date.now() - mintedAt < PAIR_EVERY_MS) return false;
       const renew = route.health === 'unauthorized' || adapter.sessionEndsWithin('local', RENEW_BEFORE_MS);
       if (!renew && route.health !== 'offline') return false;
-      // Wait for T3 before starting a renewal. A failed pairing would delay the next check,
-      // including a check of the history reader while T3 is away.
-      const found = await discover(signal(3500)).catch(() => null);
+      // An offline route checks the history reader if T3 is away. Checking a live
+      // session for renewal should only ask T3, without another read of history.
+      const check = route.health === 'offline' ? discover(signal(3500)) : discoverLocal(config, signal(3500));
+      const found = await check.catch(() => null);
       return found !== null && (renew || found.target.origin !== route.origin);
     }
     // Reading local history: move to T3's interface once T3 answers.
