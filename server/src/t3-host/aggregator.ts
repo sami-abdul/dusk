@@ -11,7 +11,7 @@ import { hasItems, itemsOf } from '../answers/question.js';
 import { closedByWords, isClosedByWords, type AnswerReader, type OpenAsk, type PersonsWords, type WordsRead } from '../answers/reader.js';
 import { asksForSomething, theirAsk, type AskedAt } from '../collectors/t3.js';
 import { cleanMaskedCard, cleanMaskedText, eligibleThread, hasMaskedLink } from '../collectors/t3-sign-in-links.js';
-import { classifyWorkspace, isExcludedThreadTitle, isOperatorRootThread } from '../config.js';
+import { classifyWorkspace, isExcludedThreadTitle, isOpenedByPerson, isOperatorRootThread } from '../config.js';
 import type { GroupOf } from '../contexts/grouping.js';
 import { cardsForView, isHidden, outsideHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
@@ -32,7 +32,7 @@ import type { EnvironmentSource, HostStatus, RunFailure, ScanMachineState } from
 import {
   anchorOf, closedIn, closureOf, copiesIn, emptyEvidence, failedRunOf, finishedInTurn, holdsDraft, inOrder, isForAgent, isHeld, isTakenBack, isInPassing, isPlaceholder,
   lastSaid, latestClosing, laterHuman, newestAsking, newestOf, notAnswers, noteGap, noteHuman, noteMessage, noteRead, onOneRun, onRun, openClosingAsks,
-  openPlainAsk, replyCovers, resolveRun, runMovedOn, sameFailure, sameMomentBefore, saysDone, saysNothingNew, stands, stopped, takenBackBy, tellsOfFailure, time,
+  openPlainAsk, replyCovers, resolveRun, runMovedOn, sameFailure, sameMomentBefore, saysDone, saysNothingNew, skippedBeforeUpdate, stands, stopped, takenBackBy, tellsOfFailure, time,
   wasAnswered, withAsides, withoutCopies, wordedAt, BEHIND, LEFT_LIST, NOT_PENDING, RECOVERED, UNDONE,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
@@ -1408,7 +1408,9 @@ export class EnvironmentAggregator {
       this.noteShown(environmentId, threadId, read !== null);
       this.tellReach(environmentId, held);
       const gone = this.unheard(environmentId, held);
-      held.evidence.plainSince = plainSince;
+      // A form answer or approval feedback can be the person's first word. Count it before removing T3's copies.
+      const firstWord = isOpenedByPerson(held.row) ? -Infinity : held.evidence.marks.find((m) => m.human)?.at ?? held.evidence.humanAt;
+      held.evidence.plainSince = Math.max(plainSince, firstWord);
       // What they said to a request of T3's own counts from when T3 says how that ended, so this comes first.
       this.closeRequests(environmentId, threadId, held);
       const state = { ...held, evidence: this.evidenceOf(environmentId, threadId)! };
@@ -1495,6 +1497,11 @@ export class EnvironmentAggregator {
         return own ? this.notFor(own) : [];
       };
       const found = liveAsks(host.adapter, host.providers, state, isInFront, onWords, isKept, extraAsides).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
+        // Only questions the old rule skipped get a new three-day window and arrive quietly on update.
+        if (ask.kind === 'plain' && time(ask.askAt) <= this.cards.oldUntil.agentTurns && skippedBeforeUpdate(state.evidence.marks, ask.askId)) {
+          if (time(ask.content.writtenAt) < this.cards.oldUntil.agentTurns - PLAIN_MS) return [];
+          ask.content.quietDiscovery = true;
+        }
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
         if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];
