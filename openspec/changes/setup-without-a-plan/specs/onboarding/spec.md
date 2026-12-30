@@ -12,13 +12,13 @@ Setup SHALL ask for the plan that runs tidying on its own step, right after the 
 - **THEN** the main button turns on and reads "Tidy with Studio Max", and pressing it moves on
 
 #### Scenario: Go on without a plan
-- **WHEN** plans are listed and the main button does not say "Continue"
+- **WHEN** plans are listed, setup knows of no current plan and the main button does not say "Continue"
 - **THEN** the foot SHALL also offer "Go on without a plan" with "You can pick one later in Settings." Tab reaches it and Enter or Space moves on once, clearing any draft pick and agreement
 - **AND** the answer counts for later steps, a reload, another window and completion
 
 #### Scenario: A plan runs already
-- **WHEN** setup lists plans and tidying has one in use
-- **THEN** the second button says "Keep the plan in use" with "Tidying stays on the plan it uses now." It leaves that plan alone
+- **WHEN** setup lists plans and tidying has one in use, including a pick that another window reported after the last scan
+- **THEN** the second button says "Keep the plan in use" with "Tidying goes on as it does now." It clears the draft pick and agreement without recording a refusal or changing the plan in use
 
 #### Scenario: No second button
 - **WHEN** setup reads the list or offers "Continue" or "Pick a plan later"
@@ -35,3 +35,33 @@ Setup SHALL ask for the plan that runs tidying on its own step, right after the 
 #### Scenario: Back after agreeing
 - **WHEN** the person agreed to a plan, goes on and comes back, by Back, a dash or a reload
 - **THEN** that plan is picked, and picking another one needs the button again before any later step opens
+
+### Requirement: Earlier Setups Fit The New Steps
+A setup in progress that a build with five screens saved past the import step SHALL resume on the tidying step, once, with its other choices kept and without the plan that build had picked for the person. A finished or skipped setup SHALL stay finished or skipped and SHALL NOT open again on its own. A new run of a finished setup SHALL start without the earlier agreement to a plan, and the plan in use SHALL stay in force until the person finishes setup with another plan or an explicit choice to go without one.
+
+#### Scenario: Left on the tools screen
+- **WHEN** a build with five screens saved a setup on its fourth screen, the tools screen, and this build starts
+- **THEN** setup opens on the tidying step with the quiet hours and alerts the person chose, and no plan is picked
+
+#### Scenario: Finished before
+- **WHEN** setup was finished on an earlier build and this build starts
+- **THEN** the inbox opens, not setup
+
+### Requirement: Six-Screen First Run
+On a new install Dusk SHALL show six screens in this order: sample inbox, connect T3, the plan for tidying, connectors, the operator's workstreams, then alerts and phone. Without T3 on this computer it SHALL leave out the screen for the plan, as "Without T3 Setup Asks For No Plan" says. The operator SHALL be able to go back, skip setup and finish later. Progress SHALL be stored on the server, so it survives a reload and a server restart and a phone sees the same state as a desktop. Choices SHALL stay a draft until the last screen commits them, except what counts at once: a machine or a tool that is connected, the choice for alerts in this browser, and what the operator changes in the list of workstreams. A write from a window holding an older version SHALL be refused.
+
+#### Scenario: Interrupted setup
+- **WHEN** the operator reloads the page on the third screen
+- **THEN** onboarding opens on the third screen with the earlier choices kept
+
+#### Scenario: Skipping setup
+- **WHEN** the operator skips setup or presses Escape
+- **THEN** the draft is not committed. Dusk drops the draft plan and agreement but remembers an explicit choice to go without a plan for reminders
+
+#### Scenario: Existing install
+- **WHEN** an install that already has synced cards upgrades
+- **THEN** onboarding does not open by itself, and the operator can start it from Settings
+
+#### Scenario: Replay from Settings
+- **WHEN** the operator runs setup again from Settings
+- **THEN** it starts on the first screen and saves nothing it is shown

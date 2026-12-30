@@ -191,10 +191,90 @@ describe('consent names the plan and the T3 profile on screen', () => {
       expect(settings.json().settings.provider).toBe('first');
       const reset = await built.app.inject({ method: 'POST', url: '/api/onboarding/reset', payload: {} });
       const keep = await built.app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: {
-        preferences: answer, expectedVersion: reset.json().state.version } });
+        preferences: { maintenanceModel: null, maintenanceConsent: null }, expectedVersion: reset.json().state.version } });
       expect(keep.json().state.status).toBe('completed');
       const active = await built.app.inject({ method: 'GET', url: '/api/automation/settings' });
       expect(active.json().settings).toMatchObject({ provider: 'first', model: 'm' });
+    } finally {
+      await built.app.close();
+    }
+  });
+
+  it.each(['Settings', 'finished setup'])('keeps a pick made in %s when the other window clears its draft', async (where) => {
+    const { app: server } = await app();
+    try {
+      const started = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: { currentStep: 4 } });
+      const version = started.json().state.version;
+      const picked = where === 'Settings'
+        ? await server.inject({ method: 'PATCH', url: '/api/automation/settings', payload: { provider: 'first', model: 'm', profile: 'A' } })
+        : await server.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: version,
+          preferences: { maintenanceModel: first, maintenanceConsent: { plan: first, profile: 'A' } } } });
+      expect(picked.statusCode).toBe(200);
+      const clear = { maintenanceModel: null, maintenanceConsent: null };
+      const stale = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: {
+        ...clear, declinedPlan: true, expectedVersion: version } });
+      expect(stale.statusCode).toBe(409);
+      expect(stale.json().state.preferences.maintenanceModel).toEqual(first);
+      const keep = await server.inject({ method: 'POST', url: '/api/onboarding/complete', payload: {
+        preferences: clear, expectedVersion: stale.json().state.version } });
+      expect(keep.json().state.committedPreferences).not.toHaveProperty('declinedPlan');
+      const active = await server.inject({ method: 'GET', url: '/api/automation/settings' });
+      expect(active.json().settings).toMatchObject({ provider: 'first', model: 'm' });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('removes a plan put to use by a finish whose response was lost when the person goes back and says no', async () => {
+    const db = file('inbox.sqlite');
+    let built = await app(db);
+    const settings = async () => (await built.app.inject({ method: 'GET', url: '/api/automation/settings' })).json().settings;
+    try {
+      const agreed = await built.app.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: {
+        maintenanceModel: first, maintenanceConsent: { plan: first, profile: 'A', sorting: true }, currentStep: 6 } });
+      const version = agreed.json().state.version;
+      await built.app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: version } });
+      expect((await settings()).provider).toBe('first');
+      const answer = { maintenanceModel: null, maintenanceConsent: null, declinedPlan: true };
+      const retry = await built.app.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: { ...answer, expectedVersion: version } });
+      expect(retry.statusCode).toBe(409);
+      const finish = await built.app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: {
+        preferences: answer, expectedVersion: retry.json().state.version } });
+      expect(finish.json()).toMatchObject({ applied: true, state: { status: 'completed', committedPreferences: answer } });
+      expect(await settings()).toMatchObject({ provider: '', model: '', sorting: false });
+      await built.app.close();
+      built = await app(db);
+      expect(await settings()).toMatchObject({ provider: '', model: '' });
+      await built.app.inject({ method: 'POST', url: '/api/automation/run', payload: {} });
+      expect(fs.existsSync(file('t3', 'provider-cli.asked'))).toBe(false);
+      expect(built.store.getCardById(PICK_CARD_ID)?.status).not.toBe('open');
+    } finally {
+      await built.app.close();
+    }
+  });
+
+  it('keeps a no after Skip, a scheduled run and a restart without committing other choices', async () => {
+    const db = file('inbox.sqlite');
+    let built = await app(db);
+    const runs = vi.spyOn(AutomationService.prototype, 'run');
+    const check = async () => {
+      await built.app.inject({ method: 'POST', url: '/api/automation/run', payload: {} });
+      await (runs.mock.contexts.at(-1) as AutomationService).run(undefined, true);
+      expect(built.store.getCardById(PICK_CARD_ID)?.status).not.toBe('open');
+      expect(built.store.getCardById(PLAN_CARD_ID)?.status).not.toBe('open');
+      expect(fs.existsSync(file('t3', 'provider-cli.asked'))).toBe(false);
+    };
+    try {
+      const answer = { maintenanceModel: null, maintenanceConsent: null, declinedPlan: true };
+      const draft = await built.app.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: {
+        ...answer, currentStep: 5, alerts: { urgentFailures: false } } });
+      expect(draft.statusCode).toBe(200);
+      const skip = await built.app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { skipped: true } });
+      expect(skip.json().state).toMatchObject({ status: 'skipped', preferences: answer, committedPreferences: null });
+      await check();
+      await built.app.close();
+      built = await app(db);
+      await check();
     } finally {
       await built.app.close();
     }

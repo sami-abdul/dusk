@@ -351,7 +351,7 @@ export function OnboardingFlow({
     seenPlan.current = null;
     if (answer.kind === 'agree') updatePrefs({ maintenanceModel: answer.consent.plan, maintenanceConsent: answer.consent });
     else if (answer.kind === 'later') updatePrefs({
-      maintenanceModel: null, maintenanceConsent: null, ...(withoutPlan && { declinedPlan: true }),
+      maintenanceModel: null, maintenanceConsent: null, ...(answer.declinedPlan && { declinedPlan: true }),
     });
     dispatch({ type: 'tidying-settled', later: answer.kind === 'later' });
     go(TIDYING_STEP + 1);
@@ -374,6 +374,10 @@ export function OnboardingFlow({
     []
   );
   loadScanRef.current = loadScan;
+  // Refresh the in-use mark too, so it is still current after leaving the step and coming back.
+  useEffect(() => {
+    if (flow.elsewhere?.plan) void loadScan(false, true);
+  }, [flow.elsewhere, loadScan]);
   /** "Check again": the person wants to see the plans that T3 has now. */
   const readAgain = useCallback(() => void loadScan(true, false, true), [loadScan]);
   useAgainWhenBack(flow.scan.status === 'error', readAgain);
@@ -527,10 +531,12 @@ export function OnboardingFlow({
 
   const skip = useCallback(() => {
     if (done.current || finishing.current) return;
+    // Skip can beat the draft timer. Send the explicit no ahead of the queued Skip request.
+    if (pending.current?.declinedPlan) flush();
     done.current = true;
     cancelSave();
     onDoneRef.current({ outcome: firstRun ? 'skipped' : 'closed', state });
-  }, [cancelSave, firstRun, state]);
+  }, [cancelSave, firstRun, flush, state]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

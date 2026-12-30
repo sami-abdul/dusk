@@ -261,6 +261,44 @@ describe('the setup flow', () => {
     expect(done).toMatchObject([{ outcome: 'completed' }]);
   });
 
+  it.each(['Settings', 'finished setup'])('keeps the plan picked in %s in another window after a stale scan', async (where) => {
+    vi.useFakeTimers();
+    const theirs = { ...agreedState(6, claudePick), version: 7, status: where === 'Settings' ? 'in_progress' : 'completed' };
+    route({
+      'PATCH /api/onboarding/state': body => body?.expectedVersion === 1
+        ? reply({ ok: false, error: 'Setup was changed in another window.', state: theirs }, 409)
+        : reply({ ok: true, state: { ...theirs, version: 8 } }),
+      'POST /api/onboarding/scan-preview': () => reply({ ok: true, preview: scanResult() }),
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const flow = await mountRun(stateDto({ status: 'in_progress', currentStep: 4 }));
+    await settle();
+    expect(flow.markup()).toContain('Go on without a plan');
+    await call(tidying(flow).onWithoutPlan);
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    await settle();
+    expect(step(flow)).toBe(TIDYING_STEP);
+    expect(flow.markup()).toContain('You picked Claude in another window.');
+    expect(flow.markup()).toContain('Keep the plan in use');
+    expect(flow.markup()).toContain('Tidying goes on as it does now.');
+    expect(flow.markup()).not.toContain('Go on without a plan');
+    await call(tidying(flow).onWithoutPlan);
+    const { preferences } = await finishFromTools(flow);
+    expect(preferences).toMatchObject({ maintenanceModel: null, maintenanceConsent: null });
+    expect(preferences).not.toHaveProperty('declinedPlan');
+  });
+
+  it('saves a no before an immediate Skip on the next step', async () => {
+    vi.useFakeTimers();
+    const flow = await mountRun();
+    await toTidying(flow);
+    await call(tidying(flow).onWithoutPlan);
+    await click(byAttr(flow.view(), 'data-onb-skip', true));
+    await settle();
+    expect(done).toMatchObject([{ outcome: 'skipped' }]);
+    expect(sent('PATCH /api/onboarding/state')).toMatchObject([{ declinedPlan: true, maintenanceModel: null, maintenanceConsent: null }]);
+  });
+
   it('with no plan to pick it goes on without one, and says so to nobody as an agreement', async () => {
     vi.useFakeTimers();
     route({

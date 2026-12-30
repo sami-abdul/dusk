@@ -57,7 +57,7 @@ function footText(answer: TidyingAnswer, scan: FlowState['scan']): string {
   if (!inUse) return `You can go on without one. ${BRAND.name} asks you in Needs You as soon as there is a plan.`;
   return leftOut?.some((plan) => plan.providerInstanceId === inUse.providerInstanceId)
     ? `You can go on. ${BRAND.name} shows a card in Needs You until one of your plans can tidy.`
-    : 'You can go on. Tidying stays on the plan it uses now.';
+    : 'You can go on. Tidying goes on as it does now.';
 }
 
 /**
@@ -90,6 +90,7 @@ export function TidyingStep({
   const scan = settled.current;
   const offer = tidyingOffer(scan);
   const answer = tidyingAnswer({ ...flow, scan });
+  const quiet = withoutPlanAnswer(flow);
   const missing = offer.kind === 'reading' || offer.kind === 'plans' ? null : offer;
   const checks = useChecks(reading, scan.result?.scannedAt ?? null);
   const busy = reading || checks.checking;
@@ -176,13 +177,13 @@ export function TidyingStep({
           >
             <span className="onb-btn-label">{label}</span> {answer && !reading && !touch && <kbd className="onb-cap" aria-hidden="true">↵</kbd>}
           </button>
-          {withoutPlanAnswer(flow) && (
+          {quiet?.kind === 'later' && (
             <div className="onb-without-plan">
               <button type="button" className="onb-link" data-onb-without-plan aria-describedby="onb-plan-later" onClick={onWithoutPlan}>
-                {scan.result?.maintenance.inUse ? 'Keep the plan in use' : 'Go on without a plan'}
+                {quiet.declinedPlan ? 'Go on without a plan' : 'Keep the plan in use'}
               </button>
               <span id="onb-plan-later" className="onb-note">
-                {scan.result?.maintenance.inUse ? 'Tidying stays on the plan it uses now.' : 'You can pick one later in Settings.'}
+                {quiet.declinedPlan ? 'You can pick one later in Settings.' : 'Tidying goes on as it does now.'}
               </span>
             </div>
           )}

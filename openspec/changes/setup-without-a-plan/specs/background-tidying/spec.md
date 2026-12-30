@@ -5,7 +5,11 @@ Dusk SHALL pick no subscription for the person, and SHALL send no stored convers
 
 #### Scenario: Explicitly going on without a plan
 - **WHEN** the person chooses "Go on without a plan" and finishes setup
-- **THEN** Dusk SHALL ask no model and show no plan request, including after restart or a scheduled run. Settings still offers the plans
+- **THEN** Dusk SHALL clear any plan now in use for this profile, including one saved by a finish whose reply was lost. It SHALL ask no model and show no plan request, including after restart or a scheduled run. Settings still offers the plans
+
+#### Scenario: Skip after going on without a plan
+- **WHEN** the person chooses "Go on without a plan" and skips a later step
+- **THEN** Dusk SHALL remember the refusal and show no plan request, including after a scheduled run and restart
 
 #### Scenario: Upgrade with no plan
 - **WHEN** an install upgrades with no tidying subscription saved

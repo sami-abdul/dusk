@@ -157,7 +157,7 @@ describe('the plan for tidying', () => {
     const { screen } = await mountTidying({ scan: plans({ inUse: codexPick }) });
     expect(screen.markup()).toContain('In use now');
     expect(screen.markup()).toContain('Keep the plan in use');
-    expect(screen.markup()).toContain('Tidying stays on the plan it uses now.');
+    expect(screen.markup()).toContain('Tidying goes on as it does now.');
     expect(screen.markup()).not.toContain('Go on without a plan');
     expect(button(screen).disabled).toBe(true);
   });
@@ -344,10 +344,10 @@ describe('the plan for tidying', () => {
     }
   });
 
-  it('says that tidying stays on the plan it uses now, where it has one, rather than that it will ask', async () => {
+  it('keeps tidying as it is when the plan list could not be read', async () => {
     const { screen } = await mountTidying({ scan: plans({ candidates: [], inUse: codexPick, notes: ['T3 did not send its list of plans.'] }) });
     expect(foot(screen)).toBe('later');
-    expect(screen.markup()).toContain('You can go on. Tidying stays on the plan it uses now.');
+    expect(screen.markup()).toContain('You can go on. Tidying goes on as it does now.');
     expect(screen.markup()).not.toContain('asks you in Needs You');
     // Not where a row says that this very plan cannot tidy, whether T3 answered or not.
     for (const notes of [[], ['T3 did not send its list of plans.']]) {

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { ScanMachine } from '@dusk/shared/types';
 import { checkLocalHistory, OPENED_IN_T3_SQL, OWN_THREAD_SQL, runT3Sql, SETTLED_THREAD_SQL, TOP_THREAD_SQL } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isMetaThreadTitle, t3ProfileOnDisk } from '../config.js';
@@ -152,7 +153,9 @@ export class OnboardingScanner {
     const machines = keyOf(this.deps.machineThreads?.() ?? []);
     let scan: BaseScan;
     let cached = false;
-    if (!options.refresh && this.cache?.machines === machines && nowMs - this.cache.at < this.ttl) {
+    // The plan in use affects the button, models and quota, even if the same machines are paired.
+    if (!options.refresh && this.cache?.machines === machines && nowMs - this.cache.at < this.ttl
+      && isDeepStrictEqual(this.cache.scan.maintenance.inUse, this.deps.tidyingPlanInUse?.() ?? null)) {
       scan = this.cache.scan;
       cached = true;
     } else {

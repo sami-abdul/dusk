@@ -9,3 +9,9 @@
 
 - [x] 2.1 Update the setup and Settings guides.
 - [x] 2.2 Check the setup flow by keyboard at three sizes in both themes and run the affected tests.
+
+## 3. Review fixes
+
+- [x] 3.1 Distinguish clearing the current plan from keeping it. Check two windows and a lost finish response.
+- [x] 3.2 Preserve the answer through Skip, a scheduled run and a restart.
+- [x] 3.3 Describe what stays the same without promising which plan runs.

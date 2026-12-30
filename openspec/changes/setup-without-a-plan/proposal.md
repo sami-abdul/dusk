@@ -4,7 +4,7 @@ When T3 lists plans, the only way to leave setup without choosing one is Skip. T
 
 ## What Changes
 
-Let people finish without a plan, remember that answer, and keep a local T3 connection after Skip.
+Let people finish without a plan, remember that answer even after Skip, distinguish it from keeping an active plan, and keep a local T3 connection after Skip.
 
 ## Capabilities
 
@@ -21,5 +21,5 @@ Setup, its saved preferences, the Needs You reminder and local T3 pairing change
 - `web/src/components/onboarding/` shows and tests the two answers.
 - `packages/shared/src/contracts/onboarding.ts`, `packages/shared/src/contracts/onboarding.schema.ts` and `server/src/onboarding/` carry the choice between windows and across restarts.
 - `server/src/index.ts` and `server/src/services/automation.ts` check it before asking again. `server/src/t3-host/routes.ts` keeps a connection.
-- `server/src/__tests__/setup-consent-binding.test.ts` and `server/src/__tests__/t3-host.test.ts` cover both server changes.
+- `server/src/__tests__/setup-consent-binding.test.ts`, `server/src/__tests__/onboarding.test.ts` and `server/src/__tests__/t3-host.test.ts` cover the saved answer, scan and connection.
 - `README.md` and `docs/settings.md` explain how to choose later.

@@ -2872,7 +2872,10 @@ export async function createApp(opts?: {
     withoutT3: () => withoutT3(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
-  automation.declinedPlan = () => onboarding.committedPreferences()?.declinedPlan === true;
+  automation.declinedPlan = () => {
+    const { status, preferences, committedPreferences } = onboarding.read();
+    return committedPreferences?.declinedPlan === true || (status === 'skipped' && preferences.declinedPlan === true);
+  };
   automation.canLook = () => connectedPlaces.some((places) => places.isConnected?.() ?? true);
   planAtOnce = new PlanAtOnce({ config, store, automation });
   const commsTurns = new CommsTurns({
@@ -3029,6 +3032,13 @@ export async function createApp(opts?: {
         configureAutomationTimer();
         commsTurns.look();
       } else {
+        // A finish whose reply was lost may already have started a plan. Clear it as Settings does.
+        if (preferences.declinedPlan && automation.planInUse()) {
+          automation.update({ provider: '', model: '', effort: null }, { profile: t3ProfileOnDisk(config) });
+          asks.forget();
+          if (!commsTurns.mayRead()) commsTurns.releaseUnasked();
+          configureAutomationTimer();
+        }
         // No pick: ask in Needs You once this device's first pairing try is over, so the card can
         // read T3's quota, rather than at the next scheduled run.
         void registering.catch(() => {}).then(askForPlan);

@@ -402,7 +402,8 @@ export class OnboardingStore {
         status: keepsCompletion ? 'completed' : skipped ? 'skipped' : 'completed',
         currentStep: skipped ? current.currentStep : savedStep('alerts'),
         autoStart: false,
-        preferences: skipped && !keepsCompletion ? withoutPlan(draft) : draft,
+        // An explicit no carries no plan or consent. Keep it so Skip cannot bring the reminder back.
+        preferences: skipped && !keepsCompletion && !draft.declinedPlan ? withoutPlan(draft) : draft,
         committedPreferences: committed,
         mobileNudgeDismissed: input.mobileNudgeDismissed ?? current.mobileNudgeDismissed,
         completedAt: keepsCompletion ? current.completedAt : this.nowIso(),

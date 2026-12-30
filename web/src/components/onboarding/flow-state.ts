@@ -146,7 +146,7 @@ export type TidyingAnswer =
   | { kind: 'agree'; key: string; plan: MaintenanceModelCandidate; consent: MaintenanceConsent }
   /** The person agreed to a plan before, and what can be read now neither shows it nor speaks against it. */
   | { kind: 'keep'; key: string }
-  | { kind: 'later'; key: string }
+  | { kind: 'later'; key: string; declinedPlan?: true }
   | null;
 
 export function tidyingAnswer(state: Pick<FlowState, 'scan' | 'pick' | 'prefs'>): TidyingAnswer {
@@ -165,9 +165,13 @@ export function tidyingAnswer(state: Pick<FlowState, 'scan' | 'pick' | 'prefs'>)
 }
 
 /** The quiet button can clear the draft even when the main button has a plan to agree to. */
-export function withoutPlanAnswer(state: Pick<FlowState, 'scan' | 'pick' | 'prefs'>): TidyingAnswer {
-  return tidyingOffer(state.scan).kind === 'plans' && tidyingAnswer(state)?.kind !== 'keep'
-    ? { kind: 'later', key: 'without-plan' } : null;
+export function withoutPlanAnswer(state: Pick<FlowState, 'scan' | 'pick' | 'prefs' | 'elsewhere'>): TidyingAnswer {
+  const offer = tidyingOffer(state.scan);
+  if (offer.kind !== 'plans' || tidyingAnswer(state)?.kind === 'keep') return null;
+  // A pick from another window may have arrived since the scan. Keep clears just the draft.
+  return state.elsewhere?.plan || offer.plans.inUse
+    ? { kind: 'later', key: 'keep-in-use' }
+    : { kind: 'later', key: 'without-plan', declinedPlan: true };
 }
 
 /**
