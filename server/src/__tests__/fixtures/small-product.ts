@@ -294,7 +294,14 @@ export class SmallProduct {
   async end(): Promise<void> {
     this.cutPower();
     for (const name of fs.existsSync(this.state) ? fs.readdirSync(this.state) : []) {
-      if (/\.(manager|pid)$/.test(name)) kill(Number(fs.readFileSync(path.join(this.state, name), 'utf8')));
+      if (!/\.(manager|pid)$/.test(name)) continue;
+      try {
+        const pid = Number(fs.readFileSync(path.join(this.state, name), 'utf8'));
+        if (pid > 0) kill(pid);
+      } catch (error) {
+        // The supervisor removes the file when its child ends, also after we listed it.
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
     }
     this.web?.close();
     this.web?.closeAllConnections();
