@@ -27,7 +27,7 @@ import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { setPersonTimeZone } from '../person-time.js';
 import { cardResolutions } from '../services/card-dedup.js';
-import { proposedDefaultAction, requiresExplicitAnswer } from '../services/decision-policy.js';
+import { isPlainQuestion, proposedDefaultAction, requiresExplicitAnswer } from '../services/decision-policy.js';
 import { extractDecisionProgress, hashDecisionItem, legacyHashDecisionItem, validateAndComposeDecisions } from '../services/decisions.js';
 import { formatReplyContextSummary, withReplyContext } from '../services/reply-context.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
@@ -167,6 +167,18 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
     });
 
     const explicitAnswerAsks = [
+      'Your OK for two of the four texts',
+      'A yes or changes on the five decisions, and the text for Saturday',
+      'Your yes to the wording. Then the day for the call.',
+      'Your OK on the text, plus the price',
+      'Your yes to the text, and also the day for the call',
+      'Your OK and the budget',
+      'Confirm whether the weekly post should also go out on Thursday, and let us know when you want the older changes applied',
+      'Your reply on the price',
+      'Your answer about the price',
+      'Your answer by Friday',
+      'Your answer, so I can go on',
+      'Your answer on the three desk decisions, the six on the list, and the nine rows still open',
       'Your OK on which of the two texts to send',
       'Your go on one of the two drafts',
       'Your yes to the wording and a date for the call',
@@ -268,7 +280,39 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
       expect(sent).toMatchObject({ ok: true, allResolved: true, message: expect.stringMatching(/Approved.*Friday/s) });
     });
 
+    it.each([
+      'Your OK to my colleague',
+      'Your OK to the bank',
+      'Your OK to the new client',
+      'Your OK to Dana, so she can start',
+      'Your yes to the invitation in the calendar',
+      'Your reply on the pull request',
+      'Your answer on the pull request',
+      'Your answer on Slack',
+      'Your answers on the visa form',
+      'Your reply by email to Dana',
+      'Your answer for the client about the price',
+      'Your reply to both clients',
+      'Your name on the contract',
+      'Set a day for the call through Calendly',
+    ])('accepts Done for a step elsewhere: "%s"', (ask) => {
+      expect(isPlainQuestion(ask)).toBe(false);
+      const card = makeDecisionCard([{
+        itemNumber: 1, ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null,
+      }]);
+      const sent = validateAndComposeDecisions(card, {
+        expectedAskMessageId: 'ask-msg-1', decisions: [{ index: 0, choice: 'done' }],
+      }, '');
+      expect(sent).toMatchObject({ ok: true, allResolved: true, message: 'I did it.' });
+    });
+
     const permissionAsks = [
+      'Confirm whether to keep the old folder where it is',
+      'Your go-ahead for the deploy. I start when you say so.',
+      'Your go-ahead for the update when the tests pass',
+      'A yes to this text, so I can give it to Dana. The prices are still open.',
+      'Confirm whether you want me to pass the ticket to Dana as the first thing today, and send the reply above only if the picture needs a word',
+      'A go to create the made-up records in staging',
       'Give me a yes for the text',
       'Give me the go for option 1',
       'The go for the deploy',

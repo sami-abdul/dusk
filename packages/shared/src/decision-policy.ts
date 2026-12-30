@@ -521,10 +521,11 @@ const DESCRIPTION = new RegExp(
   `^(?:an?|another|the|your|our|one|${COUNT}) (?:(?:exact|new|next|short|full|final|other|preferred|travel|${COUNT}) ){0,2}`, 'i'
 );
 const REPLY_VALUE = /^(?:days?|dates?|times?|deadlines?|names?|(?:user )?ids?|(?:(?:phone|order) )?numbers?|email address(?:es)?|counts?|answers?|decisions?|repl(?:y|ies)|choices?|prices?|amounts?)(?=$|[.,?!;:]| (?:for|of|on|from|to|about|by|so|and|or|you)\b)/i;
-const REPLY_TARGET = /^(?:answers? on\b|(?:answers?|repl(?:y|ies))(?:[.!?]*$| by number\b| (?:on|to) (?:\d+\b|(?:(?:the|my|all|both|these) )?(?:\w+ )?(?:points?|questions?|decisions?|options?|items?|rows?)\b)))/i;
+const REPLY_RECIPIENT = /\b(?:to|for) (?:(?:the|my|our|your|both|a) )?(?:new )?(?:clients?|customers?|teams?|banks?|colleagues?)\b/i;
+const REPLY_PLACE = /\b(?:(?:on|in) (?:\w+ ){0,2}(?:pull request|issue|ticket|slack|teams|whatsapp|linkedin|form|portal|app|page|site|thread|document|sheet|calendar|survey|invitation)|by (?:email|mail|phone|text))\b/i;
 const ELSEWHERE = /\b(?:in (?:the )?(?:\w+ )?(?:app|portal|calendar)|on the phone)\b/i;
-const RECIPIENT = /\bto (?:the |both |our |your )?(?:clients?|customers?|teams?)\b/i;
-const REQUEST_YES = /^(?:confirm whether\b|(?:give (?:me|us) )?(?:a|one|the|your) (?:yes|go(?:-ahead)?|ok)(?=$|[.,?!;:]| (?:to|for|on|or|and)\b))/i;
+const APPROVAL_SUBJECT = /^(?:text|wording|plan|draft|change|update|message|mail|email|post|reply|proposal|offer|quote|price|version|design|picture|list|name|release|deploy|merge)\b/i;
+const REQUEST_YES = /^(?:confirm whether\b|(?:give (?:me|us) )?(?:a|one|the|your) (?:yes|go(?:-ahead)?|ok)(?=$|[.,?!;:]| (?:to|for|on|or|and|plus|also|then)\b))/i;
 const CONFIRM_QUESTION = new RegExp(`^confirm ${WH_WORDS}\\b`, 'i');
 
 function firstRequest(sentence: string): string {
@@ -535,18 +536,33 @@ function firstRequest(sentence: string): string {
 
 /** The kind of reply the first request names. Leave uncertain cases to the existing step and approval rules. */
 export function requestedReply(ask: string): 'yes' | 'words' | null {
-  const body = firstRequest(ask.trim().replace(/\s+/g, ' ').split(/(?<=[.!?;]) /, 1)[0]);
-  return replyFor(body, ask);
+  const normalized = ask.trim().replace(/\s+/g, ' ');
+  return replyFor(firstRequest(normalized.split(/(?<=[.!?;]) /, 1)[0]), normalized);
+}
+
+function asksForMore(ask: string): boolean {
+  return ask.split(/, *|[.!?;] | (?:and|plus|also|then) /i).slice(1).some((part) => {
+    const next = part.replace(/^(?:(?:and|plus|also|then) )+/i, '');
+    return /^(?:which|what|when|where|who|how|whether|tell me|say|let (?:us|me) know)\b/i.test(next)
+      || REPLY_VALUE.test(next.replace(DESCRIPTION, '')) || /^(?:the |a |your )?budget\b/i.test(next);
+  });
 }
 
 function replyFor(body: string, ask: string): 'yes' | 'words' | null {
-  if (/, then (?!i\b|we\b)/i.test(body)) return null;
-  if (REQUEST_YES.test(body)) {
-    if (ELSEWHERE.test(body) || RECIPIENT.test(body) || /\bto \p{Lu}/u.test(body)) return null;
-    if (/\b(?:or|which|what|when|where|who|how|one of|either|and whether)\b/i.test(ask)) return 'words';
-    const more = ask.split(/, *(?:and )?| and /i).slice(1);
-    return more.some((part) => /^(?:tell me|say)\b/i.test(part) || REPLY_VALUE.test(part.replace(DESCRIPTION, ''))) ? 'words' : 'yes';
+  const anotherStep = /, then (?!i\b|we\b)/i.test(body);
+  const permission = body.match(REQUEST_YES);
+  if (permission) {
+    const rest = body.slice(permission[0].length).trim();
+    // "OK to Dana" is a step. "OK to the text, so I can send it to Dana" is permission.
+    const first = rest.split(/,| (?:and|plus|also|then|so) /i, 1)[0];
+    const target = first.match(/^to (?:the|my|our|your|both|a) (.+)/i);
+    if (/^to \p{Lu}/u.test(first) || /^to (?:clients?|customers?|teams?)\b/i.test(first)
+      || (target && !APPROVAL_SUBJECT.test(target[1])) || ELSEWHERE.test(first)) return null;
+    if (/^(?:(?:to|on|for) )?(?:which|what|when|where|who|how|one of|two of|either)\b/i.test(rest) || /\bor\b/i.test(rest)) return 'words';
+    if (asksForMore(ask)) return 'words';
+    return anotherStep ? null : 'yes';
   }
+  if (anotherStep) return null;
   if (/^confirm /i.test(body)) {
     if (ELSEWHERE.test(body)) return null;
     const choice = /^confirm (?:option )?[\w:.-]+(?: [ap]m)? or /i.test(body) || /\bor (?:say|tell me|reply)\b/i.test(body);
@@ -561,7 +577,9 @@ function replyFor(body: string, ask: string): 'yes' | 'words' | null {
     if (/\b(?:with|in|on|to|at|through|via|using)\b/i.test(value)) return null;
     return /^(?:days?|dates?|times?|deadlines?)(?=$|[.,?!;:]| (?:for|of)\b)/i.test(value) ? 'words' : null;
   }
-  if (/^(?:answers?|repl(?:y|ies))\b/i.test(value)) return REPLY_TARGET.test(value) ? 'words' : null;
+  if (/^(?:answers?|repl(?:y|ies))\b/i.test(value)) {
+    return /\b(?:to|for) \p{Lu}/u.test(value) || REPLY_RECIPIENT.test(value) || REPLY_PLACE.test(value) ? null : 'words';
+  }
   if (/^(?:names?|(?:(?:phone|order) )?numbers?|(?:user )?ids?|dates?) on\b/i.test(value)) return null;
   return REPLY_VALUE.test(value) ? 'words' : null;
 }

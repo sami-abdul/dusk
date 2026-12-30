@@ -5,3 +5,4 @@
 - [x] 1.3 Check single and numbered cards with the keyboard in light and dark at three sizes.
 - [x] 1.4 Keep outside steps, recognise short descriptions of values and withhold Yes for a second question.
 - [x] 1.5 Check that mixed requests need words, that replies elsewhere keep Done and that the server accepts the buttons on a card with a masked link.
+- [x] 1.6 Check later explanations, second requests and replies to other people or at named places on the page and server.

@@ -96,6 +96,18 @@ describe('row models', () => {
     item(ask, { defaultAction: '', hasDefault: false, reversible: false, defaultNote, ...extra });
 
   it.each([
+    'Your OK for two of the four texts',
+    'A yes or changes on the five decisions, and the text for Saturday',
+    'Your yes to the wording. Then the day for the call.',
+    'Your OK on the text, plus the price',
+    'Your yes to the text, and also the day for the call',
+    'Your OK and the budget',
+    'Confirm whether the weekly post should also go out on Thursday, and let us know when you want the older changes applied',
+    'Your reply on the price',
+    'Your answer about the price',
+    'Your answer by Friday',
+    'Your answer, so I can go on',
+    'Your answer on the three desk decisions, the six on the list, and the nine rows still open',
     'Your OK on which of the two texts to send', 'Your go on one of the two drafts', 'Your yes to either draft',
     'Your yes to the wording and a date for the call', 'Your go on option 1 and your user ID', 'Your OK on the wording, the price',
     'Your yes to the wording, and your user ID', 'Your answer on the price',
@@ -127,6 +139,13 @@ describe('row models', () => {
   });
 
   it.each([
+    'Confirm whether to keep the old folder where it is',
+    'Your go-ahead for the deploy. I start when you say so.',
+    'Your go-ahead for the update when the tests pass',
+    'A yes to the text, so I can post it in the app.',
+    'A yes to this text, so I can give it to Dana. The prices are still open.',
+    'Confirm whether you want me to pass the ticket to Dana as the first thing today, and send the reply above only if the picture needs a word',
+    'A go to create the made-up records in staging',
     'Give me a yes for the text', 'Give me the go for option 1', 'The go for the deploy',
     'Your OK on the text', 'Your go-ahead for the deploy', 'Your yes to the wording, then I send it.',
     'A yes to this text, so I can send it on.', 'Your yes to the wording.', 'A go on option 1.',
@@ -145,6 +164,10 @@ describe('row models', () => {
   });
 
   it.each([
+    'Your OK to customers',
+    'Your OK to my colleague',
+    'Your OK to the bank',
+    'Your OK to the new client',
     'Your OK to Dana, so she can start', 'Your OK to the client', 'Your OK to both clients',
     'Your OK to the customer', 'Your OK to the team', 'Your yes to the invitation in the calendar',
     'Your yes in the portal', 'Your OK in the app', 'Your OK on the phone',
@@ -154,6 +177,10 @@ describe('row models', () => {
   });
 
   it.each([
+    'Your answer on the pull request',
+    'Your answer on Slack',
+    'Your answers on the visa form',
+    'Set a day for the call through Calendly',
     'Your reply on the pull request', 'Your reply by email to Dana', 'Your answer for the client about the price',
     'Your reply to both clients', 'Your name on the contract', 'Your number on the form', 'Your user ID on the sheet',
     'The date on the contract', 'Set a day for the call through the calendar', 'Set a date via the portal',
