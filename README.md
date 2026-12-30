@@ -39,12 +39,12 @@ The command builds Dusk and starts it, which takes a few minutes. It ends with t
 Dusk begins with a sample inbox to try. Then choose **Set up mine**:
 
 1. Dusk connects to T3 Code. When you have none yet, this step gets it, and Dusk connects by itself once you have opened it.
-2. You pick a plan for tidying. A plan is the subscription your agents run on, such as Claude or ChatGPT. Tidying sorts your work, closes cards that no longer need you and sums up who waits for you. Without it nothing goes to a plan, Dusk sorts only by T3 project, and you close more cards yourself. Setup leaves this step out while no T3 Code is on this computer.
+2. Pick a plan for tidying or press **Go on without a plan**. You can pick one later in **Settings > General**. A plan is the subscription your agents run on, such as Claude or ChatGPT. Tidying sorts your work, closes cards that no longer need you and sums up who waits for you. Without it nothing goes to a plan, Dusk sorts only by T3 project, and you close more cards yourself. Setup leaves this step out while no T3 Code is on this computer.
 3. You connect the tools you use: GitHub, GitLab, Linear, Jira, Plane, Slack, Missive, Zoho Mail and, on a Mac, WhatsApp.
 4. Dusk shows what you work on, sorted into groups. You rename, move or merge what is not right, and dismiss what is over.
 5. You choose how Dusk alerts you in this browser, with or without a sound, and when.
 
-**Skip** leaves the rest for later. You find it again in **Settings** under **Run setup again**.
+**Skip** leaves the rest for later. Dusk keeps the T3 connection you made and renews it in its last week. You find it again in **Settings** under **Run setup again**.
 
 Dusk shows your own threads and not those that agents open for each other. To T3, a script or an agent that types `t3 thread start` looks like you, so what it asks shows up too. [Which threads show up](docs/t3.md#which-threads-show-up) has the whole rule.
 

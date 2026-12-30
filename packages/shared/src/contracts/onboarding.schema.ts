@@ -59,6 +59,7 @@ export const alertRefusalSchema = z.object({
 
 export const onboardingPreferencesRecordSchema = z.object({
   maintenanceModel: maintenanceModelRecord.nullable(),
+  declinedPlan: z.literal(true).optional(),
   maintenanceConsent: z.object({ plan: maintenanceModelRecord, profile: z.string(), sorting: z.literal(true).optional(), discovery: z.literal(true).optional(), looking: z.literal(true).optional() }).nullable(),
   quietHours: quietHoursRecord,
   alerts: z.object({

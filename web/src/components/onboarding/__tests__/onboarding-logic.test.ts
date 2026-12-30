@@ -25,6 +25,7 @@ import {
   TOOLS_STEP,
   WORK_STEP,
   withTimeZone,
+  withoutPlanAnswer,
   type FlowState,
 } from '../flow-state';
 import { isOnboardingState } from '../onboarding-api';
@@ -243,6 +244,32 @@ describe('the tidying step', () => {
     // Past the step without a plan: it went on because there was none.
     expect(initialFlowState(defaultOnboardingPreferences(), TOOLS_STEP, true).later).toBe(true);
     expect(initialFlowState(defaultOnboardingPreferences(), TIDYING_STEP, true).later).toBe(false);
+  });
+
+  it('offers the quiet answer only alongside a choice of plans', () => {
+    const prefs = defaultOnboardingPreferences();
+    for (const pick of [null, codexPick]) {
+      expect(withoutPlanAnswer({ scan: ready(), pick, prefs })).toMatchObject({ kind: 'later' });
+      expect(withoutPlanAnswer({ scan: idleScan, pick, prefs })).toBeNull();
+      expect(withoutPlanAnswer({ scan: noPlans(), pick, prefs })).toBeNull();
+    }
+    const declined = { maintenanceModel: null, maintenanceConsent: null, declinedPlan: true as const };
+    expect(combinePatches<OnboardingStatePatch>(declined, { maintenanceModel: codexPick }).declinedPlan).toBeUndefined();
+    expect(mergePreferences({ ...prefs, ...declined }, { maintenanceModel: null }).declinedPlan).toBeUndefined();
+  });
+
+  it('keeps an explicit no across reloads and checks a conflicting answer from another window', () => {
+    const prefs = { ...defaultOnboardingPreferences(), declinedPlan: true as const };
+    const resumed = { ...initialFlowState(prefs, TOOLS_STEP, true), scan: ready() };
+    const back = flowReducer(resumed, { type: 'go', step: TIDYING_STEP });
+    expect(canOpen(back, TOOLS_STEP)).toBe(true);
+    expect(canOpen({ ...back, pick: codexPick }, TOOLS_STEP)).toBe(false);
+    const conflict = takeNewer(resumed, agreeing(codexPick));
+    expect(conflict).toMatchObject({ step: TIDYING_STEP, elsewhere: { plan: 'codex-main' } });
+    expect(conflict.prefs.declinedPlan).toBeUndefined();
+    const changed = newerChoices(stateDto(), stateDto({ preferences: prefs }));
+    expect(changed).toMatchObject({ declinedPlan: true, maintenanceConsent: null, maintenanceModel: null });
+    expect(takeNewer(conflict, changed)).toMatchObject({ elsewhere: { plan: null }, prefs });
   });
 
   it('keeps the dashes from leading past it until its button was pressed for what it shows', () => {

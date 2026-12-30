@@ -239,6 +239,28 @@ describe('the setup flow', () => {
     expect(done).toEqual([]);
   });
 
+  it.each(['none', 'picked', 'agreed'])('finishes without a listed plan after a choice of %s', async (choice) => {
+    const flow = await mountRun();
+    await toTidying(flow);
+    if (choice !== 'none') await call(tidying(flow).onPick, codexPick);
+    if (choice === 'agreed') {
+      await call(tidying(flow).onContinue);
+      await call(byType(flow.view(), ConnectorsStep).onBack);
+    }
+    const leave = tidying(flow).onWithoutPlan;
+    await call(leave);
+    await call(leave);
+    expect(step(flow)).toBe(TOOLS_STEP);
+    await click(byAttr(flow.view(), 'data-onb-dash', TIDYING_STEP));
+    expect(flow.markup()).not.toContain('aria-checked="true"');
+    expect(byAttr(flow.view(), 'data-onb-dash', TOOLS_STEP).disabled).toBe(false);
+    await click(byAttr(flow.view(), 'data-onb-dash', TOOLS_STEP));
+    expect((await finishFromTools(flow)).preferences).toMatchObject({
+      maintenanceModel: null, maintenanceConsent: null, declinedPlan: true,
+    });
+    expect(done).toMatchObject([{ outcome: 'completed' }]);
+  });
+
   it('with no plan to pick it goes on without one, and says so to nobody as an agreement', async () => {
     vi.useFakeTimers();
     route({
@@ -396,7 +418,7 @@ describe('the setup flow', () => {
     expect(sent('PATCH /api/onboarding/state').slice(1)).toEqual([{ currentStep: 4, expectedVersion: 7 }]);
     // Pressing the button for the other card now replaces it, on top of that save.
     await call(tidying(flow).onPick, codexPick);
-    expect(flow.markup()).toContain('Press the button below to use Codex instead.');
+    expect(flow.markup()).toContain('Press Tidy with Codex to use it instead.');
     await call(tidying(flow).onContinue);
     expect(step(flow)).toBe(TOOLS_STEP);
     expect((await finishFromTools(flow)).preferences).toMatchObject(agreedTo());

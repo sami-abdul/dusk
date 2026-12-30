@@ -37,7 +37,7 @@ export interface FlowState {
   prefs: OnboardingPreferences;
   /** The card picked on the tidying step. It is saved, and agreed to, only by that step's button. */
   pick: MaintenanceModelConfig | null;
-  /** The person went on without a plan, because there was none to pick. */
+  /** The person went on without a plan, by choice or because there was none to pick. */
   later: boolean;
   /**
    * What another window decided about the plan: the ID of the one it agreed to, or null for going on
@@ -121,11 +121,11 @@ export function takeNewer(state: FlowState, patch: OnboardingPreferencesPatch): 
   const ours = agreedPlan(state.prefs);
   const prefs = mergePreferences(state.prefs, patch);
   const theirs = agreedPlan(prefs);
-  if (samePlan(ours, theirs) || (!ours && !theirs)) return { ...state, prefs };
+  if (state.prefs.declinedPlan === prefs.declinedPlan && (samePlan(ours, theirs) || (!ours && !theirs))) return { ...state, prefs };
   const pick = theirs && (state.pick === null || samePlan(state.pick, ours)) ? theirs : state.pick;
-  const back = ours !== null && state.step > TIDYING_STEP && state.hasT3;
+  const back = (ours !== null || state.prefs.declinedPlan) && state.step > TIDYING_STEP && state.hasT3;
   return {
-    ...state, prefs, pick, elsewhere: { plan: theirs?.providerInstanceId ?? null },
+    ...state, prefs, pick, later: !!prefs.declinedPlan, elsewhere: { plan: theirs?.providerInstanceId ?? null },
     ...(back ? { step: TIDYING_STEP, direction: -1 as const } : {}),
   };
 }
@@ -164,6 +164,12 @@ export function tidyingAnswer(state: Pick<FlowState, 'scan' | 'pick' | 'prefs'>)
   return offer.kind === 'unread' && agreed ? { kind: 'keep', key: 'keep' } : { kind: 'later', key: 'later' };
 }
 
+/** The quiet button can clear the draft even when the main button has a plan to agree to. */
+export function withoutPlanAnswer(state: Pick<FlowState, 'scan' | 'pick' | 'prefs'>): TidyingAnswer {
+  return tidyingOffer(state.scan).kind === 'plans' && tidyingAnswer(state)?.kind !== 'keep'
+    ? { kind: 'later', key: 'without-plan' } : null;
+}
+
 /**
  * Whether a step dash opens its screen: any screen reached before, except those past the tidying step
  * while the person stands at or before it and has not agreed to what its button says now.
@@ -172,6 +178,7 @@ export function canOpen(state: FlowState, step: number): boolean {
   if (step > state.furthest) return false;
   if (step <= TIDYING_STEP || state.step > TIDYING_STEP || !screensOf(state).includes(TIDYING_STEP)) return true;
   const answer = tidyingAnswer(state);
+  if (state.prefs.declinedPlan && !state.pick && !state.elsewhere) return true;
   if (answer?.kind === 'later') return state.later;
   if (state.elsewhere !== null || !samePlan(agreedPlan(state.prefs), state.pick)) return false;
   if (answer?.kind === 'agree') {
@@ -203,7 +210,7 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
     case 'pick':
       return { ...state, pick: action.pick };
     case 'tidying-settled':
-      return { ...state, later: action.later, elsewhere: null };
+      return { ...state, pick: action.later ? null : state.pick, later: action.later, elsewhere: null };
     case 'scan-start':
       return { ...state, scan: { status: 'loading', result: state.scan.result } };
     case 'scan-done':
@@ -229,6 +236,7 @@ export function preferencesPatch(prefs: OnboardingPreferences): OnboardingPrefer
   return {
     maintenanceModel: prefs.maintenanceModel,
     maintenanceConsent: prefs.maintenanceConsent,
+    ...(prefs.declinedPlan && { declinedPlan: true }),
     quietHours: { ...prefs.quietHours },
     alerts: { ...prefs.alerts },
   };
@@ -264,7 +272,7 @@ export function errorMessage(err: unknown, fallback: string): string {
 const NESTED_CHOICES = ['quietHours', 'alerts'] as const;
 const isNested = (key: string) => NESTED_CHOICES.some((nested) => nested === key);
 /** The tidying plan and the agreement to it. One without the other means nothing, so they travel as one. */
-const PLAN_KEYS = ['maintenanceModel', 'maintenanceConsent'] as const;
+const PLAN_KEYS = ['maintenanceModel', 'maintenanceConsent', 'declinedPlan'] as const;
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const isObject = (value: unknown): value is Record<string, unknown> =>

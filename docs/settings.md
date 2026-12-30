@@ -2,6 +2,10 @@
 
 Most settings are in the app. **Dusk in T3** there puts Dusk into [the window of T3's desktop app](t3.md#dusk-in-t3s-window), says which version of T3 Code it is for, and takes it away again.
 
+In **Settings > General**, choose a card under **Tidying plan**. Press **Tidy with** and the plan name to save your choice. Without a plan, Dusk sends nothing to a model.
+
+If you chose **Go on without a plan** in setup, Dusk leaves the choice here without asking again. If T3 had no plan to offer and you chose **Pick a plan later**, Needs You asks once a plan is ready. When you run setup again, **Keep the plan in use** leaves the current plan alone.
+
 A few settings are in files outside Dusk's folder, so an update never touches them:
 
 | File | Holds |

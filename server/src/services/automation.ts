@@ -385,6 +385,9 @@ export class AutomationService {
     return this.commsTurns;
   }
 
+  /** Setup offered plans and the person explicitly went on without one. */
+  declinedPlan: () => boolean = () => false;
+
   constructor(
     private readonly store: Store,
     private readonly config: RuntimeConfig,
@@ -713,6 +716,13 @@ export class AutomationService {
     const best = ranked.find((c) => c.quota.healthy);
     if (!saved.provider || !saved.model) {
       if (quiet) return rulesOnly;
+      if (this.declinedPlan()) {
+        this.closeCard(PICK_CARD_ID);
+        this.closeCard(PLAN_CARD_ID);
+        this.suggest(null);
+        this.note(WAITING_NOTE);
+        return rulesOnly;
+      }
       if (best) {
         const pick = candidateChoice(best);
         this.suggest({ provider: pick.providerInstanceId, model: pick.model, effort: pick.effort, displayName: best.displayName, profile: asked });

@@ -129,6 +129,8 @@ export interface OnboardingPreferences {
    * still matches. It never names another plan: any change of plan clears it.
    */
   maintenanceConsent: MaintenanceConsent | null;
+  /** Chose to go without a listed plan. An empty list still gets a reminder. */
+  declinedPlan?: true;
   quietHours: QuietHoursConfig;
   alerts: AlertPreferences;
 }
@@ -136,6 +138,7 @@ export interface OnboardingPreferences {
 export interface OnboardingPreferencesPatch {
   maintenanceModel?: MaintenanceModelConfig | null;
   maintenanceConsent?: MaintenanceConsent | null;
+  declinedPlan?: true;
   quietHours?: Partial<QuietHoursConfig>;
   alerts?: Partial<AlertPreferences>;
 }
@@ -415,6 +418,8 @@ export function mergePreferences(base: OnboardingPreferences, patch: OnboardingP
   return {
     maintenanceModel,
     maintenanceConsent: consentFor(consent, maintenanceModel),
+    ...(!maintenanceModel && (patch.declinedPlan || (patch.maintenanceModel === undefined && base.declinedPlan))
+      ? { declinedPlan: true } : {}),
     quietHours: { ...base.quietHours, ...patch.quietHours },
     alerts: { ...base.alerts, ...patch.alerts },
   };
@@ -426,6 +431,9 @@ export function combinePatches<T extends OnboardingPreferencesPatch>(a: T, b: T)
   if (a.quietHours || b.quietHours) out.quietHours = { ...a.quietHours, ...b.quietHours };
   if (a.alerts || b.alerts) out.alerts = { ...a.alerts, ...b.alerts };
   // Consent belongs to the plan it came with: a later plan without it drops it.
-  if (b.maintenanceModel !== undefined && b.maintenanceConsent === undefined) out.maintenanceConsent = null;
+  if (b.maintenanceModel !== undefined) {
+    if (b.maintenanceConsent === undefined) out.maintenanceConsent = null;
+    if (!b.declinedPlan) delete out.declinedPlan;
+  }
   return out;
 }

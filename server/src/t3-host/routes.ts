@@ -74,7 +74,7 @@ type Dependencies = {
 /** Waits between automatic attempts to add this device while T3 is not ready. */
 const RETRY_MS = [30_000, 60_000, 120_000, 300_000];
 /** A session of this device that ends sooner than this is renewed. */
-const RENEW_BEFORE_MS = 10 * 60_000;
+const RENEW_BEFORE_MS = 7 * 86_400_000;
 /** The least time between two codes the `t3` command mints on its own: each adds a client to T3's Sharing & access list. */
 const PAIR_EVERY_MS = 5 * 60_000;
 
@@ -1104,7 +1104,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    */
   function registerLocal(force = false): Promise<void> {
     if (registering) return registering;
-    if (!deps.autoRegister?.() || (!force && Date.now() < nextAttempt)) return Promise.resolve();
+    // Setup only gates adding this device. A connection the person made survives Skip.
+    if ((!deps.autoRegister?.() && !localAdapter()) || (!force && Date.now() < nextAttempt)) return Promise.resolve();
     // Nothing is registered, paired or renewed on a T3 that is another profile or cannot be identified.
     if (t3ProfileProblem(config)) return Promise.resolve();
     if (config.t3EnvironmentId === 'local' && config.t3DataDir) adoptIdentity(readEnvironmentId(config.t3DataDir));

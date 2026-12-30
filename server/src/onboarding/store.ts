@@ -126,6 +126,7 @@ export function coercePreferences(raw: unknown): OnboardingPreferences {
   const consent = maintenanceConsentSchema.nullable().safeParse(source.maintenanceConsent ?? null);
   return {
     maintenanceModel: maintenance.success ? maintenance.data : null,
+    ...(source.declinedPlan === true && maintenance.success && !maintenance.data ? { declinedPlan: true } : {}),
     // Only consent that names the saved plan and a T3 profile counts. A bare true or false from an
     // earlier build names neither, so it reads as none, and Needs You asks after setup.
     maintenanceConsent: consentFor(consent.success ? consent.data : null, maintenance.success ? maintenance.data : null),
@@ -145,7 +146,7 @@ function parseStoredPreferences(json: string | null): OnboardingPreferences | nu
 
 /** The same choices with no tidying plan and no agreement to one. */
 function withoutPlan(preferences: OnboardingPreferences): OnboardingPreferences {
-  return { ...preferences, maintenanceModel: null, maintenanceConsent: null };
+  return mergePreferences(preferences, { maintenanceModel: null });
 }
 
 /** Applies a partial edit with the browser's own rule, then validates the result. */
@@ -463,7 +464,7 @@ export class OnboardingStore {
       const before = current.preferences.maintenanceConsent;
       const agreed = consent && before?.sorting && before.profile === consent.profile
         && before.plan.providerInstanceId === consent.plan.providerInstanceId ? { ...consent, sorting: before.sorting } : consent;
-      const preferences = { ...current.preferences, maintenanceModel: agreed?.plan ?? null, maintenanceConsent: agreed };
+      const preferences = mergePreferences(current.preferences, { maintenanceModel: agreed?.plan ?? null, maintenanceConsent: agreed });
       // With nothing new to show, a setup window that is open can still save.
       if (!isDeepStrictEqual(preferences, current.preferences)) this.write({ ...current, preferences });
     });

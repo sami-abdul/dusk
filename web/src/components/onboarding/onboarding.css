@@ -354,6 +354,9 @@
 .onb-float-foot[data-stacked] { flex-direction: column; align-items: flex-end; gap: 9px; }
 .onb-float-foot[data-stacked] > .onb-foot-plan { flex: none; width: 100%; }
 .onb-float-foot[data-stacked] > .onb-btn { max-width: 100%; }
+.onb-without-plan { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; }
+.onb-without-plan .onb-link { flex: none; color: var(--ink-secondary); }
+.onb-without-plan .onb-note { text-align: right; text-wrap: balance; color: var(--ink-secondary); }
 .onb-btn-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* Off, it says what is missing, so it stays as easy to read as when it is on */
 .onb-float-foot[data-has-plan] > .onb-btn:disabled { opacity: 1; border-color: var(--hairline-strong); background: var(--surface-subtle); box-shadow: none; color: var(--ink-secondary); }
@@ -1121,6 +1124,8 @@ input.onb-work-field { display: block; width: calc(100% + 6px); height: 20px; ma
   .onb-work-said:not(:has(p:not(:empty))) { display: none; }
   .onb-work-why { max-width: none; }
   .onb-foot-plan { flex: none; }
+  .onb-without-plan .onb-link { min-height: 44px; }
+  .onb-without-plan .onb-note { font-size: 12px; }
   .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; min-height: 44px; }
 }
 

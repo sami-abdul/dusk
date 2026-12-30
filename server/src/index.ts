@@ -2872,6 +2872,7 @@ export async function createApp(opts?: {
     withoutT3: () => withoutT3(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
+  automation.declinedPlan = () => onboarding.committedPreferences()?.declinedPlan === true;
   automation.canLook = () => connectedPlaces.some((places) => places.isConnected?.() ?? true);
   planAtOnce = new PlanAtOnce({ config, store, automation });
   const commsTurns = new CommsTurns({

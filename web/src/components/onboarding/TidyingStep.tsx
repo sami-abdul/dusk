@@ -6,7 +6,7 @@ import { LeftOutPlans } from '../tidying/LeftOutPlans';
 import { NoPlans } from '../tidying/NoPlans';
 import { PlanCards } from '../tidying/PlanCards';
 import { LEFT_OUT_TITLE, leftOutRow } from '../tidying/plans';
-import { tidyingAnswer, tidyingOffer, TIDYING_STEP, type FlowState, type TidyingAnswer, type TidyingOffer } from './flow-state';
+import { tidyingAnswer, tidyingOffer, withoutPlanAnswer, TIDYING_STEP, type FlowState, type TidyingAnswer, type TidyingOffer } from './flow-state';
 import type { MaintenanceModelConfig } from './onboarding-types';
 import { StepLayout } from './StepLayout';
 import { useFootHeight } from './useFootHeight';
@@ -33,16 +33,17 @@ function elsewhereText(elsewhere: FlowState['elsewhere'], offer: TidyingOffer, a
   const listed = offer.kind === 'plans' ? offer.plans.candidates : [];
   const here = answer?.kind === 'agree' ? answer.plan : null;
   if (elsewhere.plan === null) {
-    const next = here ? ` Press the button below to use ${here.displayName}.` : listed.length ? ' Pick one here to use it.' : '';
+    if (offer.kind === 'plans' && offer.plans.inUse) return 'You kept the plan in use in another window.';
+    const next = here ? ` Press Tidy with ${here.displayName} to use it.` : listed.length ? ' Pick one here to use it.' : '';
     return `You went on without a plan in another window.${next}`;
   }
   const theirs = listed.find((plan) => plan.providerInstanceId === elsewhere.plan);
   const row = offer.kind === 'reading' ? undefined : leftOutRow(offer, elsewhere.plan);
   const picked = `You picked ${(theirs ?? row)?.displayName ?? 'another plan'} in another window.`;
-  if (here && here.providerInstanceId !== elsewhere.plan) return `${picked} Press the button below to use ${here.displayName} instead.`;
+  if (here && here.providerInstanceId !== elsewhere.plan) return `${picked} Press Tidy with ${here.displayName} to use it instead.`;
   if (row) return `${picked} It cannot tidy. The reason is below.`;
   if (answer?.kind === 'keep') return `${picked} Continue keeps it.`;
-  if (theirs) return `${picked} ${here ? 'Keep it with the button below, or pick another plan.' : 'Pick a plan here to go on.'}`;
+  if (theirs) return `${picked} ${here ? `Press Tidy with ${here.displayName} to keep it, or pick another plan.` : 'You can pick another plan here.'}`;
   return offer.kind === 'reading' ? picked : `${picked} Press Check again to see it here.`;
 }
 
@@ -71,6 +72,7 @@ export function TidyingStep({
   onPick,
   onCheckAgain,
   onContinue,
+  onWithoutPlan,
   onBack,
 }: {
   flow: Pick<FlowState, 'scan' | 'prefs' | 'pick' | 'elsewhere'>;
@@ -78,6 +80,7 @@ export function TidyingStep({
   onPick: (pick: MaintenanceModelConfig) => void;
   onCheckAgain: () => void;
   onContinue: () => void;
+  onWithoutPlan: () => void;
   onBack: () => void;
 }) {
   const reading = tidyingOffer(flow.scan).kind === 'reading';
@@ -173,6 +176,16 @@ export function TidyingStep({
           >
             <span className="onb-btn-label">{label}</span> {answer && !reading && !touch && <kbd className="onb-cap" aria-hidden="true">↵</kbd>}
           </button>
+          {withoutPlanAnswer(flow) && (
+            <div className="onb-without-plan">
+              <button type="button" className="onb-link" data-onb-without-plan aria-describedby="onb-plan-later" onClick={onWithoutPlan}>
+                {scan.result?.maintenance.inUse ? 'Keep the plan in use' : 'Go on without a plan'}
+              </button>
+              <span id="onb-plan-later" className="onb-note">
+                {scan.result?.maintenance.inUse ? 'Tidying stays on the plan it uses now.' : 'You can pick one later in Settings.'}
+              </span>
+            </div>
+          )}
         </div>
       </div>
     </StepLayout>
