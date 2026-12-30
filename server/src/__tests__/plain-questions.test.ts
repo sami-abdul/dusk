@@ -12,6 +12,7 @@ import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { closedIn, closureOf, emptyEvidence, EnvironmentAskStore, noteRead, noteWindow, openPlainAsk, withAsides } from '../t3-host/asks.js';
 import { linkedSource } from '../t3-host/linked-source.js';
+import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import { questionOf } from '../t3-host/questions.js';
 import type { Message, Projection, ShellThread } from '../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
@@ -969,12 +970,33 @@ const BY_ITSELF: [string, Partial<Said>][] = [
   ['an agent on another machine wrote', { createdBy: 'agent', linkedSender: { environmentId: 'laptop', threadId: 'lead' }, text: 'Tell me how far you are.' }],
 ];
 
+describe('What a report repeats', () => {
+  const chairs = 'Should I order the oak chairs or the pine ones?';
+  const lead = 'I have checked ' + Array.from({ length: 36 }, (_, i) => 'order ' + (i + 1)).join(', ') + ' and ';
+  it.each([
+    [lead + 'the bill. Shall I send it?', lead + 'the offer. Shall I send it?', false],
+    [lead + 'the bill. Should I remove the redirect?', 'Still open: should I remove the redirect?', true],
+    ['Should I remove the redirect?', 'The prices are here. Should I remove the redirect?', false],
+    ['I looked at the page. Should I remove the redirect?', 'The prices are here. Still open: should I remove the redirect?', true],
+    [chairs, 'Still open: should I order the oak chairs or the pine ones?', true],
+    [chairs, 'Should I order the OAK chairs, or the pine ones?', true],
+    [chairs, 'Should I order the oak chairs or the pine ones? Which lamp do you want?', false],
+    ['The offer is ready. Should I send it today, or wait until Monday?', 'The invoice is ready. Should I send it today, or wait until Monday?', false],
+  ] as const)('%s followed by %s', (one, two, same) => {
+    const d = byHand();
+    const thread = ran('page', 'Page', { says: [one] }, { by: BY_ITSELF[4][1], says: [two] });
+    d.list(thread[0]);
+    d.read(thread);
+    expect(d.store.listCards('open').map((c) => c.askMessageId).sort()).toEqual(same ? ['page-1-1'] : ['page-1-1', 'page-2-1']);
+  });
+});
+
 describe.each(['link alone', 'local first', 'link first'])('Two questions on one thread, %s', (first) => {
   const original = 'Should I remove the redirect?';
   const different = 'Should I order the oak chairs or the pine ones?';
   const third = 'Which colour should the page have?';
 
-  async function inbox(initial: Run) {
+  async function inbox(initial: Run, status = 'open') {
     const { askWaitMs } = READER_BOUNDS;
     Object.assign(READER_BOUNDS, { askWaitMs: 200 });
     cleanup.push(() => { Object.assign(READER_BOUNDS, { askWaitMs }); });
@@ -984,42 +1006,55 @@ describe.each(['link alone', 'local first', 'link first'])('Two questions on one
     const seed = new Store(dbPath);
     for (const key of ['answers_read_since', 'agent_turns_quiet_before', 'plain_questions_quiet_before', 'discovery_start']) seed.setMeta(key, at(0));
     seed.close();
-    const runs = [initial];
+    const reads = plan();
+    const runs = initial.by ? [{ says: [status === 'closing' ? NEEDS('Choose the logo') : 'The page is ready.'] }, initial] : [initial];
+    let pending = status === 'approval';
     let write = 0;
     const save = () => {
       const thread = ran('page', 'Page', ...runs);
-      thread[2].forEach((run, i) => { run.userMessageId = 'page-' + (i + 1); });
+      thread[2].forEach((run, i) => { run.userMessageId = runs[i].by?.id ?? 'page-' + (i + 1); });
       hold(t3, thread);
+      if (pending) {
+        const request = { id: 'permission', kind: 'permission', status: 'pending', createdAt: at(2) };
+        t3.hold({ ...thread[0], pendingRuntimeRequest: request }, thread[1], [request]);
+      }
       history?.hold(...thread);
       history?.stores(++write * 5000);
       return thread[0];
     };
     save();
     const boot = async () => {
-      const d = await dusk(t3, dbPath, history?.config ?? { t3EnvironmentId: 'studio' });
+      const d = await dusk(t3, dbPath, history?.config ?? { t3EnvironmentId: 'studio' }, undefined,
+        status === 'another day' ? { readAnswer: reads.readAnswer } : {});
       await d.environments.checkLocal();
       await d.shows('Page');
-      await vi.waitFor(() => expect(d.store.listCards('open').some((c) => c.threadTitle === 'Page')).toBe(true));
       return d;
     };
     let d = await boot();
     const cards = () => [...d.store.listCards('open'), ...d.store.listCards('snoozed')].filter((c) => c.threadTitle === 'Page');
+    await vi.waitFor(() => expect(cards()).toHaveLength(1));
     const check = async () => {
       history?.stores(++write * 5000);
       await d.sync.syncNow(true);
       reconcileCards(d.store);
     };
-    const report = async (text: string) => {
-      runs.push({ by: BY_ITSELF[4][1], says: [text] });
+    const say = async (run: Run) => {
+      runs.push(run);
       const row = save();
       if (first === 'local first') await d.sync.syncNow(true);
       t3.send(t3.updated(row));
-      await vi.waitFor(() => expect(d.asks()[`page/page-${runs.length}-1`]).toBeDefined());
-      await vi.waitFor(() => expect(cards().some((c) => c.askMessageId === `page-${runs.length}-1`)).toBe(true));
-      await check();
     };
+    const report = async (text: string) => {
+      await say({ by: BY_ITSELF[4][1], says: [text] });
+      const id = `page-${runs.length}-1`;
+      await vi.waitFor(() => expect(d.asks()['page/' + id]).toBeDefined());
+      if (d.asks()['page/' + id] === 'open') await vi.waitFor(() => expect(cards().some((c) => c.askMessageId === id)).toBe(true));
+      await check();
+      return id;
+    };
+    const approve = () => { pending = false; save(); t3.drop(); };
     const restart = async () => { await d.close(); d = await boot(); await check(); };
-    return { get d() { return d; }, cards, report, restart };
+    return { get d() { return d; }, cards, report, restart, say, reads, approve };
   }
 
   it.each([['the same', original], ['a different', different]])('keeps the original when a report asks %s question', async (_, words) => {
@@ -1044,6 +1079,104 @@ describe.each(['link alone', 'local first', 'link first'])('Two questions on one
     await box.restart();
     expect(box.d.store.getCardById(card.id)?.metadata.agentTurn).toBe(true);
     expect(box.cards()).toHaveLength(2);
+  });
+
+  it.each(['open', 'Later', 'another day'].flatMap((status) => [false, true].map((worker) => ({ status, worker }))))(
+    'keeps one card and alert, $status, first asked in a report: $worker', async ({ status, worker }) => {
+      const box = await inbox({ says: [original], by: worker ? BY_ITSELF[4][1] : undefined }, status);
+      const [card] = box.cards();
+      await vi.waitFor(() => expect(box.d.alerts).toEqual([card.id]));
+      if (status === 'Later') {
+        const result = await box.d.call('POST', `/cards/${encodeURIComponent(card.id)}/status`, { status: 'snoozed', snoozedUntil: '2099-01-01T00:00:00.000Z' });
+        expect(result.status).toBe(200);
+      } else if (status === 'another day') {
+        const id = forAsk(replyIds('reply', 'move'), card.askMessageId!).messageId;
+        await box.say({ by: { text: 'Move it to Tuesday next week.', id }, says: ['I noted the date.'] });
+        await vi.waitFor(() => expect(box.reads.asked).toHaveLength(1));
+        box.reads.says({}, { moved: { 1: { words: 'Move it to Tuesday next week', day: TUESDAY } } });
+        await vi.waitFor(() => expect(box.cards()[0]?.items[0].needed?.day).toBe(TUESDAY));
+      }
+      const [before] = box.cards();
+      const newest = await box.report('The prices are here. Still open: ' + original);
+      const check = () => {
+        expect(box.cards()).toMatchObject([{ id: card.id, askMessageId: worker ? newest : card.askMessageId,
+          status: before.status, snoozedUntil: before.snoozedUntil }]);
+        if (status === 'another day') expect(box.cards()[0].items[0].needed?.day).toBe(TUESDAY);
+      };
+      check();
+      expect(box.d.alerts).toEqual([card.id]);
+      await box.restart();
+      check();
+      expect(box.d.alerts).toEqual([]);
+      if (!worker) {
+        const another = await box.report(third);
+        expect(box.cards().map((c) => c.askMessageId).sort()).toEqual([card.askMessageId, another]);
+        const kept = box.d.store.getCardById(card.id)!;
+        expect([kept.status, kept.snoozedUntil, kept.items[0].needed]).toEqual([before.status, before.snoozedUntil, before.items[0].needed]);
+      }
+    });
+
+  it.each(['Close', 'Dusk', 'T3'])('covers only the repeats seen before an answer or Close, %s', async (how) => {
+    const box = await inbox({ says: [original] });
+    const [card] = box.cards();
+    await box.report(original);
+    await box.report('Still open: should I remove the redirect?');
+    if (how === 'Close') expect((await move(box.d, card, 'done')).status).toBe(200);
+    else if (how === 'Dusk') expect(await box.d.answer('page', 'Yes, remove it.')).toEqual([200, undefined]);
+    else await box.say({ by: { text: 'Yes, remove it.' }, says: ['I removed it.'] });
+    await vi.waitFor(() => expect(box.cards().map((c) => c.id)).toEqual([]));
+    await box.restart();
+    expect(box.cards()).toHaveLength(0);
+    expect(box.d.alerts).toEqual([]);
+    const newest = await box.report(original);
+    expect(box.cards()).toMatchObject([{ askMessageId: newest }]);
+    await vi.waitFor(() => expect(box.d.alerts).toEqual([box.cards()[0].id]));
+  });
+
+  it('keeps a repeat behind the same approval until it is decided', async () => {
+    const box = await inbox({ says: [original] }, 'approval');
+    expect(box.d.asks()['page/page-1-1']).toBe('behind_another_ask');
+    await box.report(original);
+    await box.restart();
+    expect(box.cards().map((c) => linkedSource(c)?.askId)).toEqual(['permission']);
+    expect(box.d.alerts).toEqual([]);
+    box.approve();
+    await vi.waitFor(() => expect(box.cards().map((c) => c.askMessageId)).toEqual(['page-1-1']));
+  });
+
+  it('keeps a repeat behind closing lines until the person closes their card', async () => {
+    const box = await inbox({ by: BY_ITSELF[0][1], says: [original] }, 'closing');
+    expect(box.d.asks()['page/page-2-1']).toBe('behind_another_ask');
+    await box.report(original);
+    await box.restart();
+    expect(box.cards().map((c) => c.askMessageId)).toEqual(['page-1-1']);
+    expect(box.d.alerts).toEqual([]);
+    await move(box.d, box.cards()[0], 'done');
+    await vi.waitFor(() => expect(box.cards().map((c) => c.askMessageId)).toEqual(['page-2-1']));
+  });
+
+  it('leaves one card when NEEDS YOU takes the place of both questions', async () => {
+    const box = await inbox({ says: [original] });
+    await box.report(different);
+    await box.report(NEEDS(original));
+    await box.restart();
+    expect(box.cards().map((c) => c.askMessageId)).toEqual(['page-3-1']);
+  });
+
+  it('shows the same question with a different message when the agent does not say it is a repeat', async () => {
+    const box = await inbox({ says: [original] });
+    await box.report('The prices are here. ' + original);
+    await vi.waitFor(() => expect(box.d.alerts).toHaveLength(2));
+    await box.restart();
+    expect(box.cards().map((c) => c.askMessageId).sort()).toEqual(['page-1-1', 'page-2-1']);
+  });
+
+  it.each([false, true])('adds a card when the report also asks about the lamp, chairs first asked in a report: %s', async (worker) => {
+    const box = await inbox({ says: [worker ? original : different] });
+    if (worker) await box.report(different);
+    const newest = await box.report('Should I order the oak chairs or the pine ones, and which lamp do you want?');
+    await box.restart();
+    expect(box.cards().map((c) => c.askMessageId).sort()).toEqual(['page-1-1', newest]);
   });
 });
 
@@ -1642,18 +1775,18 @@ describe('What an agent does after its question', () => {
     }
   });
 
-  it('keeps the ordinary question even when both ask the same thing', () => {
+  it('keeps just the ordinary question when both reports ask the same thing', () => {
     const d = byHand();
     const both = ran('page', 'Page', ASKED, report(QUESTION));
     d.list(both[0]);
     d.read(both);
-    expect(ordered(d)).toEqual(['page-1-1', 'page-2-1']);
+    expect(ordered(d)).toEqual(['page-1-1']);
     const again = ran('page', 'Page', ASKED, report(QUESTION), report(QUESTION));
     d.list(again[0]);
     d.read(again);
-    expect(ordered(d)).toEqual(['page-1-1', 'page-3-1']);
-    expect(d.told).toHaveLength(2);
-    expect(d.asks()['page/page-2-1']).toBe('superseded_in_t3');
+    expect(ordered(d)).toEqual(['page-1-1']);
+    expect(d.told).toHaveLength(1);
+    expect(d.asks()).toEqual({ 'page/page-1-1': 'open', 'page/page-2-1': 'repeated_question', 'page/page-3-1': 'repeated_question' });
   });
 
   it('keeps the worker question when its message drops out, and chooses a question over a later offer', () => {

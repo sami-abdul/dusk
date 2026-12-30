@@ -4,5 +4,5 @@
 - [x] 1.3 Keep the original when a plan matches its question to the card of another agent’s report.
 
 ## 2. Keep one card for a repeat
-- [ ] 2.1 Test repeated questions with and without a local reader, including moves, answers, closure and updates.
-- [ ] 2.2 Keep the waiting card and one alert. Check a different question and a new request after an answer.
+- [x] 2.1 Test repeated questions with and without a local reader, including moves, answers, closure and updates.
+- [x] 2.2 Keep the waiting card and one alert. Check a different question and a new request after an answer.
