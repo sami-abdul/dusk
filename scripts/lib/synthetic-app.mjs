@@ -1475,7 +1475,7 @@ function seedEverythingElse(store, nowMs) {
       category: 'host',
       name: 'Studio',
       state: 'ok',
-      summary: '8 of 64 GB of memory in use.',
+      summary: '14 of 32 processors busy. 140 of 512 GB of memory in use. 1,240 GB of disk free.',
       detail: null,
       repairHint: null,
       lastCheckedAt: nowIso,

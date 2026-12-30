@@ -1,5 +1,5 @@
 /** A stranger's first hour: the README word for word, with setup in Chrome and in Safari's engine on the way. */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
@@ -97,11 +97,14 @@ export default async function run(report, { repo, out, home, temp }) {
   };
   await report.point('Setup from start to end in Chrome', () => walk('chrome'), { needs: [engines, installed] });
 
+  const read = (command, ...args) => execFileSync(command, args, { encoding: 'utf8' }).trim();
+  const host = (snapshot) => snapshot.health.find((one) => one.id === 'host:local-resources');
+  const refresh = async () => host(await api('/api/sync', { method: 'POST', body: { everything: true } }));
+
   await report.point('Health says how full the memory is, as macOS does', async () => {
-    const { state, summary } = (await api('/api/snapshot')).health.find((one) => one.id === 'host:local-resources');
-    const [, used, all] = /^(\d+) of (\d+) GB of memory in use\.$/.exec(summary) ?? [];
+    const { state, summary } = host(await api('/api/snapshot'));
+    const [, used, all] = /^(?:\d+ of \d+ processors busy\. )?(\d+) of (\d+) GB of memory in use\.(?: [\d,]+(?:\.\d)? GB of disk free\.)?$/.exec(summary) ?? [];
     check(used, `Health says of the memory: ${summary}`);
-    const read = (command, ...args) => execFileSync(command, args, { encoding: 'utf8' }).trim();
     const stat = read('/usr/bin/vm_stat');
     const pages = (name) => Number(new RegExp(`^${name}: +(\\d+)\\.$`, 'm').exec(stat)[1]) * Number(/page size of (\d+)/.exec(stat)[1]) / 1024 ** 3;
     // Counted from the other end: all of it, without what is free and what macOS only keeps at hand.
@@ -111,6 +114,43 @@ export default async function run(report, { repo, out, home, temp }) {
     fs.writeFileSync(path.join(out, 'memory.txt'), [lines, stat, read('/usr/bin/memory_pressure', '-Q')].join('\n\n'));
     // Health rounds, and looked up to a minute earlier.
     check(Math.abs(used - taken) < 2 && (state === 'ok') === (level < 4), lines);
+    return lines;
+  }, { needs: installed });
+
+  await report.point('Health counts busy processors as top does', async () => {
+    // top and Health start and finish at different times. Keep every processor busy across both spans.
+    const count = Number(read('/usr/sbin/sysctl', '-n', 'hw.logicalcpu'));
+    const load = Array.from({ length: count }, () => spawn('/usr/bin/yes', [], { stdio: 'ignore' }));
+    try {
+      await sleep(1100); // Let the previous Health sample expire before taking the baseline.
+      const before = await refresh();
+      const top = read('/usr/bin/top', '-l', '2', '-n', '0');
+      const { summary, lastCheckedAt } = await refresh();
+      const [, busy, total] = /^(\d+) of (\d+) processors busy\./.exec(summary) ?? [];
+      // Only the second sample covers the interval between the two top readings.
+      const idle = [...top.matchAll(/CPU usage:.*?([\d.]+)% idle/g)];
+      const working = count * (1 - Number(idle[1]?.[1]) / 100);
+      const lines = `${APP}: ${summary} top: ${working.toFixed(2)} of ${count} processors busy.`;
+      check(lastCheckedAt !== before.lastCheckedAt && Number(total) === count && Math.abs(busy - working) <= 1, lines);
+      return lines;
+    } finally {
+      for (const child of load) child.kill();
+    }
+  }, { needs: installed });
+
+  await report.point('Health shows the space df says is available for the inbox', async () => {
+    const available = () => {
+      const df = read('/bin/df', '-k', path.join(home, 'dusk', 'data'));
+      return Number(df.split('\n').at(-1).split(/\s+/)[3]) * 1024 / 1e9;
+    };
+    const before = available();
+    const { summary } = await refresh();
+    const after = available();
+    const [, free] = / ([\d,]+(?:\.\d)?) GB of disk free\.$/.exec(summary) ?? [];
+    const shown = Number(free?.replaceAll(',', ''));
+    const rounded = (gb) => gb < 10 ? Number(gb.toFixed(1)) : Math.round(gb);
+    const lines = `${APP}: ${summary} df: ${before.toFixed(2)} GB before, ${after.toFixed(2)} GB after.`;
+    check(shown >= rounded(Math.min(before, after)) && shown <= rounded(Math.max(before, after)), lines);
     return lines;
   }, { needs: installed });
 

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 import { planMachine, t3Faults } from '@dusk/shared/sorting';
 import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
@@ -1961,7 +1962,8 @@ export class SyncEngine {
     const runs24h = !t3Res.late ? t3Res.providerRuns24h
       : new Map(this.store.listSubscriptions().filter((sub) => sub.runs24h > 0)
         .map((sub) => [sub.providerId, { runs: sub.runs24h, failed: sub.failedRuns24h }]));
-    const healthRes = await collectHealthAndUsage(this.config, runs24h, this.adapters);
+    const database = this.store.db.location();
+    const healthRes = await collectHealthAndUsage(this.config, runs24h, this.adapters, database ? path.dirname(database) : undefined);
     const gone = longUnread(this.store, healthRes.failedSourcePrefixes);
     if (gone.size > 0) {
       healthRes.failedSourcePrefixes = healthRes.failedSourcePrefixes.filter((source) => !gone.has(source));
