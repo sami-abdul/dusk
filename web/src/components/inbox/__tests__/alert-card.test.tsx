@@ -45,7 +45,7 @@ const pairAgain = () => ({
 /** The card of a machine that T3 links to and that was left out, as the server files it. */
 const canConnect = (extra: Partial<InboxCard> = {}) => ({
   ...linear(), id: 'auto-health:connect-machine:env-studio', title: 'Studio can be connected', sender: 'Studio', priority: 'low', basePriority: 'low',
-  summary: 'Your T3 links to it.', body: 'Your T3 links to it.\n\nIf you do not want it here, press Done.',
+  summary: 'Your T3 links to it.', body: 'Your T3 links to it.\n\nIf you do not want it here, press Close.',
   metadata: { checkId: 'connect-machine', alert: { fix: { text: 'Connect', to: 'connect', machine: 'env-studio' }, since: null } }, ...extra,
 }) as unknown as InboxCard;
 
@@ -121,6 +121,12 @@ describe('the card of an alert', () => {
       // On a phone Snooze stands behind More.
       expect(html).toContain(onPhone ? 'aria-label="More"' : 'data-action="snooze"');
     }
+  });
+
+  it('names the Close button when the person may no longer use the plan', async () => {
+    const html = (await show(alertOf({ id: 'wattson:logins', name: 'Logins' }, true))).markup();
+    expect(html).toContain('If it is a plan you no longer use, press Close.');
+    expect(words(html).split('\n')).toContain('Close');
   });
 
   it('may be done with when it says only that nothing new came, since the person may no longer use it', async () => {
@@ -220,7 +226,8 @@ describe('the card of a machine that can be connected', () => {
       const html = (await show(canConnect())).markup();
       expect(words(html)).toMatch(/^Studio\n/);
       expect(html).toMatch(/<button[^>]*data-alert-fix[^>]*>(?:<[^>]+>)*Connect</);
-      expect(html).toContain('If you do not want it here, press Done.');
+      expect(html).toContain('If you do not want it here, press Close.');
+      expect(words(html).split('\n')).toContain('Close');
       expect(actionsOn(html)).toEqual(onPhone ? ['done'] : ['done', 'snooze']);
       expect(html).not.toContain('data-check-again');
       expect(html).not.toContain('closes by itself');
