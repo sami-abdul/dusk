@@ -17,12 +17,20 @@ Setup SHALL ask for the plan that runs tidying on its own step, right after the 
 - **AND** the answer counts for later steps, a reload, another window and completion
 
 #### Scenario: A plan runs already
-- **WHEN** setup lists plans and tidying has one in use, including a pick that another window reported after the last scan
+- **WHEN** the latest successful scan lists plans and confirms tidying has one in use
 - **THEN** the second button says "Keep the plan in use" with "Tidying goes on as it does now." It clears the draft pick and agreement without recording a refusal or changing the plan in use
 
+#### Scenario: Another window saves a draft
+- **WHEN** another window agrees to a plan without finishing setup
+- **THEN** setup SHALL read the plans again before offering either quiet answer. If none is in use it SHALL offer "Go on without a plan"
+
+#### Scenario: A refusal conflicts with keeping a plan
+- **WHEN** the person chose "Keep the plan in use" and a later step receives a refusal saved in another window
+- **THEN** setup SHALL return to the tidying step for a fresh answer before finishing
+
 #### Scenario: No second button
-- **WHEN** setup reads the list or offers "Continue" or "Pick a plan later"
-- **THEN** the second button is absent
+- **WHEN** setup reads the list, the read fails or setup offers "Continue" or "Pick a plan later"
+- **THEN** the second button is absent. After a failed read, "Check again" remains available
 
 #### Scenario: No way past without picking
 - **WHEN** plans are listed, nothing has been answered, and the person presses Enter outside a control, holds Enter or presses a later step's dash

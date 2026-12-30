@@ -249,9 +249,9 @@ describe('the tidying step', () => {
   it('offers the quiet answer only alongside a choice of plans', () => {
     const prefs = defaultOnboardingPreferences();
     for (const pick of [null, codexPick]) {
-      expect(withoutPlanAnswer({ elsewhere: null, scan: ready(), pick, prefs })).toMatchObject({ kind: 'later', declinedPlan: true });
-      expect(withoutPlanAnswer({ elsewhere: null, scan: idleScan, pick, prefs })).toBeNull();
-      expect(withoutPlanAnswer({ elsewhere: null, scan: noPlans(), pick, prefs })).toBeNull();
+      expect(withoutPlanAnswer({ scan: ready(), pick, prefs })).toMatchObject({ kind: 'later', declinedPlan: true });
+      expect(withoutPlanAnswer({ scan: idleScan, pick, prefs })).toBeNull();
+      expect(withoutPlanAnswer({ scan: noPlans(), pick, prefs })).toBeNull();
     }
     const declined = { maintenanceModel: null, maintenanceConsent: null, declinedPlan: true as const };
     expect(combinePatches<OnboardingStatePatch>(declined, { maintenanceModel: codexPick }).declinedPlan).toBeUndefined();

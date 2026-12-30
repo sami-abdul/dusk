@@ -123,7 +123,7 @@ export function takeNewer(state: FlowState, patch: OnboardingPreferencesPatch): 
   const theirs = agreedPlan(prefs);
   if (state.prefs.declinedPlan === prefs.declinedPlan && (samePlan(ours, theirs) || (!ours && !theirs))) return { ...state, prefs };
   const pick = theirs && (state.pick === null || samePlan(state.pick, ours)) ? theirs : state.pick;
-  const back = (ours !== null || state.prefs.declinedPlan) && state.step > TIDYING_STEP && state.hasT3;
+  const back = (ours !== null || state.prefs.declinedPlan || prefs.declinedPlan) && state.step > TIDYING_STEP && state.hasT3;
   return {
     ...state, prefs, pick, later: !!prefs.declinedPlan, elsewhere: { plan: theirs?.providerInstanceId ?? null },
     ...(back ? { step: TIDYING_STEP, direction: -1 as const } : {}),
@@ -165,11 +165,12 @@ export function tidyingAnswer(state: Pick<FlowState, 'scan' | 'pick' | 'prefs'>)
 }
 
 /** The quiet button can clear the draft even when the main button has a plan to agree to. */
-export function withoutPlanAnswer(state: Pick<FlowState, 'scan' | 'pick' | 'prefs' | 'elsewhere'>): TidyingAnswer {
+export function withoutPlanAnswer(state: Pick<FlowState, 'scan' | 'pick' | 'prefs'>): TidyingAnswer {
+  if (state.scan.status !== 'ready') return null;
   const offer = tidyingOffer(state.scan);
   if (offer.kind !== 'plans' || tidyingAnswer(state)?.kind === 'keep') return null;
-  // A pick from another window may have arrived since the scan. Keep clears just the draft.
-  return state.elsewhere?.plan || offer.plans.inUse
+  // A draft in another window need not be running. Only the scan says which plan is in use.
+  return offer.plans.inUse
     ? { kind: 'later', key: 'keep-in-use' }
     : { kind: 'later', key: 'without-plan', declinedPlan: true };
 }

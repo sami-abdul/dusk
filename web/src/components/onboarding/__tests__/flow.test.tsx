@@ -261,31 +261,77 @@ describe('the setup flow', () => {
     expect(done).toMatchObject([{ outcome: 'completed' }]);
   });
 
-  it.each(['Settings', 'finished setup'])('keeps the plan picked in %s in another window after a stale scan', async (where) => {
+  it.each(['Settings', 'finished setup', 'unfinished setup', 'failed read'])(
+    'waits for the plan in use after a pick in another window: %s', async (where) => {
+      vi.useFakeTimers();
+      const theirs = { ...agreedState(6, claudePick), version: 7, status: where === 'finished setup' ? 'completed' : 'in_progress' };
+      const reading = hold();
+      let scans = 0;
+      route({
+        'PATCH /api/onboarding/state': body => body?.expectedVersion === 1
+          ? reply({ ok: false, error: 'Setup was changed in another window.', state: theirs }, 409)
+          : reply({ ok: true, state: { ...theirs, version: 8 } }),
+        'POST /api/onboarding/scan-preview': () => ++scans === 2 ? reading.response : reply({ ok: true, preview: scanResult() }),
+        'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+      });
+      const flow = await mountRun(stateDto({ status: 'in_progress', currentStep: 4 }));
+      await settle();
+      expect(flow.markup()).toContain('Go on without a plan');
+      await call(tidying(flow).onWithoutPlan);
+      await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
+      await settle();
+      expect(step(flow)).toBe(TIDYING_STEP);
+      expect(flow.markup()).not.toContain('data-onb-without-plan');
+      if (where === 'failed read') {
+        await act(async () => reading.release(reply({ ok: false, error: 'offline' }, 503)));
+        await settle();
+        expect(flow.markup()).toContain(LIST_NOT_READ_AGAIN);
+        expect(flow.markup()).not.toContain('data-onb-without-plan');
+        expect(flow.markup()).toMatch(/<button[^>]*data-onb-check-again[^>]*>.*?Check again/);
+        await call(tidying(flow).onCheckAgain);
+        await settle();
+        expect(flow.markup()).toContain('Go on without a plan');
+        return;
+      }
+      const inUse = where === 'unfinished setup' ? null : claudePick;
+      const preview = scanResult({ maintenance: { ...scanResult().maintenance, inUse } });
+      await act(async () => reading.release(reply({ ok: true, preview })));
+      await settle();
+      expect(flow.markup()).toContain('You picked Claude in another window.');
+      expect(flow.markup()).toContain(inUse ? 'Keep the plan in use' : 'Go on without a plan');
+      expect(flow.markup()).toContain(inUse ? 'Tidying goes on as it does now.' : 'You can pick one later in Settings.');
+      await call(tidying(flow).onWithoutPlan);
+      const { preferences } = await finishFromTools(flow);
+      expect(preferences).toMatchObject({ maintenanceModel: null, maintenanceConsent: null });
+      if (inUse) expect(preferences).not.toHaveProperty('declinedPlan');
+      else expect(preferences.declinedPlan).toBe(true);
+    }
+  );
+
+  it('asks again before a refusal in another window can replace Keep the plan in use', async () => {
     vi.useFakeTimers();
-    const theirs = { ...agreedState(6, claudePick), version: 7, status: where === 'Settings' ? 'in_progress' : 'completed' };
+    const theirs = stateDto({ version: 7, status: 'in_progress', preferences: { ...defaultOnboardingPreferences(), declinedPlan: true } });
+    const preview = scanResult({ maintenance: { ...scanResult().maintenance, inUse: claudePick } });
     route({
       'PATCH /api/onboarding/state': body => body?.expectedVersion === 1
         ? reply({ ok: false, error: 'Setup was changed in another window.', state: theirs }, 409)
         : reply({ ok: true, state: { ...theirs, version: 8 } }),
-      'POST /api/onboarding/scan-preview': () => reply({ ok: true, preview: scanResult() }),
+      'POST /api/onboarding/scan-preview': () => reply({ ok: true, preview }),
       'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
     });
     const flow = await mountRun(stateDto({ status: 'in_progress', currentStep: 4 }));
     await settle();
-    expect(flow.markup()).toContain('Go on without a plan');
+    expect(flow.markup()).toContain('Keep the plan in use');
     await call(tidying(flow).onWithoutPlan);
+    expect(step(flow)).toBe(TOOLS_STEP);
     await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
     await settle();
     expect(step(flow)).toBe(TIDYING_STEP);
-    expect(flow.markup()).toContain('You picked Claude in another window.');
+    expect(flow.markup()).toContain('You went on without a plan in another window.');
     expect(flow.markup()).toContain('Keep the plan in use');
-    expect(flow.markup()).toContain('Tidying goes on as it does now.');
-    expect(flow.markup()).not.toContain('Go on without a plan');
+    expect(byAttr(flow.view(), 'data-onb-dash', TOOLS_STEP).disabled).toBe(true);
     await call(tidying(flow).onWithoutPlan);
-    const { preferences } = await finishFromTools(flow);
-    expect(preferences).toMatchObject({ maintenanceModel: null, maintenanceConsent: null });
-    expect(preferences).not.toHaveProperty('declinedPlan');
+    expect((await finishFromTools(flow)).preferences).not.toHaveProperty('declinedPlan');
   });
 
   it('saves a no before an immediate Skip on the next step', async () => {

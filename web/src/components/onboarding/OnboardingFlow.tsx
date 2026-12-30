@@ -200,9 +200,13 @@ export function OnboardingFlow({
    */
   const applyNewer = useCallback((patch: OnboardingPreferencesPatch) => {
     if (Object.keys(patch).length === 0) return;
-    const { step } = flowRef.current;
+    const { step, elsewhere } = flowRef.current;
     flowRef.current = takeNewer(flowRef.current, patch);
-    if (mounted.current) dispatch({ type: 'newer', patch });
+    if (mounted.current) {
+      dispatch({ type: 'newer', patch });
+      // Start the read in the same render so the previous scan cannot offer a stale button.
+      if (flowRef.current.elsewhere !== elsewhere) void loadScanRef.current();
+    }
     if (flowRef.current.step !== step) queueRef.current({ currentStep: savedPlace(flowRef.current.step) });
   }, []);
   const queueRef = useRef<(patch: OnboardingStatePatch) => void>(() => undefined);
@@ -374,10 +378,6 @@ export function OnboardingFlow({
     []
   );
   loadScanRef.current = loadScan;
-  // Refresh the in-use mark too, so it is still current after leaving the step and coming back.
-  useEffect(() => {
-    if (flow.elsewhere?.plan) void loadScan(false, true);
-  }, [flow.elsewhere, loadScan]);
   /** "Check again": the person wants to see the plans that T3 has now. */
   const readAgain = useCallback(() => void loadScan(true, false, true), [loadScan]);
   useAgainWhenBack(flow.scan.status === 'error', readAgain);

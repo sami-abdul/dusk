@@ -28,12 +28,14 @@ function buttonLabel(answer: TidyingAnswer): string {
 }
 
 /** What another window decided about the plan, and what can be done about it here. Null when none did. */
-function elsewhereText(elsewhere: FlowState['elsewhere'], offer: TidyingOffer, answer: TidyingAnswer): string | null {
+function elsewhereText({ elsewhere, prefs }: Pick<FlowState, 'elsewhere' | 'prefs'>, offer: TidyingOffer, answer: TidyingAnswer): string | null {
   if (!elsewhere) return null;
   const listed = offer.kind === 'plans' ? offer.plans.candidates : [];
   const here = answer?.kind === 'agree' ? answer.plan : null;
   if (elsewhere.plan === null) {
-    if (offer.kind === 'plans' && offer.plans.inUse) return 'You kept the plan in use in another window.';
+    if (offer.kind === 'plans' && offer.plans.inUse) {
+      return prefs.declinedPlan ? 'You went on without a plan in another window.' : 'You kept the plan in use in another window.';
+    }
     const next = here ? ` Press Tidy with ${here.displayName} to use it.` : listed.length ? ' Pick one here to use it.' : '';
     return `You went on without a plan in another window.${next}`;
   }
@@ -99,7 +101,7 @@ export function TidyingStep({
     checks.press();
     onCheckAgain();
   };
-  const elsewhere = elsewhereText(flow.elsewhere, offer, answer);
+  const elsewhere = elsewhereText(flow, offer, answer);
   const label = reading ? 'Reading your plans' : buttonLabel(answer);
   const said = footText(answer, scan);
   const { float, foot } = useFootHeight();
