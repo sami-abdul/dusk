@@ -41,8 +41,8 @@ export interface T3ProviderLimits {
   status: string | null;
   /** `authenticated`, `unauthenticated` or `unknown`. */
   auth: string | null;
-  /** What the sign-in says about price. Absent when it does not say. */
-  fixedPrice?: boolean;
+  /** Absent when usage can settle the price. Null when T3 could not verify the destination. */
+  fixedPrice?: boolean | null;
   /** How much its agents may do without asking, such as `full-access`, where it does not know every choice T3 has. */
   freedoms?: string[];
   /** Null when T3 sent no usage for this provider. */
@@ -98,6 +98,8 @@ const providerEntry = z.object({
   auth: z.object({
     status: z.string().max(40).optional(),
     type: z.string().max(80).optional().catch(undefined),
+    endpoint: z.unknown().optional(),
+    endpointUnknown: z.boolean().optional().catch(true),
     label: z.string().max(200).optional().catch(undefined),
   }).optional(),
   supportedRuntimeModes: z.array(z.string().max(80)).max(20).optional().catch(undefined),
@@ -109,7 +111,11 @@ const providerEntry = z.object({
 });
 
 /** Business and enterprise labels can cover both kinds of billing. Only trust names that settle it. */
-function signInPrice(driver: string, { type, label = '' }: { type?: string; label?: string } = {}): boolean | undefined {
+function signInPrice(driver: string, auth: z.infer<typeof providerEntry>['auth']): boolean | null | undefined {
+  // A subscription can still send its questions to a custom address, outside its allowance.
+  if (auth?.endpoint != null) return false;
+  if (auth?.endpointUnknown) return null;
+  const { type, label = '' } = auth ?? {};
   if (driver === 'claudeAgent' || driver === 'claude') {
     if (type && ['apiKey', 'bedrock', 'cloudProvider', 'customEndpoint'].includes(type)) return false;
     if (/^Claude (Free|Pro|Max|Ultra) Subscription$/.test(label)) return true;

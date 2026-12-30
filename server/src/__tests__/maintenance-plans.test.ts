@@ -103,6 +103,20 @@ describe('plans that may be billed by use', () => {
     expect(JSON.stringify(plan)).not.toMatch(/apiKey|bedrock|cloudProvider|customEndpoint|API [Kk]ey|Bedrock|Vertex|Agent Platform/);
   });
 
+  it.each([
+    ['claudeAgent', 'Claude Max Subscription'], ['codex', 'ChatGPT Plus Subscription'], ['antigravity', 'Google account'],
+  ])('never moves to a custom or unverified destination on %s, even with weekly limits', (driver, label) => {
+    const custom = read(driver, { label, endpoint: 'https://studio.example.test' }, [weekly]);
+    const unknown = read(driver, { label, endpointUnknown: true }, [weekly]);
+    expect(candidate(custom, kit).fixedPrice).toBe(false);
+    expect(candidate(unknown, kit)).not.toHaveProperty('fixedPrice');
+    expect(JSON.stringify([custom, unknown])).not.toMatch(/studio\.example|endpoint|Subscription|Google account/);
+  });
+
+  it.each(['unauthenticated', 'unknown'])('leaves the price unknown when sign-in is %s', (status) => {
+    expect(candidate(read('claudeAgent', { status }))).not.toHaveProperty('fixedPrice');
+  });
+
   const cloud = read('codex', { label: 'Amazon Bedrock' });
   const full = limits('claude-main', 100);
   const pick = { provider: 'claude-main', model: 'small-haiku' };
@@ -195,6 +209,17 @@ describe('plans that may be billed by use', () => {
     expect((await planner.candidates()).candidates[1]).not.toHaveProperty('fixedPrice');
     readings.push(...kit);
     expect((await automation.choosePlan()).provider).toBe('codex-main');
+  });
+
+  it('still uses a manual pick while T3 checks it at startup', async () => {
+    const { automation, store } = setup(() => [
+      limits('claude-main', null, { status: 'warning', auth: 'unknown' }), limits('codex-main', 2),
+    ]);
+    automation.update(pick, { profile: t3ProfileOnDisk(config()) });
+    expect(await automation.choosePlan()).toMatchObject(pick);
+    expect(await automation.planAtOnce(null)).toMatchObject({ plan: pick });
+    expect((await automation.run('reconcile_cards')).hold).toBeNull();
+    expect(store.getCardById(PLAN_CARD_ID)).toBeNull();
   });
 
   it('waits quietly while T3 checks the only alternative', async () => {
@@ -310,10 +335,10 @@ describe('tidying plan at run time', () => {
     expect(none.summary).toBe('None of your plans can tidy right now: Codex is signed out in T3; Claude is out of room.');
 
     // What a run says that finds no picked plan when it is about to ask.
-    const run = automation as unknown as { permit(basis: null, signal: AbortSignal): string | null };
-    const refused = run.permit(null, new AbortController().signal);
+    const run = automation as unknown as { permit(basis: null, plan: typeof automation.settings, signal: AbortSignal): string | null };
+    const refused = run.permit(null, automation.settings, new AbortController().signal);
     expect(refused).toBe('The plan was no longer picked, so nothing more was sent to a model.');
-    expect(run.permit(null, AbortSignal.abort())).toBe('Tidying was stopped before it was done.');
+    expect(run.permit(null, automation.settings, AbortSignal.abort())).toBe('Tidying was stopped before it was done.');
 
     for (const text of [...Object.values(waiting), ...Object.values(none), automation.settings.providerNote, refused]) {
       expect(text).not.toMatch(/\brules? (?:still |only )?r[ua]n|fixed rules|subscription/i);

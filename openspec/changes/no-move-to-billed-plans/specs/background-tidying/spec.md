@@ -5,6 +5,8 @@ Dusk SHALL pick no subscription for the person, and SHALL send no stored convers
 
 Dusk SHALL treat a plan as fixed-price only when its sign-in says so or, if unclear, a session or weekly limit covers the whole plan. A sign-in billed by use SHALL override any limit. Setup and Settings SHALL list runnable fixed-price plans before other runnable plans, mark only fixed-price plans as Recommended and label only checked plans without fixed-price evidence "May be billed by use". When T3 says nothing about a runnable plan and the kit has no reading, Dusk SHALL leave its price unknown, never switch to it, ask for a first pick without a suggestion if no fixed-price plan can run, and explain the missing information if the picked plan fails.
 
+Dusk SHALL treat a custom destination as billed by use even on a subscription, and an unverified destination or sign-in as unknown. Before each send after an automatic move, Dusk SHALL check the replacement against the last list from T3 and stop if it no longer qualifies. A manual pick still runs while T3 starts.
+
 #### Scenario: Only a plan billed by use is left
 - **WHEN** the picked plan runs out and the remaining plan may charge by use
 - **THEN** the fixed rules still run, no plan receives a question and Give tidying a plan explains why Dusk waits for a pick

@@ -81,6 +81,7 @@ const finite = (v: number | null | undefined): v is number => typeof v === 'numb
 /** A budget or a limit on some models says nothing about the price of the whole plan. */
 function price(plan: T3ProviderLimits | undefined, sub: SubscriptionStatus | undefined) {
   if (plan && unread(plan)) return { unread: true as const };
+  if (plan && (plan.auth !== 'authenticated' || plan.fixedPrice === null)) return {};
   const fixedPrice = plan?.fixedPrice ?? (
     plan?.limits?.windows.some((w) => !w.someModels && (w.kind === 'session' || w.kind === 'weekly')) ||
     finite(sub?.fiveHourPct) || finite(sub?.sevenDayPct)
@@ -501,6 +502,20 @@ export class MaintenancePlanner {
     return T3_OWN_PLANS.has(providerInstanceId);
   }
 
+  /** Recheck a move before each send, without asking T3 again. A fresh read supersedes older notifications. */
+  stillCanStandIn(provider: string, model: string): boolean {
+    const sent = this.deps.t3Sent?.();
+    const now = (this.deps.now ?? Date.now)();
+    const profile = this.deps.profile?.() ?? null;
+    if (sent?.length && sent !== this.sentBefore) this.t3Cache = { at: now, profile, value: sent };
+    // Without another reading, the decision made at the start of this run stands.
+    if (!this.t3Cache || this.t3Cache.profile !== profile) return true;
+    const plan = this.t3Cache.value.find((p) => p.instanceId === provider);
+    if (!plan || (plan.models?.length && !plan.models.some((m) => m.id === model))) return false;
+    const facts = factsFor(plan, this.subscriptions());
+    return canStandIn({ ...price(plan, facts[3]), quota: modelQuota(model, now, ...facts) });
+  }
+
   /** Whether another plan in T3 can stand in for `provider` right now. */
   hasFallback(provider: string, subscriptions: readonly SubscriptionStatus[]): boolean {
     const t3 = this.deps.t3Sent?.();
@@ -518,6 +533,15 @@ export class MaintenancePlanner {
     }
   }
 
+  private subscriptions(): SubscriptionStatus[] {
+    try {
+      return this.deps.listSubscriptions();
+    } catch {
+      // The kit is optional. T3 can still report the price and room.
+      return [];
+    }
+  }
+
   /** The same with the kit's readings. `live` says whether T3 named the plans itself just now. */
   private async known(fresh: boolean) {
     let read = await this.read(fresh);
@@ -526,13 +550,7 @@ export class MaintenancePlanner {
     if (read.reused && read.unnamed && read.unnamed !== this.askedAbout) read = await this.read(true);
     if (read.answer) this.askedAbout = read.unnamed;
     const { answer, connected, t3, catalog } = read;
-    let subscriptions: SubscriptionStatus[] = [];
-    try {
-      subscriptions = this.deps.listSubscriptions();
-    } catch {
-      // The kit's readings are a fallback. Without them, plans T3 reports no usage for show no room.
-    }
-    return { catalog, t3, connected, subscriptions, live: catalog.live && t3 === answer };
+    return { catalog, t3, connected, subscriptions: this.subscriptions(), live: catalog.live && t3 === answer };
   }
 
   /** Every plan the T3 on this computer has on, with the room left, for Health. Never throws. */

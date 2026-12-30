@@ -532,7 +532,7 @@ export class AutomationService {
     const stop = signal ? AbortSignal.any([signal, changed]) : changed;
     return {
       plan, name: this.planNames.get(plan.provider) ?? plan.provider, signal: stop,
-      allow: () => (this.state.enabled ? this.permit(basis, stop) : INTERRUPTED) ?? (!about || this.mayRead()(about) ? null : STOPPED_GONE),
+      allow: () => (this.state.enabled ? this.permit(basis, plan, stop) : INTERRUPTED) ?? (!about || this.mayRead()(about) ? null : STOPPED_GONE),
     };
   }
 
@@ -646,7 +646,7 @@ export class AutomationService {
    * run started under, and the person's current pick is still that basis. Two profiles may hold the
    * same pick, so the plan alone does not show a switch. The plan itself is that pick or a move from it.
    */
-  private permit(basis: Basis | null, signal: AbortSignal): string | null {
+  private permit(basis: Basis | null, plan: Plan, signal: AbortSignal): string | null {
     if (signal.aborted || this.stopping) return INTERRUPTED;
     const refused = t3ProfileProblem(this.config);
     if (refused) return PAUSED + refused;
@@ -655,6 +655,8 @@ export class AutomationService {
     if (!basis || pick.provider !== basis.provider || pick.model !== basis.model) return STOPPED_CHANGED;
     // A pick made before T3 named its profile follows the first one it names, see `currentPick`.
     if (basis.profile !== 'local' && basis.profile !== profileOnDisk(this.config)) return STOPPED_CHANGED;
+    if ((plan.provider !== pick.provider || plan.model !== pick.model) &&
+        !this.planner?.stillCanStandIn(plan.provider, plan.model)) return STOPPED_CHANGED;
     return null;
   }
 
@@ -753,8 +755,7 @@ export class AutomationService {
     if (!row && candidates.length === 0) return saved;
     const left = row ?? (problem && this.planner.mayHave(saved.provider) ? { displayName: 'The saved plan', ...problem } : null);
     const current = !live || savedProvider?.models.some((m) => m.id === saved.model) ? savedProvider : undefined;
-    if (savedProvider?.unread) return rulesOnly;
-    if (current?.quota.healthy) return quiet ? saved : this.back(saved);
+    if (savedProvider?.unread || current?.quota.healthy) return quiet ? saved : this.back(saved);
     if (!best) {
       if (quiet || checking) return rulesOnly;
       this.raisePlanCard(ranked, saved.provider, left);
@@ -918,7 +919,7 @@ export class AutomationService {
           closed: outcome.closed,
           store: this.store, config: this.config, settings, signal: controller.signal,
           planName: this.planNames.get(settings.provider) ?? settings.provider,
-          permit: () => this.permit(basis, controller.signal), byHand: trigger !== 'scheduled', comms: this.comms,
+          permit: () => this.permit(basis, settings, controller.signal), byHand: trigger !== 'scheduled', comms: this.comms,
           commsTurns: task.id === 'reconcile_comms' ? this.getOrCreateCommsTurns() : this.commsTurns,
           mayRead: () => this.mayRead(),
         });
