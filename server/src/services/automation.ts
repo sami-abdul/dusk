@@ -9,7 +9,7 @@ import type {
   AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CardStateSnapshot,
   HealthCheck, InboxCard, RuntimeConfig, TidyingHold, TidyingOutcome,
 } from '../types.js';
-import { alertKind, isOwnTool, passesByItself, PICK_PLAN, type AlertFix, type AlertInfo } from '@dusk/shared/alerts';
+import { alertKind, alertSummary, isOwnTool, passesByItself, PICK_PLAN, type AlertFix, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import {
   canStandIn, SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE, TIDYING_MOVE_DISCLOSURE,
@@ -1108,7 +1108,7 @@ async function summarizeComms({ config, settings, planName, signal, permit, byHa
  * A check as a question to the model has it. When it was last looked at changes with every pass, and so
  * does a number that runs on in its words, such as the minutes since the last update.
  */
-const asAsked = (check: HealthCheck) => JSON.stringify([check.state, check.name, check.summary.replace(/\d+/g, '0')]);
+const asAsked = (check: HealthCheck) => JSON.stringify([check.state, check.name, alertSummary(check).replace(/\d+/g, '0')]);
 
 async function triageHealth({ store, config, settings, signal, permit }: TaskContext): Promise<TaskResult> {
   const recovered = resolveRecoveredHealth(store);
@@ -1144,7 +1144,7 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
     if (before) return ended(soFar(), '', before);
     const result = await runStructuredLlm(config, settings,
       prompt('Flag only confirmed login failures or broken connections. Omit transient limits and informational notices.',
-        [...ambiguous.values()].map((c) => ({ id: c.id, state: c.state, summary: excerpt(c.summary) }))),
+        [...ambiguous.values()].map((c) => ({ id: c.id, state: c.state, summary: excerpt(alertSummary(c)) }))),
       objectSchema({ alerts: arrayOf(objectSchema({
         id: stringSchema, kind: { type: 'string', enum: ['auth_grant', 'connector_alert'] },
       })) }),

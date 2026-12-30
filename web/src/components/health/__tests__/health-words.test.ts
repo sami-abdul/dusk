@@ -427,16 +427,18 @@ describe('machines, tools and plans', () => {
   });
 
   it('says one line about the computer, by its name in T3, and keeps what the page says elsewhere out of the closed part', () => {
-    const memory = check({ id: 'host:local-resources', category: 'host', name: 'studio-2', summary: '44 of 123 GB of memory in use.' });
+    const memory = check({ id: 'host:local-resources', category: 'host', name: 'studio-2', summary: '14 of 32 processors busy. 140 of 512 GB of memory in use. 1,240 GB of disk free.' });
     const health = [
       memory, check({ id: 'updater:vault', category: 'watch', name: 'Notes' }),
       check({ id: 'linked:github' }), check({ id: 'connector:linear', state: 'broken' }), check({ id: 't3:profile', category: 't3' }),
     ];
-    expect(computerRows(health, t3([studio()])).line).toBe(`${BRAND.name} runs on Studio. 44 of 123 GB of memory in use.`);
-    expect(computerRows(health, t3([])).line).toBe(`${BRAND.name} runs on studio-2. 44 of 123 GB of memory in use.`);
+    expect(computerRows(health, t3([studio()])).line).toBe(`${BRAND.name} runs on Studio. 14 of 32 processors busy. 140 of 512 GB of memory in use. 1,240 GB of disk free.`);
+    expect(computerRows(health, t3([])).line).toBe(`${BRAND.name} runs on studio-2. 14 of 32 processors busy. 140 of 512 GB of memory in use. 1,240 GB of disk free.`);
+    const older = { ...memory, summary: '44 of 123 GB of memory in use.' };
+    expect(computerRows([older], t3([])).line).toBe(`${BRAND.name} runs on studio-2. 44 of 123 GB of memory in use.`);
     const short = { ...memory, state: 'degraded' as const, repairHint: 'Memory is short. Close programs you do not need.' };
     expect(computerRows([short], t3([studio()])).line)
-      .toBe(`${BRAND.name} runs on Studio. 44 of 123 GB of memory in use. Memory is short. Close programs you do not need.`);
+      .toBe(`${BRAND.name} runs on Studio. 14 of 32 processors busy. 140 of 512 GB of memory in use. 1,240 GB of disk free. Memory is short. Close programs you do not need.`);
     expect(computerRows([], t3([studio()])).line).toBeNull();
     expect(computerRows(health, t3([studio()])).more.map((row) => row.id)).toEqual(['updater:vault']);
     // What this version of WhatsApp cannot do is a note there, and nothing to look at.

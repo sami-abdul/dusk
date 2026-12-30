@@ -1,6 +1,7 @@
 import os from 'node:os';
 import { asksForSignIn } from '@dusk/shared/alerts';
 import { createSourceAdapters, type SourceAdapters, type UsageRouting } from '../adapters/index.js';
+import { diskFree, processorReader, type Processors } from '../adapters/host-resources.js';
 import { hostMemory, type HostMemory } from '../adapters/memory.js';
 import { alertCard } from '../services/alert-cards.js';
 import { computerName } from '../this-computer.js';
@@ -51,13 +52,25 @@ export interface HealthAndUsageResult {
 // What counts, and what an error text means, is decided once for the server and the page.
 export { isActionableHealthCheck as isActionableHealthIssue, isTrackerAuthError } from '@dusk/shared/sorting';
 
-/** The memory of the computer this server runs on, for the last line of Health. */
-export function hostRow(hostName: string, now: string, { used, short }: HostMemory, total = os.totalmem()): HealthCheck {
+const processorsNow = processorReader();
+
+/** One summary so an older page can show the whole line. Only memory affects the state. */
+export function hostRow(
+  hostName: string, now: string, { used, short }: HostMemory, total = os.totalmem(),
+  { processors, free }: { processors?: Processors; free?: number } = {},
+): HealthCheck {
   const gb = (bytes: number) => Math.round(bytes / 1024 ** 3);
+  const summary = [`${gb(used)} of ${gb(total)} GB of memory in use.`];
+  if (processors) summary.unshift(`${processors.busy} of ${processors.total} processors busy.`);
+  if (free !== undefined) {
+    const disk = free / 1e9;
+    const space = disk < 10 ? disk.toFixed(1) : Math.round(disk).toLocaleString('en-US');
+    summary.push(`${space} GB of disk free.`);
+  }
   return {
     id: 'host:local-resources', category: 'host', name: hostName.replace(/\.local$/i, ''),
     state: short ? 'degraded' : 'ok',
-    summary: `${gb(used)} of ${gb(total)} GB of memory in use.`,
+    summary: summary.join(' '),
     detail: null, repairHint: short ? 'Memory is short. Close programs you do not need.' : null,
     // An alert says since when from this, so while memory is short it is not now.
     lastCheckedAt: now, lastSuccessAt: short ? null : now,
@@ -455,7 +468,8 @@ export function buildVaultConnectorHealthAndAlerts(
 export async function collectHealthAndUsage(
   config: RuntimeConfig,
   providerRuns24h: Map<string, { runs: number; failed: number }>,
-  adapters: SourceAdapters = createSourceAdapters(config)
+  adapters: SourceAdapters = createSourceAdapters(config),
+  dataDir?: string,
 ): Promise<HealthAndUsageResult> {
   const now = new Date().toISOString();
   const hostName = computerName();
@@ -882,7 +896,9 @@ export async function collectHealthAndUsage(
     failedSourcePrefixes.push('health:connector:whatsapp-bridge');
   }
 
-  health.push(hostRow(hostName, now, await hostMemory()));
+  const processors = processorsNow();
+  const [memory, free] = await Promise.all([hostMemory(), dataDir ? diskFree(dataDir) : undefined]);
+  health.push(hostRow(hostName, now, memory, os.totalmem(), { processors, free }));
 
   return {
     health,

@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { t3HealthSchema } from '@dusk/shared/schemas';
 import { t3Faults } from '@dusk/shared/sorting';
 import type { EnvironmentRoute, HostStatus, MachineConnection, MachineState } from '@dusk/shared/types';
+import { alertKind, alertSummary, passesByItself } from '@dusk/shared/alerts';
+import { Store } from '../db.js';
+import { alertCard } from '../services/alert-cards.js';
+import { pushKey } from '../services/push.js';
 import { hostRow } from '../collectors/health.js';
 import { SAY } from '../t3-host/connector.js';
 import { SILENT_MS, t3Health, type MachineInput, type T3HealthInput } from '../t3-host/machine-health.js';
@@ -172,6 +176,51 @@ describe('the row about this computer', () => {
   it('says in plain words how much memory is in use', () => {
     expect(row(false)).toMatchObject({ name: 'studio', state: 'ok', summary: '44 of 123 GB of memory in use.', repairHint: null, lastCheckedAt: NOW });
     expect(row(false, 'Studio.local').name).toBe('Studio');
+  });
+
+  const processors = { busy: 14, total: 32 };
+  const free = 1_240e9;
+  const memory = { used: 140 * GB, short: false };
+  it('keeps the readings together and omits only the ones it could not get', () => {
+    const line = (readings: Parameters<typeof hostRow>[4]) => hostRow('Studio', NOW, memory, 512 * GB, readings).summary;
+    expect(line({ processors, free })).toBe('14 of 32 processors busy. 140 of 512 GB of memory in use. 1,240 GB of disk free.');
+    expect(line({ free })).toBe('140 of 512 GB of memory in use. 1,240 GB of disk free.');
+    expect(line({ processors })).toBe('14 of 32 processors busy. 140 of 512 GB of memory in use.');
+    expect(line({})).toBe('140 of 512 GB of memory in use.');
+  });
+
+  it.each([[0, '0.0'], [9.6, '9.6'], [512, '512'], [1240, '1,240'], [10000, '10,000']])(
+    'shows %s decimal GB without changing the state', (amount, words) => {
+      const host = hostRow('Studio', NOW, memory, 512 * GB, { free: Number(amount) * 1e9 });
+      expect(host.summary).toBe(`140 of 512 GB of memory in use. ${words} GB of disk free.`);
+      expect(host.state).toBe('ok');
+      expect(alertKind(host)).toBeNull();
+    },
+  );
+
+  it('keeps one memory alert even when the numbers appear or cross a formatting boundary', () => {
+    const store = new Store(':memory:');
+    try {
+      const first = hostRow('studio', CHECKED, { used: 44 * GB, short: true }, 123 * GB);
+      const card = alertCard({ workspaces: [] }, first);
+      expect(store.upsertCard(card).isNew).toBe(true);
+      for (const available of [free, 9.6e9, 0, 401e9, 403e9, 429e9, 1_401e9]) {
+        const next = hostRow('studio', NOW, { used: 44 * GB, short: true }, 123 * GB, { processors, free: available });
+        expect(next.summary).not.toBe(first.summary);
+        expect(next.repairHint).toBe(first.repairHint);
+        expect(alertKind(next)).toBe(alertKind(first));
+        expect(passesByItself(next)).toBe(false);
+        expect(alertSummary(next)).toBe(first.repairHint);
+        const again = alertCard({ workspaces: [] }, next);
+        expect(again.summary).toBe(card.summary);
+        const stored = store.upsertCard(again);
+        expect(stored.isNew).toBe(false);
+        expect(pushKey(stored.card)).toBe(pushKey(card));
+      }
+      expect(store.listCards('open')).toHaveLength(1);
+    } finally {
+      store.close();
+    }
   });
 
   it('says what to do when memory is short', () => {

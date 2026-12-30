@@ -773,6 +773,30 @@ function trackerFixtures(now) {
   };
 }
 
+/** Added on demand so the initial queue and counts stay the same. */
+export function longAnswerCard(store) {
+  const poster = 'Print the blue poster for the front window and keep the green one for the notice board beside the main entrance to the town hall';
+  const sketch = 'Use the first sketch for the morning session and the second for the afternoon. Keep both versions on the notice board until the fair ends. Leave enough space at the bottom for opening hours and a small map of the stalls. Put a copy of the final design in the shared folder for the print shop tonight.';
+  const item = (itemNumber, ask, labels) => ({
+    itemNumber, ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null, deadlineAt: null,
+    words: labels.map((label, index) => ({ label, says: label, confirm: false, ...(index === 0 && { recommended: true }) })),
+  });
+  return store.upsertCard({
+    fingerprint: 'e2e_long_answers', kind: 'decision', workspace: 'ws-alpha', priority: 'urgent', basePriority: 'urgent', score: 110,
+    status: 'open', channel: 'T3 Thread', buriedTurns: 0, appliedRuleIds: [], defaultDeadlinePkt: null, dueAt: null, reversibleDefault: false,
+    snoozedUntil: null, resolvedAt: null, resolutionNote: null,
+    title: 'Posters for the fair', summary: 'Choose a poster and a print run.', body: 'The print shop has room for two designs.',
+    items: [
+      item(1, 'Which colour?', ['Blue', 'Green']),
+      item(2, 'Where should we put the posters?', ['In the hall', poster]),
+      item(3, 'Which instructions should the printer follow?', [poster, sketch, poster.replace('blue', 'pink'), sketch.replace('first', 'third')]),
+      item(4, 'Which file name?', ['Poster', 'W'.repeat(60)]),
+    ],
+    recommendedDefault: null, threadId: 'thread-e2e-posters', threadTitle: 'Posters for the fair', sender: 'Print shop', sourceRef: null,
+    threadLink: 't3-thread://v2/env-e2e/thread-e2e-posters', askCreatedAt: new Date().toISOString(), askMessageId: 'msg-posters', metadata: {},
+  }).card;
+}
+
 export const FIXTURE = {
   workspaces: [
     {
@@ -1451,7 +1475,7 @@ function seedEverythingElse(store, nowMs) {
       category: 'host',
       name: 'Studio',
       state: 'ok',
-      summary: '8 of 64 GB of memory in use.',
+      summary: '14 of 32 processors busy. 140 of 512 GB of memory in use. 1,240 GB of disk free.',
       detail: null,
       repairHint: null,
       lastCheckedAt: nowIso,

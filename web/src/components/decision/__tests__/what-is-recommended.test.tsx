@@ -110,9 +110,9 @@ describe('what the agent recommends', () => {
     expect(labels(asked(read('Merge it?', { answers, default: byDefault('yes.', false) })))).toEqual([['Approve default, recommended', 'No']]);
   });
 
-  it('goes on in a second line where its name is long, and no other button does', async () => {
+  it('wraps like every other offered answer while Something else stays on one line', async () => {
     const { buttons } = await questions(asked(READ));
-    expect((await buttons(0)).map((props) => (props as { wraps?: boolean }).wraps)).toEqual([true, false, false]);
+    expect((await buttons(0)).map((props) => (props as { wraps?: boolean }).wraps)).toEqual([true, true, false]);
   });
 });
 

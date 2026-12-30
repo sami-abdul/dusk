@@ -24,7 +24,7 @@ It also starts by itself when a change to what sets Dusk up on a Mac reaches `ma
 
 | Part | What it does | Takes |
 |---|---|---|
-| `readme` | Types the README's own commands into zsh, with Node.js from its site: install, start over, the address for other devices, move and remove. Goes through setup in Chrome and in Safari's engine. | 5 min |
+| `readme` | Types the README's own commands into zsh, with Node.js from its site: install, start over, the address for other devices, move and remove. Goes through setup in Chrome and in Safari's engine. Compares Health with the Mac's processor, memory and disk readings. | 5 min |
 | `newcomer` | With the real T3 for Mac open: unpacks a file as the README says, installs, sets Dusk up, updates with a newer file, goes back, and meets a version that does not start. Moves Dusk to another folder, starts over with an empty inbox and takes the old one back, removes Dusk and installs it again with its inbox. Then the update of a git checkout and of an unpacked archive from before the update command, as `docs/running.md` says. After each step the pairing, the cards and the settings must still be there. | 20 min |
 | `keep-running` | The login service: install, install again, status, kill, restart, remove, with Node.js from Homebrew, from nvm and from its site, in a folder with a space, and while another copy runs. | 6 min |
 | `commands` | The trial of the commands that also runs on Linux, what Safari leaves of a file in Downloads and the README's line for it, an install from there, and an update while Dusk runs in a Terminal window. | 15 min |

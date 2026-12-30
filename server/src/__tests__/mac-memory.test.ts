@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { hostRow } from '../collectors/health.js';
 import { hostMemory } from '../adapters/memory.js';
 
 const mac = { vmStat: path.join(os.homedir(), 'vm_stat'), sysctl: path.join(os.homedir(), 'sysctl') };
@@ -45,7 +46,13 @@ describe('The memory of a Mac', () => {
 
   it.each([[2, false], [4, true]])('is short when macOS says so (level %d)', async (level, short) => {
     answer(mac.sysctl, pressure(level));
-    expect((await hostMemory(mac)).short).toBe(short);
+    const memory = await hostMemory(mac);
+    expect(memory.short).toBe(short);
+    const row = hostRow('Studio', new Date().toISOString(), memory, os.totalmem(), {
+      processors: { busy: 4, total: 4 }, free: 0,
+    });
+    expect(row.state).toBe(short ? 'degraded' : 'ok');
+    expect(row.summary).toBe('4 of 4 processors busy. 9 of 14 GB of memory in use. 0.0 GB of disk free.');
   });
 
   it.each([

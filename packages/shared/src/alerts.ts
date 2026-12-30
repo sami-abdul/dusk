@@ -23,9 +23,13 @@ export const asksForSignIn = (text: string) => SIGN_IN_ASKED.test(text);
 /** Whether a text says that a limit was reached. Such a limit ends by itself. */
 export const isLimit = (text: string) => LIMIT.test(text);
 
+// Resource counts such as 401 GB and 429 GB are not HTTP errors. Only the memory advice concerns alerts.
+export const alertSummary = (check: Pick<HealthCheck, 'id' | 'summary' | 'repairHint'>) =>
+  check.id === 'host:local-resources' ? check.repairHint ?? '' : check.summary;
+
 /** Whether a check is a limit that passes by itself, which is no alert. */
-export const passesByItself = (check: Pick<HealthCheck, 'state' | 'summary' | 'detail'>) =>
-  check.state !== 'broken' && isLimit([check.summary, check.detail].join(' '));
+export const passesByItself = (check: Pick<HealthCheck, 'id' | 'state' | 'summary' | 'detail' | 'repairHint'>) =>
+  check.state !== 'broken' && isLimit([alertSummary(check), check.detail].join(' '));
 
 /** A tool the person connected. Its own reads decide when it is broken: at once when it refused, else only after a while. */
 export const isOwnTool = (checkId: string) => /^(?:linked:(?!collection$)|connector:(?:linear|plane)$)/.test(checkId);
@@ -48,7 +52,7 @@ export function alertKind(check: HealthCheck): AlertKind | null {
     const refused = check.id.startsWith('linked:') ? !wasNotRead(check) : isTrackerAuthError(check.summary);
     return refused ? 'auth_grant' : 'connector_alert';
   }
-  const evidence = [check.summary, check.detail].join(' ');
+  const evidence = [alertSummary(check), check.detail].join(' ');
   if (asksForSignIn(evidence) && !check.id.startsWith('t3:')) return 'auth_grant';
   if (broken || (check.category === 'connector' &&
       /\b(?:broken|disconnected|unreachable|connection (?:failed|refused)|unable to connect)\b/i.test(evidence))) {
