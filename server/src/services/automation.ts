@@ -12,7 +12,7 @@ import type {
 import { alertKind, isOwnTool, passesByItself, PICK_PLAN, type AlertFix, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import {
-  SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE,
+  canStandIn, SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE,
   type AutomationSuggestedPlan, type MaintenanceModelCandidate, type MaintenanceModelConfig, type PlanProblem,
 } from '@dusk/shared/types';
 import type { AboutDeps } from '../comms/about.js';
@@ -51,6 +51,7 @@ type Plan = Pick<AutomationSettingsState, 'provider' | 'model' | 'effort'>;
 type Basis = Plan & { profile: string };
 const NO_PLAN: Readonly<Plan> = { provider: '', model: '', effort: null };
 const STOPPED_CHANGED = 'The plan changed during this run, so tidying stopped. The next run uses the new plan.';
+const STOPPED_MOVE = "The plan that tidying had moved to can't be used any more, so nothing more was sent to it. The next run chooses again.";
 const STOPPED_GONE = 'Something in this batch changed or was removed during the run, so it was not sent.';
 /** The Needs You card raised when no subscription can run tidying. */
 export const PLAN_CARD_ID = 'auto-health:maintenance-plan';
@@ -532,7 +533,7 @@ export class AutomationService {
     const stop = signal ? AbortSignal.any([signal, changed]) : changed;
     return {
       plan, name: this.planNames.get(plan.provider) ?? plan.provider, signal: stop,
-      allow: () => (this.state.enabled ? this.permit(basis, stop) : INTERRUPTED) ?? (!about || this.mayRead()(about) ? null : STOPPED_GONE),
+      allow: () => (this.state.enabled ? this.permit(basis, plan, stop) : INTERRUPTED) ?? (!about || this.mayRead()(about) ? null : STOPPED_GONE),
     };
   }
 
@@ -646,7 +647,7 @@ export class AutomationService {
    * run started under, and the person's current pick is still that basis. Two profiles may hold the
    * same pick, so the plan alone does not show a switch. The plan itself is that pick or a move from it.
    */
-  private permit(basis: Basis | null, signal: AbortSignal): string | null {
+  private permit(basis: Basis | null, plan: Plan, signal: AbortSignal): string | null {
     if (signal.aborted || this.stopping) return INTERRUPTED;
     const refused = t3ProfileProblem(this.config);
     if (refused) return PAUSED + refused;
@@ -655,6 +656,8 @@ export class AutomationService {
     if (!basis || pick.provider !== basis.provider || pick.model !== basis.model) return STOPPED_CHANGED;
     // A pick made before T3 named its profile follows the first one it names, see `currentPick`.
     if (basis.profile !== 'local' && basis.profile !== profileOnDisk(this.config)) return STOPPED_CHANGED;
+    if ((plan.provider !== pick.provider || plan.model !== pick.model) &&
+        !this.planner?.stillCanStandIn(plan.provider, plan.model)) return STOPPED_MOVE;
     return null;
   }
 
@@ -673,7 +676,7 @@ export class AutomationService {
   /**
    * The subscription this run uses, or an empty plan when only the fixed rules may run. Nothing goes
    * to a model until the person has picked a plan: with none saved, one Needs You card names the plan
-   * with the most room, which Settings lists first. When the saved plan cannot serve, the next plan
+   * with a fixed price that Settings lists first. When the saved plan cannot serve, the next fixed-price plan
    * with room serves this run only. When none can, one Needs You card says why and closes once a plan
    * can serve. A plan T3 has by itself stays in use while T3 is not there to name it. While the T3
    * folder is another profile than this inbox's, tidying is paused.
@@ -710,14 +713,19 @@ export class AutomationService {
       return saved;
     }
     const ranked = rankPlans(candidates);
-    const best = ranked.find((c) => c.quota.healthy);
+    const best = ranked.find(canStandIn);
+    // In its first seconds T3 has not yet checked the sign-in. Wait without asking for a pick.
+    const checking = !best && ranked.some((c) => c.unread);
     if (!saved.provider || !saved.model) {
-      if (quiet) return rulesOnly;
-      if (best) {
-        const pick = candidateChoice(best);
-        this.suggest({ provider: pick.providerInstanceId, model: pick.model, effort: pick.effort, displayName: best.displayName, profile: asked });
+      const unknown = ranked.some((c) => c.quota.healthy && !c.unread && c.fixedPrice === undefined);
+      if (quiet || (checking && !unknown)) return rulesOnly;
+      if (best || unknown) {
+        if (best) {
+          const pick = candidateChoice(best);
+          this.suggest({ provider: pick.providerInstanceId, model: pick.model, effort: pick.effort, displayName: best.displayName, profile: asked });
+        } else this.suggest(null);
         this.closeCard(PLAN_CARD_ID);
-        this.raisePickCard(best, live);
+        this.raisePickCard(best, live, ranked);
         this.note(WAITING_NOTE);
       } else if (candidates.length) {
         this.suggest(null);
@@ -748,13 +756,13 @@ export class AutomationService {
     if (!row && candidates.length === 0) return saved;
     const left = row ?? (problem && this.planner.mayHave(saved.provider) ? { displayName: 'The saved plan', ...problem } : null);
     const current = !live || savedProvider?.models.some((m) => m.id === saved.model) ? savedProvider : undefined;
+    if (savedProvider?.unread || current?.quota.healthy) return quiet ? saved : this.back(saved);
     if (!best) {
-      if (quiet) return rulesOnly;
+      if (quiet || checking) return rulesOnly;
       this.raisePlanCard(ranked, saved.provider, left);
       this.note(NONE_NOTE);
       return rulesOnly;
     }
-    if (current?.quota.healthy) return quiet ? saved : this.back(saved);
     if (!quiet) this.closeCard(PLAN_CARD_ID);
     const why = current ? planProblem(current, saved.provider)
       : savedProvider ? 'no longer offers the saved model' : left ? 'cannot tidy' : 'is no longer in T3';
@@ -773,25 +781,31 @@ export class AutomationService {
     return saved;
   }
 
-  private raisePickCard(best: MaintenanceModelCandidate, live: boolean) {
+  private raisePickCard(best: MaintenanceModelCandidate | undefined, live: boolean, ranked: readonly MaintenanceModelCandidate[]) {
     const title = 'Pick a plan for tidying';
     const summary = WAITING_NOTE;
-    // How much is left is said only as T3 says it now: this card stays open for days.
-    const room = !live || best.quota.headroomPct === null ? 'is signed in and ready' : `has the most room (${best.quota.headroomPct}% left)`;
+    let offer = 'Settings shows your plans.';
+    if (best) {
+      // How much is left is said only as T3 says it now: this card stays open for days.
+      const room = !live || best.quota.headroomPct === null ? 'is signed in and ready'
+        : ranked.some((c) => c.quota.healthy && !canStandIn(c)) ? `has a fixed price and ${best.quota.headroomPct}% left`
+        : `has the most room (${best.quota.headroomPct}% left)`;
+      offer = `${best.displayName} ${room}, so Settings offers it first.`;
+    }
     this.upsertHealthCard(PICK_CARD_ID, 'health:pick-tidying-plan', 'pick-tidying-plan', title, summary,
-      summary + `\n\n${TIDYING_DISCLOSURE} ` +
-      `${best.displayName} ${room}, so Settings offers it first.`,
-      PICK_PLAN);
+      summary + `\n\n${TIDYING_DISCLOSURE} ${offer}`, PICK_PLAN);
   }
 
   /** `left` is the saved plan when it is one that tidying cannot use. */
   private raisePlanCard(ranked: readonly MaintenanceModelCandidate[], saved: string, left?: (PlanProblem & { displayName: string }) | null) {
+    const manual = ranked.some((c) => c.quota.healthy && !canStandIn(c));
     const others = ranked.map((c) => `${c.displayName} ${planProblem(c, saved)}`).join('; ');
     const summary = joined(`${NONE_CAN}${others && `: ${others}`}.`, left ? `${left.displayName}: ${left.reason}` : null);
     // Only the picked model is full, so a pick in Settings helps at once and nobody has to wait.
     const other = ranked.find((c) => c.providerInstanceId === saved && c.models.some((m) => m.quota?.healthy));
     this.upsertHealthCard(PLAN_CARD_ID, 'health:maintenance-plan', 'maintenance-plan', 'Give tidying a plan', summary,
       summary + `\n\n${other ? `Another model of ${other.displayName} has room.`
+        : manual ? 'Pick a plan in Settings, or wait for a fixed-price plan to be ready.'
         : joined(left?.advice ?? null, others ? PUT_RIGHT : null, `Settings shows the plan ${BRAND.name} uses.`)}`,
       { text: other ? 'Pick another model' : 'See your plans', to: 'tidying-plan' });
   }
@@ -863,10 +877,11 @@ export class AutomationService {
       else waiting = waits;
     }
     this.store.reconcileWorkstreamsFromOpenCards();
+    const hold = withoutT3(this.config) ? null : holdOf({ ...this.settings, ...plan });
     return {
       ...outcome,
       // Without a T3 there is no plan to pick, and nothing keeps tidying from what it can do.
-      hold: !this.state.tasks.some((task) => task.enabled) ? 'parts' as const : withoutT3(this.config) ? null : holdOf({ ...this.settings, ...plan }),
+      hold: !this.state.tasks.some((task) => task.enabled) ? 'parts' as const : basis && hold === 'pick' ? 'room' as const : hold,
       // One that runs already is none that failed.
       ok: runs.every((run) => run.status !== 'error'),
       // Why one failed goes along. Without its plan each fails for the same reason, which is said once.
@@ -906,7 +921,7 @@ export class AutomationService {
           closed: outcome.closed,
           store: this.store, config: this.config, settings, signal: controller.signal,
           planName: this.planNames.get(settings.provider) ?? settings.provider,
-          permit: () => this.permit(basis, controller.signal), byHand: trigger !== 'scheduled', comms: this.comms,
+          permit: () => this.permit(basis, settings, controller.signal), byHand: trigger !== 'scheduled', comms: this.comms,
           commsTurns: task.id === 'reconcile_comms' ? this.getOrCreateCommsTurns() : this.commsTurns,
           mayRead: () => this.mayRead(),
         });
@@ -971,6 +986,11 @@ export function planProblem(c: MaintenanceModelCandidate, saved: string): string
   if (c.quota.note === 'T3 cannot find its program') return 'has no program that T3 can find';
   if (c.quota.note === 'T3 reports an error') return 'has an error in T3';
   if (c.quota.exhausted) return `is out of room${c.quota.oneModel && c.providerInstanceId === saved ? ' for the model you picked' : ''}`;
+  if (c.quota.healthy && !canStandIn(c)) {
+    if (c.providerInstanceId === saved) return 'no longer offers the saved model';
+    if (c.fixedPrice === false) return `may be billed by use, so ${BRAND.name} waits for your pick`;
+    return c.quota.note === 'Connect T3 to see room' ? 'cannot be checked while T3 is not connected' : 'has no price information from T3';
+  }
   return 'cannot serve right now';
 }
 

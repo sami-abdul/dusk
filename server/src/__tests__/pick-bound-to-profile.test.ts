@@ -36,7 +36,7 @@ function config(): RuntimeConfig {
 }
 
 const candidate = {
-  providerInstanceId: 'first', recommendedModel: 'm', recommendedEffort: null, displayName: 'First', driver: 'codex',
+  providerInstanceId: 'first', fixedPrice: true, recommendedModel: 'm', recommendedEffort: null, displayName: 'First', driver: 'codex',
   models: [{ id: 'm', label: 'm', options: [] }], quota: { healthy: true, headroomPct: 50, exhausted: false, note: null, source: 't3' },
 };
 

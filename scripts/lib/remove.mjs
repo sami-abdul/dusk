@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { changedInArchive, copyFiles, followedFiles, isCheckout, MADE, onlyHere, PARTS, removeAllEmpty, removeEmpty, removeFiles } from './code.mjs';
 import { holdsInbox, isCopy, keepCopy, sizeOf, stamp } from './copies.mjs';
+import { isOurs, placesIn } from './inside-t3-folder.mjs';
 import { findPnpm, megabytes, PNPM, rightsProblem, roomProblem, storesOutside } from './make.mjs';
 import { again, APP, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
 import { howItRuns, keepRunning, LOG, logOf, MAC, otherCopy, quit, refuseServiceByHand, servicesOf } from './running.mjs';
@@ -199,9 +200,11 @@ async function remove(p, given) {
   // As the server calls itself there: `clientName` in server/src/this-computer.ts.
   const computer = os.hostname().replace(/[\u0000-\u001f\u007f]+/g, '').trim().replace(/\.local$/i, '').slice(0, 64);
   const name = computer ? `${APP} on ${computer}` : APP;
+  const inside = placesIn(path.join(HOME, `.${APP.toLowerCase()}-inside-t3`));
   say('', 'Some things only you can remove, if you set them up:',
     `  In T3 Code, on each computer you connected: every entry that says ${name} under Settings, Sharing & access`,
     `    An older one can say another name this computer had, or only ${APP}, Inbox or t3 pair.`,
+    ...(isOurs(inside) ? [`  In T3 Code on this computer: choose View > Restore Bundled Frontend, then delete ${typed(inside.folder)}`] : []),
     '  At accounts such as Slack or Google: the access you gave',
     '  In your browser and on your phone: the icon, and the permission to notify you',
     ...(MAC ? ['  In System Settings, under Privacy & Security: Full Disk Access for Node.js'] : []),
