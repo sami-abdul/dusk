@@ -250,8 +250,12 @@ describe('A tidying run on an Antigravity plan', () => {
     program('bin', { tries: 6, goesOn: true }, 'real');
     fs.writeFileSync(at('bin', 'agy'), `#!/bin/sh\n"${at('bin', 'real')}" "$@"\nexit $?\n`, { mode: 0o700 });
     expect(await run()).toEqual({ ok: false, error: STILL_UNREADABLE, sent: true, unusable: true });
-    // The real one ends by itself as soon as it says something. This one here says nothing more.
-    process.kill(started().pid, 'SIGKILL');
+    // The child can outlive the shell, or end as soon as its output pipe closes.
+    try {
+      process.kill(started().pid, 'SIGKILL');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+    }
   });
 
   it('tells an answer that breaks its rules from none', async () => {
