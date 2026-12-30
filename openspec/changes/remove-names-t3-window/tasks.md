@@ -6,4 +6,4 @@
 ## 2. Answers in threads an agent opened
 
 - [x] 2.1 Add one point per machine for requests in the same and later turns.
-- [ ] 2.2 Check both points on linked T3 servers and verify the watch.
+- [x] 2.2 Check both points on linked T3 servers and verify the watch.
