@@ -274,12 +274,12 @@ describe('A person who waits', () => {
   });
 
   it.each([
-    ['too long', { text: `${first.text}${LONG}` }, HOUR],
-    ['too old', { at: Date.now() - MINUTE }, 32 * DAY],
+    ['too long', () => ({ text: `${first.text}${LONG}` }), HOUR],
+    ['too old', () => ({ at: Date.now() - MINUTE }), 32 * DAY],
   ])('keeps a card when the mail before is %s to be read', async (_name, over, later) => {
     const wrong = plan(() => 'yes');
     wroteOnce('lee@novakpractice.example');
-    zoho.mail({ ...first, ...over });
+    zoho.mail({ ...first, ...over() });
     await connected({ readTurns: wrong.readTurns });
     expect(await bench.until(() => cards().length > 0)).toBe(true);
     wrong.says = () => 'no';

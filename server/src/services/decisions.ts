@@ -20,7 +20,7 @@ import { allItems, asksOf, laidOn } from '../asks/laid.js';
 import { calmPriority, headingOfDefault, ownWords } from '../collectors/closing-card.js';
 import { cardDeadline } from '../collectors/deadlines.js';
 import { classifyDefaultAction, inferCardKindAndPriority, type ParsedClosingBlock } from '../collectors/t3.js';
-import { hasMaskedLink, matchesCleanedMaskedText, stripMaskedMarkdownLinks } from '../collectors/t3-sign-in-links.js';
+import { cleanMaskedText, hasMaskedLink, matchesCleanedMaskedText, stripMaskedMarkdownLinks } from '../collectors/t3-sign-in-links.js';
 import { endOfPersonDay, personClock, personToday } from '../person-time.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import {
@@ -661,15 +661,16 @@ export function validateAndComposeDecisions(
     const own = ownDefault(item);
     const hasRealDefault = Boolean(item.hasDefault && defaultInfo.hasDefault) && !own?.rests;
     const agrees = own !== null && d.choice === 'default';
-    if (
-      d.choice === 'approve' && !hasRealDefault && !(own && d.awaitOperator) &&
-      (requiresExplicitAnswer(item.ask) || isImplicitReferenceApproval(item.ask))
-    ) {
-      return {
-        ok: false,
-        status: 400,
-        error: `Question ${itemNum} needs an answer in words. Write one, or say Not now to leave it open.`,
-      };
+    if (d.choice === 'approve' && !hasRealDefault && !(own && d.awaitOperator)) {
+      // Judge the same words as the page, but keep the original item for the hash and revision checks.
+      const ask = cleanMaskedText(item.ask, d.expectedAsk);
+      if (requiresExplicitAnswer(ask) || isImplicitReferenceApproval(ask)) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Question ${itemNum} needs an answer in words. Write one, or say Not now to leave it open.`,
+        };
+      }
     }
     const effectiveReversible = Boolean(item.reversible) && defaultInfo.reversible;
 
