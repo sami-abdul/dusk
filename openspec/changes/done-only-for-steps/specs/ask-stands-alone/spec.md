@@ -10,3 +10,11 @@ Without a plan reading, the list, open card and keyboard SHALL omit "Done" when 
 #### Scenario: Permission or a choice
 - **WHEN** the agent asks for "Your yes to the wording." or "Confirm 9 am or 9 pm for the call."
 - **THEN** only the first offers "Yes" and neither offers "Done"
+
+#### Scenario: The answer goes elsewhere
+- **WHEN** a person must answer somebody else, set a date in a calendar or confirm a booking with a hotel
+- **THEN** the item retains "Done", even if it mentions a value or an alternative
+
+#### Scenario: Permission and a second question
+- **WHEN** an agent asks for the go-ahead and also asks which option to use
+- **THEN** the item asks for words without offering "Yes"

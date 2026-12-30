@@ -390,14 +390,16 @@ export function requiresExplicitAnswer(ask: string): boolean {
   const hasExplicitYesNo = withoutYesNo !== normalized;
 
   const sentences = withoutYesNo.split(/(?<=[.!?;])\s+/).filter(Boolean);
-  const mainClauses = sentences.map((s) => {
+  const reply = requestedReply(normalized);
+  const mainClauses = sentences.map((s, index) => {
     const trimmed = s.trim();
     const afterCondition = trimmed.replace(SUBORDINATE_CONDITION_PREFIX, '').trim();
-    return afterCondition || trimmed;
+    const clause = afterCondition || trimmed;
+    // "Give me a yes" names permission. Keep checking the rest for another question.
+    return index === 0 && reply === 'yes' ? clause.replace(/^give (?:me|us) /i, '') : clause;
   });
 
   if (mainClauses.some((clause) => isExplicitValueSeeking(clause))) return true;
-  const reply = requestedReply(normalized);
   if (reply) return reply === 'words';
   if (hasExplicitYesNo) return false;
 
@@ -514,9 +516,13 @@ function stripAskLeadIn(sentence: string): string {
 }
 
 // Match the thing requested, not a later mention of it after a step such as "file the request".
-const REPLY_VALUE = /^(?:(?:give|send|tell) (?:me|us) |let (?:me|us) know )?(?:an?|the|your|our|one) (?:days?|dates?|times?|names?|(?:user )?ids?|numbers?|counts?|answers?|decisions?)(?=$|[.,?!;:]| (?:for|of|on|from|to|about|by|so|and|or)\b)/i;
-const REQUEST_TIME = /^(?:set|fix|suggest|propose) (?:a|the) (?:day|date|time)(?=$|[.,?!;:]| (?:for|of)\b)/i;
-const REQUEST_YES = /^(?:(?:a|one|your) (?:yes|go)(?=$|[.,?!;:]| (?:to|for|on|or)\b)|confirm whether\b)/i;
+const COUNT = '(?:two|three|four|five|six|seven|eight|nine|ten|\\d+)';
+const DESCRIPTION = new RegExp(
+  `^(?:an?|another|the|your|our|one|${COUNT}) (?:(?:exact|new|next|short|full|final|other|preferred|travel|${COUNT}) ){0,2}`, 'i'
+);
+const REPLY_VALUE = /^(?:days?|dates?|times?|deadlines?|names?|(?:user )?ids?|(?:(?:phone|order) )?numbers?|email address(?:es)?|counts?|answers?|decisions?|repl(?:y|ies)|choices?|prices?|amounts?)(?=$|[.,?!;:]| (?:for|of|on|from|to|about|by|so|and|or|you)\b)/i;
+const TO_SOMEONE = /^(?:answers?|repl(?:y|ies)) to (?!\d|(?:questions?|the (?:\w+ )?questions?|my|all|both|these)\b)/i;
+const REQUEST_YES = /^(?:confirm whether\b|(?:give (?:me|us) )?(?:a|one|the|your) (?:yes|go(?:-ahead)?|ok)(?=$|[.,?!;:]| (?:to|for|on|or|and)\b))/i;
 const CONFIRM_QUESTION = new RegExp(`^confirm ${WH_WORDS}\\b`, 'i');
 
 function firstRequest(sentence: string): string {
@@ -532,10 +538,22 @@ export function requestedReply(ask: string): 'yes' | 'words' | null {
 }
 
 function replyFor(body: string, ask: string): 'yes' | 'words' | null {
-  if (REQUEST_YES.test(body)) return /\bor\b/i.test(ask) ? 'words' : 'yes';
-  if (REPLY_VALUE.test(body) || REQUEST_TIME.test(body) || CONFIRM_QUESTION.test(body) ||
-      (/^confirm /i.test(body) && /\bor\b/i.test(body))) return 'words';
-  return null;
+  if (/, then (?!i\b|we\b)/i.test(body)) return null;
+  if (REQUEST_YES.test(body)) return /\bor\b|\band (?:whether|which|what|tell me)\b/i.test(ask) ? 'words' : 'yes';
+  if (/^confirm /i.test(body)) {
+    const choice = /^confirm [\w:.-]+(?: [ap]m)? or /i.test(body) || /\bor (?:say|tell me|reply)\b/i.test(body);
+    return choice || CONFIRM_QUESTION.test(body) ? 'words' : null;
+  }
+  if (/^let (?:me|us) know (?:which|what|who|where|how)\b/i.test(body)) return 'words';
+  const time = /^(?:set |suggest |propose |fix (?=a ))/i;
+  const request = body.replace(time, '').replace(/^(?:(?:give|send|tell) (?:me|us)|let (?:me|us) know) /i, '');
+  const value = request.replace(DESCRIPTION, '');
+  if (value === request || TO_SOMEONE.test(value)) return null;
+  if (time.test(body)) {
+    if (/\b(?:with|in|on|to|at)\b/i.test(value)) return null;
+    return /^(?:days?|dates?|times?|deadlines?)(?=$|[.,?!;:]| (?:for|of)\b)/i.test(value) ? 'words' : null;
+  }
+  return REPLY_VALUE.test(value) ? 'words' : null;
 }
 
 /**

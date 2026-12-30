@@ -96,12 +96,22 @@ describe('row models', () => {
     item(ask, { defaultAction: '', hasDefault: false, reversible: false, defaultNote, ...extra });
 
   it.each([
+    'Give me the exact day for the call', 'Give me a short name for the shop', 'The exact time of the call',
+    'Your travel dates for the trip', 'Two dates for the call', 'Your two answers', 'The three decisions from the last call',
+    'Set a new day for the call', 'Your reply by number.', 'Your reply by number on the eleven rows.',
+    'Your reply on the three points', 'Your answer to the second question', 'The answers to both questions',
+    'Your choice of the two names', 'The price you want', 'The amount for the invoice', 'A deadline for the report',
+    'Set a deadline for the report', 'Your phone number', 'Your order number', 'Your email address',
+    'Let me know which day', 'Let me know how many seats', 'Let me know the price',
+    'Propose two times for the call', 'Suggest another day', 'Confirm Monday or Tuesday',
+    "Confirm points 1 and 2, or say 'defaults'", 'A go on option 1, and whether to raise option 2.',
+    'Your yes and which date to use', 'Your OK on the price and what to charge', 'A go and tell me the day',
     'Give me the day for the call', 'Give me a name for the shop', 'Send me your user ID',
     'Let me know the day of the move', 'Tell me the number', 'Could you send me the counts?',
     'A day for the test.', 'The date of the next call, so the switch can move to the day after it.',
     'A time for the call', 'Your user ID', 'Your answer on the three points.', 'Your decision on the price',
     'The counts from Friday onward.', 'Set a day for the call.', 'Suggest a time for the call',
-    'Fix the date of the move', 'By 18:30, please propose a date for the test.',
+    'Fix a day for the call', 'By 18:30, please propose a date for the test.',
     'Confirm which cards to update.', 'Confirm 9 am or 9 pm for the call.', 'Confirm whether to use red or blue.',
     'One yes for all three, or tell me which to leave off', 'Your yes to this, or a different date.',
   ])('asks for words without Done or approval for "%s"', (ask) => {
@@ -110,6 +120,8 @@ describe('row models', () => {
   });
 
   it.each([
+    'Give me a yes for the text', 'Give me the go for option 1', 'The go for the deploy',
+    'Your OK on the text', 'Your go-ahead for the deploy',
     'A yes to this text, so I can send it on.', 'Your yes to the wording.', 'A go on option 1.',
     'Confirm whether to close the old ticket.',
   ])('offers Yes only on the ordinary item for "%s"', (ask) => {
@@ -120,6 +132,11 @@ describe('row models', () => {
   });
 
   it.each([
+    'Your answer to Dana about the price', 'The answer to Dana', 'Your answer to the client, if you have not sent it',
+    'Your reply to Dana', 'Set a day for the call in the calendar', 'Set the date for the release in the calendar',
+    'Set a time for the call with Dana', 'Fix the time of the backup job', 'Confirm the payment in the bank app or by phone',
+    'Confirm the booking with the hotel or cancel it', 'Confirm your email address or phone number in the portal',
+    'The number on the invoice, then pay it', 'The date in the contract, then sign it', 'Let me know when you have signed in',
     'Set the date on the server to UTC', 'Set a limit of 20 euros in the console',
     'Set the NPM_TOKEN secret in the repository settings', 'Book a room for the 14th',
     'Agree a time with Dana for the call on Thursday.', 'Give me write access to the repository',
