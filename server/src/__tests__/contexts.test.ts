@@ -336,10 +336,23 @@ describe('cards that a page asks about by their ID', () => {
     expect(await named('hers', 'studio', 'alert', 'none')).toEqual([['hers', 'alert'], ['none']]);
   });
 
+  it('returns a long T3 form ID alongside short IDs', async () => {
+    const form = '@studio/checkout/runtime-request:provider:'.padEnd(393, 'a') + ':12345678-1234-4567-89ab-123456789abc';
+    expect(form).toHaveLength(430);
+    addCard(form, 'alpha', { status: 'done', resolutionNote: 'cleared_at_source' });
+    addCard('short', 'alpha', { status: 'done' });
+    const response = await ask('short', form, 'missing');
+    expect(response.statusCode).toBe(200);
+    expect(response.json().cards.map((card: InboxCard) => card.id).sort()).toEqual([form, 'short']);
+    expect(response.json().gone).toEqual(['missing']);
+  });
+
   it('are at most a hundred, and at least one', async () => {
     const ids = (count: number) => Array.from({ length: count }, (_, one) => `card-${one}`);
     expect(await named(...ids(100))).toEqual([[], ids(100)]);
-    for (const wrong of [ids(101), [], [''], ['x'.repeat(201)]]) expect((await ask(...wrong)).statusCode).toBe(400);
+    const longest = 'x'.repeat(1400);
+    expect(await named(longest)).toEqual([[], [longest]]);
+    for (const wrong of [ids(101), [], [''], [longest + 'x']]) expect((await ask(...wrong)).statusCode).toBe(400);
   });
 
   it('come only to who is let in', async () => {

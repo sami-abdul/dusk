@@ -11,6 +11,25 @@ import type { InboxCard } from './types';
 export type Asked = InboxCard | 'gone' | 'hidden' | 'failed';
 /** The server takes as many in one question. */
 const AT_ONCE = 100;
+/** Leave half of Node's usual 16 KiB for headers. A single longer field travels alone. */
+const QUERY_BYTES = 8 * 1024 - '/api/cards/closed'.length;
+
+function* groups(ids: readonly string[]) {
+  let group: string[] = [];
+  let size = 0;
+  for (const id of ids) {
+    // URLSearchParams writes ASCII. Count the leading ? or & as well as the encoded id field.
+    const bytes = 1 + new URLSearchParams({ id }).toString().length;
+    if (group.length === AT_ONCE || (group.length > 0 && size + bytes > QUERY_BYTES)) {
+      yield group;
+      group = [];
+      size = 0;
+    }
+    group.push(id);
+    size += bytes;
+  }
+  if (group.length) yield group;
+}
 
 const answers = new Map<string, Asked>();
 /** Those that the server gave before something changed that can make them wrong. */
@@ -52,8 +71,7 @@ export function askForCards(ids: Iterable<string>, onPage: ReadonlySet<string>, 
     old.delete(id);
   }
   const wanted = [...ids].filter((id) => !onPage.has(id) && (!asked.has(id) || (again && asked.get(id)!.isOver)));
-  for (let from = 0; from < wanted.length; from += AT_ONCE) {
-    const some = wanted.slice(from, from + AT_ONCE);
+  for (const some of groups(wanted)) {
     const question: Question = { isOver: false };
     for (const id of some) asked.set(id, question);
     void api.closedCards(some).then(
