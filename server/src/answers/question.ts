@@ -470,6 +470,12 @@ export function itemsOf(ask: Pick<InboxCard, 'items' | 'summary' | 'recommendedD
   }));
 }
 export type AskItem = ReturnType<typeof itemsOf>[number];
+/** A repeat can reorder the questions, add another, or leave out one that was answered. */
+export function repeatsOpenItems(earlier: Parameters<typeof itemsOf>[0], settled: Record<number, unknown>, later: Parameters<typeof itemsOf>[0]): boolean {
+  const asked = new Set(itemsOf(later).map(({ mark }) => mark));
+  return itemsOf(earlier).every(({ index, mark }) => settled[index] || asked.has(mark));
+}
+
 /** Whether an ask has a list of items, each of which is answered by itself. */
 export const hasItems = (ask: Parameters<typeof allItems>[0]): boolean => allItems(ask).length > 0;
 

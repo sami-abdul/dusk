@@ -7,7 +7,7 @@ import { ASKED_AGAIN } from '../activity.js';
 import { createLanesAdapter } from '../adapters/lanes.js';
 import { localHistoryState } from '../adapters/t3-history.js';
 import type { LanesAdapter } from '../adapters/types.js';
-import { hasItems, itemsOf } from '../answers/question.js';
+import { hasItems, itemsOf, repeatsOpenItems } from '../answers/question.js';
 import { closedByWords, isClosedByWords, type AnswerReader, type OpenAsk, type PersonsWords, type WordsRead } from '../answers/reader.js';
 import { asksForSomething, theirAsk, type AskedAt } from '../collectors/t3.js';
 import { cleanMaskedCard, cleanMaskedText, eligibleThread, hasMaskedLink } from '../collectors/t3-sign-in-links.js';
@@ -874,7 +874,7 @@ function runStatus(state: Thread, mark: MessageMark): string | undefined {
  * `isInFront` says of an ask whether others wait behind its card, `onWords` what the person's words are for it, and `isKept`
  * whether they moved it to another day.
  */
-function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state: Thread, stored: readonly StoredAsk[],
+function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state: Thread, repeats: ReadonlyMap<string, MessageMark | null>,
   isInFront: (id: string, newer?: AskInput) => boolean,
   onWords: (ask: AskInput) => Weighed, isKept: (ask: AskInput) => boolean, extraAsides: (ask: AskInput) => readonly Aside[] = () => []): AskInput[] {
   const { row } = state;
@@ -950,7 +950,7 @@ function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state:
   const weigh = (ask: AskInput) => ({ asides: [...onWords(ask).asides, ...extraAsides(ask)], stays: isKept(ask) });
   // A report that is left to its run has no card that the person's words could be for.
   const [closing = null, before = null] = isAsking ? [] : openClosingAsks(state.evidence, (mark) => (isLeft(mark) ? {} : weigh(askOfLines(mark))));
-  if (closing && !isLeft(closing)) asks.push(askOfLines(closing));
+  if (closing && !isLeft(closing) && !repeats.has(closing.id)) asks.push(askOfLines(closing));
   // The agent went on after a question it left open, and a later run failed: that is news of its own. So is a message of the
   // person that never got to the agent, because its run failed at the start, or a failed run that surely began after the ask.
   const closingRun = closing ? runOfMark(state, closing) : null;
@@ -995,19 +995,12 @@ function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state:
       }));
   }
   // The question that waits beside a failure which asks for nothing.
-  if (before) asks.push(askOfLines(before));
-  // A full read can bring a repeat and a newer question together. Look for the repeat of a
-  // postponed question too, while the person's words were still waiting in the queue.
-  if (!isAsking) for (const ask of stored) {
-    if (ask.kind !== 'closing' || ask.status !== 'open') continue;
-    const { read } = onWords(ask);
-    if (!read?.keepsOpen) continue;
-    const repeat = state.evidence.marks.findLast((mark) => !mark.streaming && mark.closing && asksForSomething(mark.closing) && !mark.passing &&
-      time(mark.writtenAt) > time(ask.content.writtenAt ?? ask.askAt) && mark.closing.items.length === ask.content.items.length &&
-      mark.closing.items.every((item, i) => item.ask === ask.content.items[i].ask));
-    if (!repeat || isLeft(repeat) || asks.some((one) => one.askId === repeat.id)) continue;
-    if (!state.evidence.marks.some((m) => read.words.has(m.id) && wasUnread(state, m, time(repeat.writtenAt)))) continue;
+  if (before && !repeats.has(before.id)) asks.push(askOfLines(before));
+  // A repeat continues an existing card even while a new question waits behind an approval.
+  for (const repeat of repeats.values()) {
+    if (!repeat || isLeft(repeat)) continue;
     const again = askOfLines(repeat);
+    again.content.quietDiscovery = true;
     if (isKept(again)) asks.push(again);
   }
   // What the agent went on after before a person first connected this machine is old, and closes by the old rule.
@@ -1466,6 +1459,9 @@ export class EnvironmentAggregator {
         }
       }
 
+      // A question written before the agent got the reply keeps the person's choice for the card.
+      // A null entry leaves a closed, hidden or snoozed card where the person put it.
+      const repeats = new Map<string, MessageMark | null>();
       const weigh = (ask: StoredAsk) => {
         if (ask.kind === 'request') return null;
         // T3 can try a run again that ended well with a report. Once it calls that run failed, the report goes with it.
@@ -1473,7 +1469,18 @@ export class EnvironmentAggregator {
         const by = (evidence: ThreadEvidence) => closureOf({ ...ask, kind }, evidence, stillFailed, runs);
         // Whatever a person writes sends a failed run on.
         const words = kind === 'failed' ? NO_WORDS : onWords(ask);
-        if (words.waits || (kind !== 'failed' && isKept(ask))) return null;
+        if (words.waits) return null;
+        const moved = kind !== 'failed' && this.postponement(held, ask, words.read);
+        if (moved) {
+          const { later, card } = moved;
+          if (!later) return null;
+          if (kind === 'closing' && later.closing && state.evidence.marks.some((m) =>
+            words.read?.words.has(m.id) && time(wordedAt(m)) <= time(later.writtenAt) && wasUnread(state, m, time(later.writtenAt)))) {
+            const putAway = card && card.status !== 'open' && ask.resolutionNote !== LEFT_LIST;
+            repeats.set(later.id, putAway ? null : later);
+            if (putAway) return null;
+          }
+        }
         const evidence = withAsides(state.evidence, words.asides);
         const closed = by(evidence);
         // While a plan reads what they wrote, only a newer ask takes its place: they may have moved it to another day.
@@ -1509,7 +1516,7 @@ export class EnvironmentAggregator {
         const own = storedById.get(ask.id);
         return own ? this.notFor(own) : [];
       };
-      const found = liveAsks(host.adapter, host.providers, state, stored, isInFront, onWords, isKept, extraAsides).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
+      const found = liveAsks(host.adapter, host.providers, state, repeats, isInFront, onWords, isKept, extraAsides).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
         if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];
@@ -1601,9 +1608,10 @@ export class EnvironmentAggregator {
       // Of a thread's questions in plain words one is on the list. A stored one counts as long as nothing dealt with
       // it, also when T3 does not send its message any more.
       const [question] = [...found, ...open].filter((ask) => ask.kind === 'plain' && !ask.content.handed).sort(firstPlain);
+      const isReplaced = (ask: StoredAsk) => !isKept(ask) && this.asks.isReplaced(ask);
       // Closing lines that closed with their thread open again below, with a full read that shows the thread is back.
       const others = [...found.filter((ask) => ask.kind !== 'plain' && !answers.has(ask)),
-        ...open.filter((ask) => ask.kind === 'closing' && (ask.status === 'open' || (fresh && !this.asks.isReplaced(ask))))];
+        ...open.filter((ask) => ask.kind === 'closing' && (ask.status === 'open' || (fresh && !isReplaced(ask))))];
       const record = (ask: AskInput) => {
         // After a start T3 names a question before it sends the words, which are known from before. Words that it did
         // send and that no card can show take the place of those. A later one under the same ID has words of its own.
@@ -1705,7 +1713,7 @@ export class EnvironmentAggregator {
           // A closing block that closed with its thread, and a full read shows nothing that dealt with
           // it. It stands, as it would had the thread stayed, unless a later one stored here replaced it.
           else if (fresh && ask.kind !== 'failed' && ask.status === 'done') {
-            if (this.asks.isReplaced(ask)) this.asks.resolve(ask.id, ASKED_AGAIN);
+            if (isReplaced(ask)) this.asks.resolve(ask.id, ASKED_AGAIN);
             else this.asks.restore(ask.id);
           } else if (ask.status === 'open') {
             // The agent went on so far, also without a word, that the read does not hold the ask any more.
@@ -1985,25 +1993,26 @@ export class EnvironmentAggregator {
    * Whether the person moved something of an ask to another day, so that it stays until then. It is over all the same once the
    * agent stops for all that is open in it once more, or its message is gone.
    */
-  private isPutOff({ evidence: { marks, undone } }: Pick<Talk, 'evidence'>, ask: AskInput, read: WordsRead | null): boolean {
+  private postponement({ evidence: { marks, undone } }: Pick<Talk, 'evidence'>, ask: AskInput, read: WordsRead | null) {
     const { environmentId, nativeThreadId, askId, kind } = ask;
-    if (kind === 'failed' || kind === 'request') return false;
-    if (!read?.keepsOpen && !this.answers?.isPutOff({ threadId: this.keyOf(environmentId, nativeThreadId), askMessageId: askId })) return false;
+    if (kind === 'failed' || kind === 'request') return null;
+    if (!read?.keepsOpen && !this.answers?.isPutOff({ threadId: this.keyOf(environmentId, nativeThreadId), askMessageId: askId })) return null;
     const began = time(ask.content.writtenAt ?? ask.askAt);
     const own = marks.find(({ id }) => id === askId);
-    if (own ? !own.streaming && !own.unread && !isAsking(own) : began > undone.after && began <= undone.until) return false;
+    if (own ? !own.streaming && !own.unread && !isAsking(own) : began > undone.after && began <= undone.until) return null;
     const { cardId } = this.asks.get(ask.id) ?? {};
     const card = cardId ? this.store.getCardById(cardId) : null;
     const shown = this.cards.asShown(ask);
     const onCard = card?.askMessageId === askId ? extractDecisionProgress({ ...card, items: shown.items }, card.items, card.body === shown.body).items : {};
     const settled = { ...onCard, ...read?.answered?.items };
-    const open = itemsOf(shown).filter(({ index }) => !settled[index]);
-    return !marks.some((later) => {
-      // What the agent asks in passing comes with every report, so it takes the place of nothing that waits for a day.
-      if (later.id === askId || !isAsking(later) || later.passing !== null || time(later.writtenAt) <= began) return false;
-      const asked = new Set(itemsOf(this.cards.asShown(askIn(later, ask))).map(({ mark }) => mark));
-      return open.every(({ mark }) => asked.has(mark));
-    });
+    const later = marks.findLast((next) => next.id !== askId && isAsking(next) && next.passing === null &&
+      time(next.writtenAt) > began && repeatsOpenItems(shown, settled, this.cards.asShown(askIn(next, ask))));
+    return { later, card };
+  }
+
+  private isPutOff(talk: Pick<Talk, 'evidence'>, ask: AskInput, read: WordsRead | null): boolean {
+    const moved = this.postponement(talk, ask, read);
+    return !!moved && !moved.later;
   }
 
   /**

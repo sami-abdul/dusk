@@ -12,8 +12,9 @@ import { linkedSource } from '../t3-host/linked-source.js';
 import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import type { StreamEvent } from '../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
+import { checkRepeat, movedTo, original, queuedReply, repeats } from './fixtures/repeated-questions.js';
 import { plan, TUESDAY } from './fixtures/answers.js';
-import { anotherMachine, at, cleanup, cleanUp, database, dusk as server, listed, said, type Said } from './fixtures/linked-machine.js';
+import { anotherMachine, at, cleanup, NEEDS, cleanUp, database, dusk as server, listed, said, type Said } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
 
@@ -733,7 +734,7 @@ describe('An ask with a message to somebody among its items', () => {
 });
 
 describe('An ask that the person moves to another day', () => {
-  const POINTS = ['Answer the offer of the printer', 'Sign the lease', 'Book the stand at the fair'];
+  const POINTS = original;
   /** The day so many days after the thread began, as T3 and a card write it, and as a person does. */
   const day = (ahead: number) => new Date(Date.parse(at(0)) + ahead * 86_400_000).toISOString().slice(0, 10);
   /** The next Tuesday that is not tomorrow. */
@@ -955,6 +956,76 @@ describe('An ask that the person moves to another day', () => {
     };
     return { t3, d, sends };
   };
+
+  it('opens and rings again after the agent reads the reply, even if the person closed the card', async () => {
+    const { t3, d } = asking({ withPlan: false });
+    t3.begins('run-2', 15);
+    t3.queues('typed', queuedReply, 20, 'run-3');
+    await soon(() => expect(days(d)).toEqual([[2, movedTo]]));
+    d.move(d.card('ask-1')!.id, 'done');
+    const was = d.alerts.length;
+    t3.ends('done', 'Done.', 21, 'run-2');
+    t3.run({ id: 'run-3', status: 'running', startedAt: at(22) });
+    t3.lists();
+    t3.ends('ask-3', ASKS(...POINTS), 23);
+    expect(d.list()).toEqual([['ask-3', [1, 2, 3]]]);
+    expect(days(d)).toEqual([]);
+    expect(d.alerts.slice(was)).toEqual(['ask-3']);
+  });
+
+  it('keeps the moved item beside a newer question when the thread returns to the list', async () => {
+    const { d, t3 } = await beside([POINTS[0], POINTS[1]], { withPlan: false });
+    const before = [d.list().sort(), days(d)];
+    d.hears({ type: 'snapshot', threads: [] });
+    expect(d.list()).toEqual([]);
+    d.hears(t3.snapshot());
+    t3.shows();
+    expect([d.list().sort(), days(d)]).toEqual(before);
+  });
+
+  it.each(repeats)('keeps a queued reply on the repeated items: $name, $when', async (row) => {
+    const { name, when, second, third } = row;
+    const store = new Store(':memory:');
+    const { t3, d } = asking({ withPlan: false, store });
+    t3.begins('run-2', 15);
+    t3.queues('typed', queuedReply, 20, 'run-3');
+    await soon(() => expect(days(d)).toEqual([[2, movedTo]]));
+    const id = d.card('ask-1')!.id;
+    if (name === 'done') d.move(id, 'done');
+    if (name === 'hidden' || name === 'snoozed') {
+      store.updateCardStatus(id, name, { snoozedUntil: name === 'snoozed' ? '2099-01-01T00:00:00.000Z' : null, resolutionNote: null });
+      if (name === 'hidden') store.movedByHand([id]);
+      d.machines.check();
+    }
+    const was = d.alerts.length;
+    const go = () => {
+      t3.ends('ask-2', ASKS(...second), 21, 'run-2');
+      t3.run({ id: 'run-3', status: 'running', startedAt: at(22) });
+      t3.lists();
+      t3.ends('ask-3', third.length === 1 ? NEEDS(third[0]) : ASKS(...third), 23, 'run-3');
+      if (name === 'approval') t3.begins('run-4', 24);
+    };
+    if (when === 'restart') d.stop();
+    if (when === 'steps') go();
+    else t3.away(go);
+    const now = when === 'restart' ? dusk(t3, { withPlan: false, store, isRead: false }) : d;
+    if (when === 'together') t3.lists();
+    const request = (status: string) => ({ id: 'req-1', kind: 'command', status, createdAt: at(24), resolvedAt: status === 'pending' ? null : at(25) });
+    now.hears({ type: 'projection', threadId: t3.id, sequence: 900, projection: {
+      messages: t3.messages, runs: t3.runs, runtimeRequests: name === 'approval' ? [request('pending')] : [],
+    } });
+    if (name === 'approval') {
+      expect(now.ask('req-1')).toBe('open');
+      now.hears({ type: 'runtime-request.updated', threadId: t3.id, sequence: 901, request: request('resolved') });
+      t3.run({ id: 'run-4', status: 'completed', completedAt: at(26) });
+      t3.lists();
+      t3.shows();
+    }
+    checkRepeat(row, store.listCards());
+    const alerts = [...d.alerts.slice(was), ...(now === d ? [] : now.alerts)].filter((id) => id !== 'req-1');
+    expect(alerts.filter((id) => id !== 'ask-3')).toEqual([]);
+    expect(alerts.length).toBeLessThanOrEqual(1);
+  });
 
   it('keeps the day of an item only the repeat has when the link brings both asks together', async () => {
     const { t3, d } = asking({ withPlan: false });
