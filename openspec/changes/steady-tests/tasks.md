@@ -17,6 +17,7 @@
 - [x] 2.6 Run every test with other clocks and time zones, and give each one that fails a clock of its own
 - [ ] 2.7 Fix what turns out to be a fault in the product, with a test that fails without the fix
 - [x] 2.8 Use each test's own clock to judge when work last moved and how old the earlier mail is
+- [x] 2.9 Give the test that reads a postponed answer on another computer a day the person can pick all year
 
 ## 3. Prove it
 

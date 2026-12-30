@@ -12,7 +12,7 @@ import type {
 import { alertKind, isOwnTool, passesByItself, PICK_PLAN, type AlertFix, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import {
-  canStandIn, SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE,
+  canStandIn, SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE, TIDYING_MOVE_DISCLOSURE,
   type AutomationSuggestedPlan, type MaintenanceModelCandidate, type MaintenanceModelConfig, type PlanProblem,
 } from '@dusk/shared/types';
 import type { AboutDeps } from '../comms/about.js';
@@ -88,6 +88,7 @@ function toolCards(added: number, closed: number): string {
 
 /** What earlier versions stored, and what is said now. The name of the product is in none of them, since it may change. */
 const OLD_WORDS: readonly (readonly [string, string])[] = [
+  ["When it can't run, another of your plans gets them.", TIDYING_MOVE_DISCLOSURE],
   ['Tidying waits for you to pick a plan. Nothing is sent to a model until you do.', WAITING_NOTE],
   ['Tidying waits for you to pick a plan. Until then only the fixed rules run, and nothing is sent to a model.', WAITING_NOTE],
   ['Tidying waits for you to pick a T3 plan. Until you do, only the fixed rules run and nothing is sent to a model.', WAITING_NOTE],
