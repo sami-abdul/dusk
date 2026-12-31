@@ -1,0 +1,47 @@
+## Purpose
+
+Show the agent questions that still need a person's answer in Flow.
+
+## ADDED Requirements
+
+### Requirement: The question owns its card
+
+Each agent question SHALL have one stored decision card by question ID. The card SHALL keep the question and subject, have no thread or group, count today and follow other cards under Flow in question order. Standard questions SHALL have no card.
+
+#### Scenario: A question moves or changes words
+
+- **WHEN** the list changes where a question stands or what it says
+- **THEN** it keeps the same card and any postponement
+
+#### Scenario: Another way to answer
+
+- **WHEN** an older page tries to answer or close the card outside Flow
+- **THEN** the server refuses and directs the person to Flow without starting an agent
+
+#### Scenario: Tidying
+
+- **WHEN** tidying, a plan or a rule runs
+- **THEN** it cannot change, hide, merge or settle a Flow question
+
+### Requirement: Cards follow the list and its answers
+
+Cards SHALL close with the answer while it stands and when the question leaves. They SHALL return after Undo, failure or expiry if the question remains.
+
+#### Scenario: The file goes away
+
+- **WHEN** the list cannot be read
+- **THEN** cards follow the last good list until restart, then close quietly until the list returns
+
+#### Scenario: No list
+
+- **WHEN** the person has never set a file
+- **THEN** there is no card, heading, alert or change to counts
+
+### Requirement: New questions arrive together
+
+The first list, repeats and returning questions SHALL be quiet. New questions on a later list SHALL alert together under the usual settings.
+
+#### Scenario: Delivery fails
+
+- **WHEN** the person's answer comes back
+- **THEN** the question opens and alerts once
