@@ -936,15 +936,17 @@ type LinkAnswer = { text: string; again: number; news?: string };
 const keptLinks = new WeakMap<RuntimeConfig, Map<string, LinkAnswer>>();
 
 export async function restoreTimelineLinks(
-  config: RuntimeConfig, threadId: string, messages: ThreadMessageItem[], missing?: () => void, localLinks?: LocalLinkSource
+  config: RuntimeConfig, threadId: string, messages: ThreadMessageItem[], missing?: () => void, localLinks?: LocalLinkSource,
+  mode: 'page' | 'single' = 'page'
 ): Promise<ThreadMessageItem[]> {
   const merged = messages.map(({ runId: _runId, ...message }) => message);
   const targets = messages.flatMap((m, i) => m.role === 'assistant' && hasMaskedLink(m.text) && m.text.includes(MASK) ? [i] : []);
   const title = targets.length && isValidThreadId(threadId) && !WORKER_ID.test(threadId)
     ? await linkTitle(config, threadId, missing) : null;
   if (title !== null) {
-    const kept = keptLinks.get(config) ?? new Map<string, LinkAnswer>();
-    keptLinks.set(config, kept);
+    // A single message, including a reply target, always gets a fresh lookup.
+    const kept = (mode === 'page' && keptLinks.get(config)) || new Map<string, LinkAnswer>();
+    if (mode === 'page') keptLinks.set(config, kept);
     // Check the history title above and the paired list below even for a hit. Never store raw answers from T3.
     const restore = async (source: string, needs: (text: string) => boolean, read: (indices: number[]) => Promise<string[]>, news?: string) => {
       const began = performance.now();

@@ -5488,7 +5488,7 @@ export async function createApp(opts?: {
     const read = await fromHistory(threadId, () => ifAllowed(threadId, () => getThreadSingleMessage(config, threadId, messageId)));
     const message = read === null
       ? await environments.conversation(threadId).message(messageId)
-      : read && (await restoreTimelineLinks(config, threadId, [read], undefined, environments.localLinks))[0];
+      : read && (await restoreTimelineLinks(config, threadId, [read], undefined, environments.localLinks, 'single'))[0];
     if (!message) {
       return reply.code(404).send({ error: 'Message not found' });
     }
