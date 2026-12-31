@@ -18,3 +18,17 @@ A second server SHALL pick up waiting rows whose deadlines are farther ahead tha
 #### Scenario: The server that accepted the press stops
 - **WHEN** the clock moves back an hour and the other server looks for abandoned presses
 - **THEN** it waits at most one more Undo interval and delivers the answer once
+
+### Requirement: Keep the original question with an answer
+The snapshot SHALL preserve the reason on an entry press. The server SHALL refuse a new answer to the same entry while its previous answer is waiting or going.
+
+#### Scenario: The entry asks something different
+- **WHEN** an entry changes its reason while an answer is on the way
+- **THEN** its first answer can come back with the original reason and words before another can replace it
+
+### Requirement: Continue an interrupted check
+The server SHALL retry when a check fails before sending and leave an unfinished attempt available for recovery when stopping.
+
+#### Scenario: A check throws before the send
+- **WHEN** the dispatch record shows no attempt to send
+- **THEN** the next try can send the message

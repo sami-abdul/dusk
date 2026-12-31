@@ -131,6 +131,8 @@ export interface FlowAnswer {
   /** The question by its ID. Or the entry, where no agent asked. Exactly one of the two is there. */
   ask?: string;
   entry?: string;
+  /** With `entry`: the reason that stood there. What they wrote belongs to that question alone, and `answerPlace` finds it only while it is still asked. */
+  reason?: string;
   /** The pressed answer, by its label. */
   answer?: string;
   /** What the person typed. */

@@ -7,3 +7,10 @@
 ## 2. Recover waiting presses
 
 - [x] 2.1 Pick up a waiting press after a clock rollback without sending twice or shortening Undo.
+
+## 3. Keep the answer with its question
+
+- [x] 3.1 Include the original reason and replace obsolete retry instructions for missing questions.
+- [x] 3.2 Refuse a new press while an earlier answer to that entry is pending.
+- [x] 3.3 Check the dispatch record after a failed check and leave unfinished work for restart.
+- [x] 3.4 Take a write lock for the schema upgrade only when the return time column is missing.

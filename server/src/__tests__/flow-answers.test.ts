@@ -516,3 +516,69 @@ it('recovers one abandoned press within twenty seconds after the clock goes back
   await tick(30_000);
   expect(deliver).toHaveBeenCalledTimes(1);
 });
+
+it('retries a check that threw before dispatch and sends the command once', async () => {
+  const sent: string[] = [];
+  deliver.mockRejectedValueOnce(new Error('Database busy')).mockImplementation(async job => {
+    if (job.uncertain) return { why: UNCERTAIN, retry: true };
+    sent.push(job.words);
+    return 'sent';
+  });
+  server.take(press);
+  await tick(8000);
+  expect(sent).toEqual(['Answer from Flow to address, one (3.2)\nWhose address?\nBoth\nSend a copy.']);
+  expect(server.snapshot()[0].state).toBe('sent');
+});
+
+it('gives no advice to answer a question that disappeared while the server was off', async () => {
+  server.take(press);
+  server.stop();
+  daysLater(3);
+  list = { ...list, points: [] };
+  expect(another().snapshot()[0]).toMatchObject({ ...press, state: 'back',
+    why: 'It is not in the list any more, so nothing went out.' });
+});
+
+it.each(['waiting', 'going'])('keeps the reason and words when the entry changes while %s', async state => {
+  const original = { ...standard, words: 'Try the blue one.' };
+  const next = { ...standard, id: 'next', reason: 'Late' };
+  deliver.mockResolvedValueOnce({ why: 'Offline', retry: true });
+  server.take(original);
+  if (state === 'going') await tick(5000);
+  expect(server.snapshot()[0].state).toBe(state);
+  list = fixture();
+  list.changes[0].why = { reason: next.reason };
+  expect(server.take(next)).toEqual({ error: 'Your answer before this one is still on its way. Try again in a moment.' });
+  await tick(5000);
+  expect(flowAnswerSchema.parse(server.snapshot()[0])).toMatchObject({ ...original, state: 'back' });
+  expect(server.take(next)).toEqual({ taken: true });
+  expect(server.snapshot()[0]).toMatchObject(next);
+});
+
+it('opens an upgraded answer table while another server holds the write lock', () => {
+  const other = new Store(path.join(root, 'answers.sqlite'));
+  try {
+    other.db.exec('PRAGMA busy_timeout = 1');
+    server.store.transaction(() => {
+      const keeper = createFlowAnswers({ store: other, list: () => list, changed: vi.fn(), deliver });
+      keeper.stop();
+    });
+  } finally {
+    other.close();
+  }
+});
+
+it.each([false, true])('stops during a check and records only a confirmed send, sent %s', async sent => {
+  const first = Promise.withResolvers<Delivery>();
+  deliver.mockReturnValueOnce(first.promise);
+  server.take(press);
+  await tick(5000);
+  server.stop();
+  first.resolve(sent ? 'sent' : { why: 'This has changed since you answered. Look at it again.' });
+  await server.settled();
+  expect(server.snapshot()[0].state).toBe(sent ? 'sent' : 'going');
+  const restarted = another();
+  await tick(3000);
+  expect(restarted.snapshot()[0].state).toBe('sent');
+  expect(deliver).toHaveBeenCalledTimes(sent ? 1 : 2);
+});

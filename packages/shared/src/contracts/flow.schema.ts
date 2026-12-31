@@ -58,7 +58,7 @@ export const flowAnswerRequestSchema = press.extend({ id: text.max(100), reason:
   !!row.ask !== !!row.entry && !!(row.answer?.trim() || row.words?.trim())) satisfies z.ZodType<FlowAnswerRequest>;
 
 export const flowAnswerSchema = press.extend({
-  at: text, state: z.enum(FLOW_ANSWER_STATES), why: text.optional(), unsure: yes,
+  at: text, state: z.enum(FLOW_ANSWER_STATES), reason: text.optional(), why: text.optional(), unsure: yes,
 }) satisfies z.ZodType<FlowAnswer>;
 
 export const flowStateSchema = z.object({

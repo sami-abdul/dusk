@@ -41,8 +41,7 @@ interface Dependencies {
 
 const request = (row: Row): FlowAnswerRequest => JSON.parse(row.press);
 function answer(row: Row): FlowAnswer {
-  const { reason, ...press } = request(row);
-  const result: FlowAnswer = { ...press, at: new Date(row.at).toISOString(), state: row.state as FlowAnswer['state'] };
+  const result: FlowAnswer = { ...request(row), at: new Date(row.at).toISOString(), state: row.state as FlowAnswer['state'] };
   if (row.state === 'back' && row.why) {
     result.why = row.why;
     if (row.why === UNCERTAIN) result.unsure = true;
@@ -85,10 +84,10 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
     );
     CREATE INDEX IF NOT EXISTS flow_by_subject ON flow_answers(subject);
   `);
-  store.transaction(() => {
-    if (!db.prepare("SELECT 1 FROM pragma_table_info('flow_answers') WHERE name = 'returned_at'").get()) {
-      db.exec('ALTER TABLE flow_answers ADD COLUMN returned_at INTEGER');
-    }
+  const hasReturnTime = db.prepare("SELECT 1 FROM pragma_table_info('flow_answers') WHERE name = 'returned_at'");
+  if (!hasReturnTime.get()) store.transaction(() => {
+    // Another server may have upgraded the table while this one waited for the lock.
+    if (!hasReturnTime.get()) db.exec('ALTER TABLE flow_answers ADD COLUMN returned_at INTEGER');
   });
   const pending = db.prepare("SELECT * FROM flow_answers WHERE state IN ('waiting', 'going')");
   const active = new Set<string>();
@@ -130,7 +129,7 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
       if (row.state === 'back') {
         if (now - (row.returned_at ?? row.at) >= 7 * DAY) return [];
         const returned = answer(row);
-        const current = returned.why === CHANGED && placed();
+        const current = !returned.unsure && placed();
         if (current) {
           const { ask, entry } = returned;
           const present = ask ? current.asks.has(ask) : current.entries.has(entry ?? '');
@@ -252,21 +251,24 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
     const timeout = new Promise<'timeout'>(resolve => {
       limit = setTimeout(() => resolve('timeout'), Math.min(GIVE_UP, job.until - Date.now()));
     });
-    const result = await Promise.race([deliver(job), timeout])
-      .catch(() => ({ why: UNCERTAIN, retry: true })).finally(() => {
+    const outcome = await Promise.race([Promise.resolve().then(() => deliver(job)), timeout])
+      .catch(() => 'failed' as const).finally(() => {
         clearTimeout(limit);
         clearInterval(renew);
         active.delete(id);
       });
+    if (stopped && outcome !== 'sent') return;
     store.transaction(() => {
       const row = get(id);
       if (row?.owner !== job.owner) return;
+      // A failed check before dispatch leaves the command safe to try again.
+      const result = outcome === 'failed' || outcome === 'timeout'
+        ? { why: job.uncertain || mayHaveLeft(row) ? UNCERTAIN : NOT_TAKEN, retry: outcome === 'failed' }
+        : outcome;
       if (result === 'sent') {
         db.prepare("UPDATE flow_answers SET state = 'sent', owner = NULL WHERE id = ?").run(id);
         store.recordAudit({ action: 'flow_answer', targetType: 'thread', targetId: job.thread,
           summary: job.summary, detail: null });
-      } else if (result === 'timeout') {
-        back(row, job.uncertain || mayHaveLeft(row) ? UNCERTAIN : NOT_TAKEN);
       } else if (result.retry && Date.now() < job.until) {
         const due = Math.min(job.until, Date.now() + RETRY);
         // Keep the dispatch identity, but a crash during the next check must not revive a failed send.
@@ -292,6 +294,9 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
       if (problem || !place) return { error: problem ?? CHANGED };
       const subject = answerKey(press);
       const last = db.prepare('SELECT * FROM flow_answers WHERE subject = ? ORDER BY rowid DESC LIMIT 1').get(subject) as Row | undefined;
+      if (last?.state === 'waiting' || last?.state === 'going') {
+        return { error: 'Your answer before this one is still on its way. Try again in a moment.' };
+      }
       const now = Date.now();
       if (last && stamp(place) === last.stamp && answerStands(answer(last), now)) return { error: 'You already answered this.' };
       db.prepare(`INSERT INTO flow_answers(id, subject, press, stamp, at, state, due) VALUES (?, ?, ?, ?, ?, 'waiting', ?)`)
