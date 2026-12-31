@@ -4,14 +4,15 @@ Types and rules that the server and the web app have to agree on.
 
 | Import | Holds |
 |---|---|
-| `@dusk/shared` | Everything below except the schemas and the reader of Markdown |
+| `@dusk/shared` | Everything below except the schemas, the reader of Markdown and the rules for Flow |
 | `@dusk/shared/brand` | Product name, links, colours, logo, install manifest |
-| `@dusk/shared/types` | API types, live events, host capabilities, and the contracts for access, asks, environments, onboarding, alerts in open pages, connectors, contexts, tracker workstreams, found workstreams, the maintenance agent and the people in Comms |
+| `@dusk/shared/types` | API types, live events, host capabilities, and the contracts for access, asks, environments, onboarding, alerts in open pages, connectors, contexts, tracker workstreams, found workstreams, the maintenance agent, the people in Comms and Flow |
 | `@dusk/shared/schemas` | A Zod schema for each type, and the request bodies the server accepts |
 | `@dusk/shared/groups` | Under which groups of Workstreams a card, a thread or a message shows |
 | `@dusk/shared/hide-target` | What a rule goes by that hides later cards like one |
 | `@dusk/shared/maintenance-examples` | What an empty chat with the maintenance agent offers to say |
 | `@dusk/shared/comms-people` | Which conversations in Comms are one person, and who has the next move |
+| `@dusk/shared/flow` | Where each entry of a Flow list stands, who gets an answer to it, and the words for both |
 | `@dusk/shared/sorting` | Queue order, deadlines and urgency |
 | `@dusk/shared/when-needed` | When the person is needed next: day headings, time-zone clocks, date-only chips, Today vs No date, and midnight rollover |
 | `@dusk/shared/alerts` | Which checks are alerts, what an alert says and offers, and when it closes |
