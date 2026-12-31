@@ -4,12 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { changedInArchive, copyFiles, followedFiles, isCheckout, MADE, onlyHere, PARTS, removeAllEmpty, removeEmpty, removeFiles } from './code.mjs';
 import { holdsInbox, isCopy, keepCopy, sizeOf, stamp } from './copies.mjs';
-import { isOurs, placesIn } from './inside-t3-folder.mjs';
+import { busy, isOurs, placesIn } from './inside-t3-folder.mjs';
+import { removeBuild } from './inside-t3.mjs';
 import { findPnpm, megabytes, PNPM, rightsProblem, roomProblem, storesOutside } from './make.mjs';
 import { again, APP, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
 import { howItRuns, keepRunning, LOG, logOf, MAC, otherCopy, quit, refuseServiceByHand, servicesOf } from './running.mjs';
-import { SETTINGS, settingsFolders } from './settings.mjs';
+import { namedT3Folders, SETTINGS, settingsFolders } from './settings.mjs';
 import { run, tail } from './shell.mjs';
+import { unusedFrontendFolder } from './t3-data.mjs';
 import { agree, helpOf, inWords, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { alone, currentVersion, folderOf, places, readJson } from './versions.mjs';
 
@@ -50,6 +52,34 @@ function attempt(at, work) {
 }
 
 const drop = (at, recursive = false) => attempt(at, () => fs.rmSync(at, { recursive, force: true }));
+
+/** Only the default folder is known. Never follow a link to somebody else's folder. */
+function ourInterface(p) {
+  try {
+    return fs.lstatSync(p.folder).isDirectory() && isOurs(p);
+  } catch {
+    return false;
+  }
+}
+
+/** A build or a change in T3 since the question can keep the folder. Other failures go in the usual list. */
+async function deleteInterface(p, named) {
+  const unused = () => {
+    const now = namedT3Folders();
+    return now && ourInterface(p) && unusedFrontendFolder([...named, ...now], p.folder);
+  };
+  if (!unused()) return;
+  const changed = new Error('T3 may need the interface now.');
+  try {
+    const gone = await removeBuild(p, () => {
+      if (!unused()) throw changed;
+    });
+    if (!gone) return `${typed(p.folder)} has other files in it, and those stay.`;
+  } catch (err) {
+    if (err.otherFile) return `${typed(p.folder)} stays because ${typed(err.otherFile)} did not come with ${APP}.`;
+    if (err !== changed && err.why !== 'busy') stuck.set(p.folder, err.message);
+  }
+}
 
 /** Deletes what is the product's in its folder. What it does not know stays. */
 function deleteFrom(p, code) {
@@ -132,6 +162,10 @@ async function remove(p, given) {
   if (!fs.existsSync(p.data) && fs.existsSync(`${p.data}.restoring`)) fs.renameSync(`${p.data}.restoring`, p.data);
   const [code, fetched] = await step('Looking at what is here', async () => [await codeOf(p), await sharedFolders(p)]);
   const shared = otherCopy(p.root);
+  const inside = placesIn(path.join(HOME, `.${APP.toLowerCase()}-inside-t3`));
+  const named = !shared && ourInterface(inside) ? namedT3Folders() : null;
+  let takeInside = false;
+  if (unusedFrontendFolder(named, inside.folder)) attempt(inside.folder, () => { takeInside = !busy(inside); });
   const settings = shared ? [] : settingsFiles();
   const logs = [...new Set([...services.map(logOf), ...(shared ? [] : [LOG])])].filter((file) => file && fs.existsSync(file));
   const older = namesIn(p.backups).filter(isCopy).sort();
@@ -146,13 +180,15 @@ async function remove(p, given) {
   if (full) throw new Stop(`${full}\nTo remove it without a copy of your inbox, run:${again('--keep-nothing')}`);
 
   const here = code.stays ? `${inWords([inbox, 'what was built'].filter(Boolean))} in ${p.root}` : p.root;
-  say('', `This takes ${APP} off this computer. It deletes`, ...[here, ...settings, ...services.map(({ file }) => file), ...logs].map((name) => `  ${name}`), '',
+  say('', `This takes ${APP} off this computer. It deletes`, ...[here, ...settings, ...services.map(({ file }) => file), ...logs].map((name) => `  ${name}`),
+    ...(takeInside ? [`  ${typed(inside.folder)}${sizeInWords(inside.folder)}`] : []), '',
     code.stays ? `The code in that folder stays, because ${code.stays}.` : 'Files in that folder that did not come with it stay.',
     copy ? `First it copies ${inWords(kept)} to\n  ${copy}` : mine.length ? `It keeps no copy of ${inWords(mine)}. What it deletes is gone for good.` : 'There is no inbox here to keep.', '');
   if (!(await agree(`Remove ${APP}?`, given.yes, 'no'))) return say('Nothing was changed.');
 
   // A folder that is gone cannot be the one this works in.
   process.chdir(HOME);
+  let insideKept;
   await toTheEnd(async () => {
     try {
       if (runner) await step(`Stopping ${APP}`, () => quit(p, runner));
@@ -171,6 +207,7 @@ async function remove(p, given) {
         `When that is mended, run this again:${again()}${runner ? `\nTo use ${APP} again instead, run:\n  ${command(p.root, 'install.sh')}` : ''}`);
     }
     await step(`Deleting ${APP}`, async () => {
+      if (takeInside) insideKept = await deleteInterface(inside, named);
       [...settings, ...logs].forEach((file) => drop(file));
       if (!shared) settingsFolders().forEach(removeEmpty);
       deleteFrom(p, code);
@@ -191,6 +228,7 @@ async function remove(p, given) {
   }
   if (code.stays) say('', `The code is still in ${p.root}, because ${code.stays}.`);
   if (shared) say('', `Your settings stay, because ${APP} in ${shared} uses them.`);
+  if (insideKept) say('', insideKept);
   const theirs = code.stays ? [] : theirsIn(p.root);
   if (theirs.length) say('', `These files did not come with ${APP} and are still in ${p.root}:`, ...list(theirs));
   for (const folder of shared ? [] : settingsFolders()) {
@@ -200,11 +238,12 @@ async function remove(p, given) {
   // As the server calls itself there: `clientName` in server/src/this-computer.ts.
   const computer = os.hostname().replace(/[\u0000-\u001f\u007f]+/g, '').trim().replace(/\.local$/i, '').slice(0, 64);
   const name = computer ? `${APP} on ${computer}` : APP;
-  const inside = placesIn(path.join(HOME, `.${APP.toLowerCase()}-inside-t3`));
   say('', 'Some things only you can remove, if you set them up:',
     `  In T3 Code, on each computer you connected: every entry that says ${name} under Settings, Sharing & access`,
     `    An older one can say another name this computer had, or only ${APP}, Inbox or t3 pair.`,
-    ...(isOurs(inside) ? [`  In T3 Code on this computer: choose View > Restore Bundled Frontend, then delete ${typed(inside.folder)}`] : []),
+    ...(!insideKept && ourInterface(inside) && !isStuck(inside.folder) ? [shared
+      ? `  ${typed(inside.folder)} stays for ${APP} in ${shared}.`
+      : `  In T3 Code on this computer: choose View > Restore Bundled Frontend, then delete ${typed(inside.folder)}`] : []),
     '  At accounts such as Slack or Google: the access you gave',
     '  In your browser and on your phone: the icon, and the permission to notify you',
     ...(MAC ? ['  In System Settings, under Privacy & Security: Full Disk Access for Node.js'] : []),
