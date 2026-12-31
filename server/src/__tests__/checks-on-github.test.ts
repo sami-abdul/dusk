@@ -1,4 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
@@ -14,6 +16,46 @@ const everything = () => [passed('types'), passed('build'), passed('web', ['w'])
 const fault = (file: string, name = 'does it') => ({ file, where: `${file}:1`, name, message: 'no' });
 
 describe('a failed look at the app in a browser', () => {
+  it.each(['pass', 'fail'])('keeps the first failure until the second try ends in a %s', (outcome) => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-result-'));
+    try {
+      // Stand in for pnpm. At the start of the retry, copy what GitHub would upload if the step ended here.
+      fs.writeFileSync(path.join(cwd, 'pnpm'), `#!/bin/sh
+case "$E2E_FAILED_PICTURE" in
+  *try-1-failed.png)
+    echo 'FAILED  open the inbox'
+    echo 'E2E_UI_SMOKE_FAILED: Error: missing button'
+    echo 'other output'
+    exit 1 ;;
+esac
+/bin/cp results/ui.json interrupted.json
+if [ "$OUTCOME" = pass ]; then exit 0; fi
+echo 'FAILED  open settings'
+echo 'E2E_UI_SMOKE_FAILED: Error: missing heading'
+exit 1
+`, { mode: 0o755 });
+      const run = spawnSync(process.execPath, [path.join(root, 'scripts/ci/run-part.mjs'), 'results', 'ui'], {
+        cwd, env: { PATH: cwd, TMPDIR: cwd, OUTCOME: outcome }, encoding: 'utf8',
+      });
+      expect(run.status).toBe(outcome === 'pass' ? 0 : 1);
+      expect(run.stdout.split('\n')[0]).toBe('Retrying the app in a browser > open the inbox: Error: missing button');
+      expect(run.stdout).not.toContain('other output');
+      const answer = (file: string) => rules.decide([JSON.parse(fs.readFileSync(path.join(cwd, file), 'utf8'))], ['ui']);
+      const interrupted = answer('interrupted.json');
+      expect(interrupted).toMatchObject({
+        ok: false, line: 'ui: second try did not finish. First failure: the app in a browser > open the inbox',
+        details: ['ui: Error: missing button'],
+      });
+      expect(JSON.stringify(interrupted)).not.toContain('other output');
+      const final = answer('results/ui.json');
+      expect(final.trouble).toEqual([]);
+      if (outcome === 'pass') expect(final).toMatchObject({ ok: true, secondTry: [{ message: 'Error: missing button' }] });
+      else expect(final).toMatchObject({ ok: false, failed: [{ name: 'the app in a browser > open settings', message: 'Error: missing heading' }] });
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('names the flow and the check that failed', () => {
     const output = 'ok  inbox (812 ms)\nFAILED  comms on a phone\nPage errors: []\nE2E_UI_SMOKE_FAILED: Error: Timed out: the list\n    at waitFor (x.mjs:1)\n';
     expect(uiFaults(output, 'ui.mjs')).toEqual([
@@ -347,7 +389,11 @@ describe.skipIf(!fs.existsSync(workflowFolder))('the workflows of a public repos
     expect(text).toMatch(/^permissions: \{\}$/m);
     expect(jobsOf(text).length).toBeGreaterThan(0);
     for (const job of jobsOf(text)) {
-      expect(job).toMatch(/^ {4}timeout-minutes: \d+$/m);
+      if (name === 'tests.yml' && job.startsWith('part:')) {
+        const lines = job.split('\n');
+        expect(lines).toContain("    timeout-minutes: ${{ matrix.id == 'rest' && 16 || 10 }}");
+        expect(lines).toContain("        timeout-minutes: ${{ matrix.id == 'rest' && 13 || 7 }}");
+      } else expect(job).toMatch(/^ {4}timeout-minutes: \d+$/m);
       const granted = job.match(/^ {4}permissions:\n((?: {6}.*\n)*)/m)?.[1].trim().split(/\s*\n\s*/) ?? [];
       // The one job that puts a build of T3's interface into a release, and the one that sees which are missing.
       const publishes = name === 't3-build.yml' && job.startsWith('publish:') ? ['contents: write', 'issues: write'] : name === 't3-builds.yml' ? ['issues: read'] : [];
