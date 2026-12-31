@@ -294,11 +294,11 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
       if (problem || !place) return { error: problem ?? CHANGED };
       const subject = answerKey(press);
       const last = db.prepare('SELECT * FROM flow_answers WHERE subject = ? ORDER BY rowid DESC LIMIT 1').get(subject) as Row | undefined;
+      const now = Date.now();
+      if (last && stamp(place) === last.stamp && answerStands(answer(last), now)) return { error: 'You already answered this.' };
       if (last?.state === 'waiting' || last?.state === 'going') {
         return { error: 'Your answer before this one is still on its way. Try again in a moment.' };
       }
-      const now = Date.now();
-      if (last && stamp(place) === last.stamp && answerStands(answer(last), now)) return { error: 'You already answered this.' };
       db.prepare(`INSERT INTO flow_answers(id, subject, press, stamp, at, state, due) VALUES (?, ?, ?, ?, ?, 'waiting', ?)`)
         .run(press.id, subject, JSON.stringify(press), stamp(place), now, now + REPLY_UNDO_MS);
       return { taken: true, due: now + REPLY_UNDO_MS };

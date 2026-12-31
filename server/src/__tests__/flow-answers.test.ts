@@ -130,7 +130,7 @@ it('claims once across windows and servers and keeps order within a thread', asy
   server.take(press);
   const other = another();
   expect(other.take(press)).toEqual({ taken: true });
-  expect(other.take({ ...press, id: 'another' })).toHaveProperty('error');
+  expect(other.take({ ...press, id: 'another' })).toEqual({ error: 'You already answered this.' });
   expect(other.take({ ...press, words: 'Different' })).toHaveProperty('error');
   other.take({ ...press, id: 'later', ask: 'two-ask' });
   await tick(5100);
