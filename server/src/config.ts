@@ -528,18 +528,20 @@ export interface ThreadOrigin {
   latestUserAuthoredMessageAt?: string | null;
   /** No thread sent its first message, so somebody opened it with T3's own command, `t3 thread start`. */
   byCommand?: boolean;
+  /** The person's Flow list named this thread on this computer. */
+  byFlow?: boolean;
 }
 
-/** Whether the person opened a thread, in T3 or with its command. A scheduled task of theirs opens one in their name each time, and nobody was there. */
-export const isOpenedByPerson = ({ id, createdBy, byCommand }: Pick<ThreadOrigin, 'id' | 'createdBy' | 'byCommand'>): boolean =>
-  (createdBy === 'user' && !id.startsWith('thread:project:')) || Boolean(byCommand);
+/** The person's from the start if they opened it, used T3's command or named it in Flow. Scheduled tasks open in their name. */
+export const isOpenedByPerson = ({ id, createdBy, byCommand, byFlow }: Pick<ThreadOrigin, 'id' | 'createdBy' | 'byCommand' | 'byFlow'>): boolean =>
+  (createdBy === 'user' && !id.startsWith('thread:project:')) || Boolean(byCommand || byFlow);
 
 /**
  * Whose a thread is, or null for one that never shows: a fork, one in which an agent works for another thread, the old
  * copy of one that moved to another machine, or one with an excluded title.
  *
- * It is the person's when they opened it, in T3 or with its command, and once they wrote in it themselves. Then all it
- * asks from there on is for them. Any other is an agent's, and speaks to the thread that opened it, so its reports are
+ * A thread they opened or named in Flow counts from the start. One they wrote in counts from their first word.
+ * Any other is an agent's, and speaks to the thread that opened it, so its reports are
  * for nobody here. But where T3 itself waits for an answer or an approval, it waits for a person, whosever the thread is.
  *
  * The local reader and every paired machine apply this one rule, so the same thread cannot raise a card on one path and

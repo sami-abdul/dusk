@@ -21,6 +21,7 @@ export interface RuntimeConfig {
   tailscaleUsers?: string[];
   apiToken: string | null;
   t3EnvironmentId: string;
+  flowThreads?: import('./flow/threads.js').FlowThreads;
   /**
    * Lets a LAN or Tailscale route use plain http. Off unless set: a pairing code and a bearer token
    * then never cross the network in the clear. Plain http is always allowed on this device itself.
@@ -39,6 +40,7 @@ export interface RuntimeConfig {
   t3WatchEntry: string;
   wattsonDir: string;
   vaultDir: string;
+  flowFile?: string;
   linearEnvFile: string;
   linearEnvVar: string;
   planeEnvFile: string;

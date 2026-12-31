@@ -506,6 +506,7 @@ export class PushService {
       if (!day.isLate) return null;
     }
     if (isKnownSince(card, asked) || this.isFoundLate(card)) return null;
+    if (card.threadId && this.config.flowThreads?.quiet(card.threadId, asked)) return null;
     // One that tells of itself because its day would be too late says nothing more on that day.
     return asks.some(isTaken) ? null : { ...card, keys: day?.isLate ? [...asks, ...days] : asks };
   }

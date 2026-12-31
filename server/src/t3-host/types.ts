@@ -164,7 +164,7 @@ export const shellThread = z.object({
  * A row of T3's list, with what it does not say itself: whether T3's own command opened the thread, once T3 said so, and
  * whether the thread is an agent's. The inbox holds one of those only while T3 waits for a person in it.
  */
-export type ShellThread = z.infer<typeof shellThread> & { byCommand?: boolean; isAgents?: boolean };
+export type ShellThread = z.infer<typeof shellThread> & { byCommand?: boolean; byFlow?: boolean; isAgents?: boolean };
 export type Message = z.infer<typeof message>;
 /** Whether a message has these very words, also in what is hidden here. What the line above a reply says beside the question can be other words. */
 export const says = ({ text, words }: Message, said: string) => {

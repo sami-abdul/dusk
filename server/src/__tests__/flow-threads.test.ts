@@ -1,0 +1,225 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { READER_BOUNDS } from '../adapters/t3-history.js';
+import { anotherMachine, at, cleanUp, cleanup, database, dusk, later, listed, NEEDS, ownHistory, pair, said, signUp } from './fixtures/linked-machine.js';
+
+afterEach(cleanUp);
+
+const plain = 'Should I order the oak chairs or the pine ones?';
+const draft = '**Draft for Dana Reyes, WhatsApp**\n\nHi Dana, the chairs are here.';
+const byAgent = (id: string, text: string, minute = 1) => {
+  const row = listed(id, id, { createdBy: 'agent', creationSource: 'mcp', latestUserAuthoredMessageAt: null, updatedAt: at(minute) });
+  const messages = [{ ...said(id, 'user', 'Please begin.', minute - 1), createdBy: 'agent', senderThreadId: 'plan' },
+    said(id + '-ask', 'assistant', text, minute)];
+  return { row, messages };
+};
+type Dusk = Awaited<ReturnType<typeof dusk>>;
+const name = (d: Dusk, ...ids: string[]) => d.sync.nameFlowThreads(ids.map((id) => ({ id })));
+const open = (d: Dusk) => d.store.listCards('open').map((c) => c.threadId).sort();
+const check = (d: Dusk, ...ids: string[]) => vi.waitFor(() => expect(open(d)).toEqual(ids.sort()));
+
+describe.each(['history', 'link', 'both'])('Flow with %s', (way) => {
+  it('picks up earlier questions and drafts, alerts once for a later list and remembers both after restart', async () => {
+    const history = way === 'link' ? null : ownHistory();
+    const link = way === 'history' ? null : await anotherMachine();
+    const db = signUp(database());
+    if (link) pair(db, { local: link });
+    const put = (id: string, text: string) => {
+      const { row, messages } = byAgent(id, text);
+      history?.hold(row, messages);
+      link?.hold(row, messages);
+    };
+    put('mcp:first', NEEDS('Choose the paint'));
+    put('mcp:next', NEEDS('Choose the lamp'));
+    put('mcp:other', NEEDS('Choose the table'));
+    put('mcp:draft', draft);
+    link?.hold(listed('welcome', 'Welcome'), []);
+    const boot = async () => {
+      const d = await dusk(null, db, { t3EnvironmentId: 'studio', flowFile: db + '.json', ...history?.config });
+      if (link) await d.shows('Welcome');
+      await d.sync.syncNow();
+      return d;
+    };
+    const d = await boot();
+    await later();
+    expect(open(d)).toEqual([]);
+    const sockets = link?.state.sockets;
+    name(d, 'mcp:first', 'mcp:draft');
+    await check(d, 'mcp:first');
+    await vi.waitFor(() => expect(d.store.listComms()).toHaveLength(1));
+    expect(d.alerts).toEqual([]);
+    name(d, 'mcp:next');
+    await check(d, 'mcp:first', 'mcp:next');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    name(d);
+    expect(link?.state.sockets).toBe(sockets);
+    await d.close();
+    const again = await boot();
+    await check(again, 'mcp:first', 'mcp:next');
+    await again.sync.syncNow();
+    expect(again.alerts).toEqual([]);
+  });
+});
+
+it.each([false, true])('recovers a plain question and takes an answer on the card, history reader %s', async (both) => {
+  const history = both ? ownHistory() : null;
+  const { askWaitMs } = READER_BOUNDS;
+  Object.assign(READER_BOUNDS, { askWaitMs: 200 });
+  cleanup.push(() => { Object.assign(READER_BOUNDS, { askWaitMs }); });
+  const t3 = await anotherMachine();
+  const { row, messages } = byAgent('mcp:chairs', plain);
+  history?.hold(row, messages);
+  t3.hold(row, messages);
+  t3.hold(listed('welcome', 'Welcome'), []);
+  const db = database();
+  const d = await dusk(t3, db, { t3EnvironmentId: t3.id, flowFile: db + '.json', ...history?.config });
+  await d.shows('Welcome');
+  await later();
+  name(d, row.id);
+  await check(d, row.id);
+  expect(d.alerts).toEqual([]);
+  expect(await d.answer(row.id, 'Oak, please.')).toEqual([200, undefined]);
+  await check(d);
+});
+
+it('alerts for a third thread and for a new question in the first one, until answered in T3', async () => {
+  const t3 = await anotherMachine();
+  const first = byAgent('mcp:first', 'I am working on it.');
+  const third = byAgent('mcp:third', plain);
+  t3.hold(first.row, first.messages);
+  t3.hold(third.row, third.messages);
+  t3.hold(listed('welcome', 'Welcome'), []);
+  const db = database();
+  const d = await dusk(t3, db, { t3EnvironmentId: t3.id, flowFile: db + '.json' });
+  await d.shows('Welcome');
+  name(d, first.row.id);
+  name(d, 'mcp:second');
+  name(d, third.row.id);
+  await check(d, third.row.id);
+  await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+  const row = { ...first.row, updatedAt: at(121), latestRunCompletedAt: at(121) };
+  const messages = [...first.messages, said('paint', 'assistant', NEEDS('Choose the paint'), 121)];
+  t3.hold(row, messages);
+  t3.send(t3.updated(row));
+  await check(d, first.row.id, third.row.id);
+  await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
+  const answered = { ...row, updatedAt: at(122), latestUserAuthoredMessageAt: at(122), latestUserMessageAt: at(122) };
+  t3.hold(answered, [...messages, said('blue', 'user', 'Blue, please.', 122)]);
+  t3.send(t3.updated(answered));
+  await check(d, third.row.id);
+});
+
+it('keeps a thread on another computer out even when its ID matches', async () => {
+  const t3 = await anotherMachine();
+  const history = ownHistory('laptop');
+  const { row, messages } = byAgent('mcp:shop', NEEDS('Choose the paint'));
+  history.hold(row, messages);
+  t3.hold(row, messages);
+  t3.hold(listed('welcome', 'Welcome'), []);
+  const db = database();
+  pair(db, { lan: t3 });
+  const d = await dusk(null, db, { ...history.config, flowFile: db + '.json' });
+  await d.shows('Welcome');
+  name(d, row.id);
+  await check(d, row.id);
+  t3.send(t3.updated(row));
+  await later();
+  expect(t3.state.reads).not.toContain(row.id);
+  expect(open(d)).toEqual([row.id]);
+});
+
+it('ignores forks, delegated work, moved threads and excluded titles on both paths', async () => {
+  const t3 = await anotherMachine();
+  const history = ownHistory();
+  const ids = ['fork', 'helper', 'delegated', 'away', 'excluded', 'normal'];
+  const fields = [{ lineage: { parentThreadId: 'plan', relationshipToParent: 'fork' } },
+    { parentThreadId: 'plan' }, { delegatedFrom: { threadId: 'plan' } }, { handoff: { state: 'departed' } }, {}, {}];
+  for (const [i, id] of ids.entries()) {
+    const { row, messages } = byAgent(id, NEEDS('Choose the paint'));
+    t3.hold({ ...row, ...fields[i] }, messages);
+    history.hold(row, messages);
+    history.change("UPDATE orchestration_v2_projection_threads SET payload_json = json_patch(payload_json, '" +
+      JSON.stringify(fields[i]) + "') WHERE thread_id = '" + id + "'");
+  }
+  t3.hold(listed('welcome', 'Welcome'), []);
+  const db = database();
+  const d = await dusk(t3, db, { ...history.config, flowFile: db + '.json', excludeThreadTitlePatterns: ['excluded'] });
+  await d.shows('Welcome');
+  name(d, ...ids);
+  await check(d, 'normal');
+  await d.sync.syncNow();
+  expect(open(d)).toEqual(['normal']);
+  expect(t3.state.reads.filter((id) => ids.includes(id))).toEqual(['normal']);
+});
+
+it('keeps the usual age limits for earlier questions and does not alert on the first reading', async () => {
+  const t3 = await anotherMachine();
+  const db = database();
+  const before = at(-22 * 1440);
+  pair(db, { local: t3 }, before);
+  for (const [id, minute] of [['recent', 1], ['earlier', -21 * 1440]] as const) {
+    const { row, messages } = byAgent(id, NEEDS('Choose the paint'), minute);
+    t3.hold({ ...row, latestRunStartedAt: at(minute - 1), latestRunCompletedAt: at(minute) }, messages);
+  }
+  t3.hold(listed('welcome', 'Welcome'), []);
+  const d = await dusk(null, db, { t3EnvironmentId: t3.id, flowFile: db + '.json' });
+  d.store.db.prepare('UPDATE push_subscriptions SET created_at = ?').run(before);
+  await d.shows('Welcome');
+  name(d, 'recent', 'earlier');
+  await check(d, 'recent', 'earlier');
+  await d.sync.syncNow();
+  await later();
+  expect(d.alerts).toEqual([]);
+});
+
+it('keeps an open form and recovers the earlier draft on the link', async () => {
+  const t3 = await anotherMachine();
+  const { row, messages } = byAgent('mcp:form', draft);
+  t3.asks(row, [{ id: 'size', header: 'Size', question: 'Which size?', options: [{ label: 'Small' }] }], {}, messages);
+  const db = database();
+  const d = await dusk(t3, db, { t3EnvironmentId: t3.id, flowFile: db + '.json' });
+  await check(d, row.id);
+  expect(d.store.listComms()).toEqual([]);
+  name(d, row.id);
+  await vi.waitFor(() => expect(d.store.listComms()).toHaveLength(1));
+  expect(open(d)).toEqual([row.id]);
+  expect(d.store.listCards('open')[0].summary).toContain('Which size?');
+});
+
+it('also takes a thread already listed because the person once wrote there', async () => {
+  const t3 = await anotherMachine();
+  const { row, messages } = byAgent('mcp:draft', draft);
+  t3.hold({ ...row, latestUserAuthoredMessageAt: at(2) }, [...messages, said('more', 'user', 'How far are we?', 2)]);
+  const db = database();
+  const d = await dusk(t3, db, { t3EnvironmentId: t3.id, flowFile: db + '.json' });
+  await d.shows(row.title);
+  await later();
+  expect(d.store.listComms()).toEqual([]);
+  name(d, row.id);
+  await vi.waitFor(() => expect(d.store.listComms()).toHaveLength(1));
+});
+
+it('needs no extra reads for an agent’s thread without a list', async () => {
+  const t3 = await anotherMachine();
+  const { row, messages } = byAgent('mcp:shop', plain);
+  t3.hold(row, messages);
+  t3.hold(listed('welcome', 'Welcome'), []);
+  const d = await dusk(t3, database(), { t3EnvironmentId: t3.id });
+  await d.shows('Welcome');
+  await later();
+  expect(t3.state.reads).toEqual(['welcome']);
+  expect(open(d)).toEqual([]);
+  expect(d.store.getMeta('flow_threads')).toBeNull();
+});
+
+it('keeps the last thread of a long list within the history reader’s reach', async () => {
+  const history = ownHistory();
+  const { row, messages } = byAgent('mcp:last', NEEDS('Choose the table'));
+  history.hold(row, messages);
+  const other = byAgent('mcp:unnamed', NEEDS('Choose the lamp'));
+  history.hold(other.row, other.messages);
+  const db = database();
+  const d = await dusk(null, db, { ...history.config, flowFile: db + '.json' });
+  const ids = Array.from({ length: 2500 }, (_, i) => 'mcp:thread-' + 'a'.repeat(50) + i);
+  name(d, ...ids, row.id);
+  await check(d, row.id);
+});
