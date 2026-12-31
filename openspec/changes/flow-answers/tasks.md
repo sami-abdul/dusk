@@ -4,8 +4,8 @@
 
 ## 1. Keep answers
 
-- [ ] 1.1 Check presses and form messages with shared Flow rules.
-- [ ] 1.2 Store, undo, order and retry answers and test restarts, expiry and competing servers.
+- [x] 1.1 Check presses and form messages with shared Flow rules.
+- [x] 1.2 Store, undo, order and retry answers and test restarts, expiry and competing servers.
 
 ## 2. Deliver and verify
 
