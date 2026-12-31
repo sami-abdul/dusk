@@ -13,12 +13,11 @@ import { ToggleSwitch } from '@/components/settings/ToggleSwitch';
 import { PanelEdge, usePanelWidth } from '@/components/workstreams/PanelEdge';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { fullMoment } from '@/lib/comms-words';
-import { readCardDraft } from '@/lib/draft-store';
-import { draftNote, flowDraftKey, useFlowAnswers } from '@/lib/flow-sending';
+import { useDraftNote, useFlowAnswers, writeNote } from '@/lib/flow-sending';
 import { isTypingTarget } from '@/lib/key-scope';
 import { cn } from '@/lib/utils';
 import { PANEL_COLUMN } from '@/lib/work-panel-width';
-import { FlowCard, type FlowCardOwn } from './FlowCard';
+import { FlowCard, useKept, type FlowCardOwn } from './FlowCard';
 import { Dropped, Legend, Piece, rowKey, useStacksSteps } from './FlowParts';
 import { useFlowList, type ShownList } from './useFlowList';
 import './flow.css';
@@ -60,7 +59,7 @@ const pick = {
     line: `${product}?`, key: `${product}?:${state}`, of: (list) => list.points.filter((point) => point.product === product && point.step === null && point.state === state),
   }),
   group: (group: string, gaveUpOnly: boolean): Open => ({
-    line: `group:${group}`, key: `group:${group}`, of: (list) => (list.groups.find(({ id }) => id === group)?.changes ?? []).filter((change) => !gaveUpOnly || hasGivenUp(change)),
+    line: `group:${group}`, key: `group:${group}${gaveUpOnly ? ':gave-up' : ''}`, of: (list) => (list.groups.find(({ id }) => id === group)?.changes ?? []).filter((change) => !gaveUpOnly || hasGivenUp(change)),
   }),
 };
 
@@ -209,11 +208,8 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
     if (chosen) requestAnimationFrame(() => scroll.current?.querySelector<HTMLElement>(`[data-flow-entry="${CSS.escape(chosen)}"]`)?.focus({ preventScroll: true }));
   }, [chosen]);
   const found = chosen === null ? undefined : find(list, chosen);
-  // An entry can leave the list while somebody types for it. Its card stays then, and says so
-  const before = useRef<{ key: string; entry: Entry; list: PlacedList } | null>(null);
-  useEffect(() => { before.current = chosen !== null && found ? { key: chosen, entry: found, list } : chosen === null ? null : before.current; }, [chosen, found, list]);
-  const kept = !found && before.current?.key === chosen && draftNote(readCardDraft(flowDraftKey(keyOf(before.current!.entry)))) ? before.current : null;
-  const entry = found ?? kept?.entry;
+  const shown = useKept(chosen, found, list);
+  const entry = shown?.entry;
   useEffect(() => { if (chosen !== null && !entry) setChosen(null); }, [chosen, entry]);
   const covers = phone && entry !== undefined;
   useEffect(() => {
@@ -254,9 +250,14 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
     sought.current = null;
     row?.scrollIntoView({ block: 'center' });
   });
+  /** The question whose words came back, where no card has a field with them any more. */
+  const [lost, setLost] = useState<string | null>(null);
+  const lostWords = useDraftNote(lost ?? '');
   useEffect(() => {
-    const entry = wanted && find(list, wanted.key);
+    if (!wanted) return;
+    const entry = find(list, wanted.key);
     if (entry) show(entry, true);
+    setLost(entry && keyOf(entry) === wanted.key ? null : wanted.key);
   }, [wanted]);
 
   /** The question after this one opens, also from the top of the list when it was the last. */
@@ -438,7 +439,7 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
   );
 
   const panel = entry && (
-    <FlowCard key={chosen} entry={entry} list={kept?.list ?? list} isGone={kept !== null} answer={answerOf(entry)} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} takesFocus={takesFocus}
+    <FlowCard key={chosen} {...shown!} answer={answerOf(entry)} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} takesFocus={takesFocus}
       onClose={close} onAnswered={() => goOn(entry)} />
   );
   const tabs = views.length > 1 && (
@@ -472,6 +473,13 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
       <div className="relative flex min-h-0 flex-1">
         <div ref={scroll} className="flow-scroll" data-flow-scroll>
           {failure}
+          {lost && lostWords && (
+            <div role="status" className="flow-notice">
+              <b>This question is not in the list any more.</b> What you typed for it:
+              <p className="flow-given-words">“{lostWords.trim()}”</p>
+              <Button type="button" size="compact" variant="secondary" className="mt-2" onClick={() => writeNote(lost, '')}>Delete</Button>
+            </div>
+          )}
           <div className="flow-top" data-view={view}>
             {says ?? <p className="flow-says">The list has nothing in it.</p>}
             {view === 'changes' ? gaveUp > 0 && (

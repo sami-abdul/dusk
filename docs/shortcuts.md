@@ -8,6 +8,7 @@ Press `?` in the app for the same list. There it leaves out what does nothing on
 |---|---|
 | `⌘K` | Search, and go to any place |
 | `1` `2` `3` `4` `5` | Needs you, Workstreams, Comms, Health, Settings |
+| `6` | Flow, while there is a list for it |
 | `T` | Talk to the maintenance agent |
 | `?` | Show or hide this list |
 | `Esc` | Close a dialog, or leave Select mode |

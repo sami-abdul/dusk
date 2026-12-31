@@ -823,7 +823,7 @@ export function App() {
     return () => navigator.serviceWorker.removeEventListener('message', onMessage);
   }, [uncover]);
 
-  // Global shortcuts outside inputs: Cmd+K palette, ? shortcuts guide, Z undo, T chat, and 1-5 view switching
+  // Global shortcuts outside inputs: Cmd+K palette, ? shortcuts guide, Z undo, T chat, and 1-6 view switching
   useEffect(() => {
     ensureShortcutGuardInstalled();
     const onKey = (e: KeyboardEvent) => {
@@ -888,6 +888,10 @@ export function App() {
       } else if (e.key === '5') {
         e.preventDefault();
         setView('settings');
+      } else if (e.key === '6' && isFlowThere) {
+        // The last one, so that no other key changes its meaning when a list comes or goes
+        e.preventDefault();
+        setView('flow');
       }
     };
     window.addEventListener('keydown', onKey);
@@ -895,6 +899,7 @@ export function App() {
   }, [
     authRequired,
     snapshot,
+    isFlowThere,
     view,
     inboxBusy,
     commsBusy,
@@ -1628,6 +1633,7 @@ export function App() {
                     onClose={() => setPaletteOpen(false)}
                     snapshot={snapshot}
                     workspaceFilter={workspaceFilter}
+                    hasFlow={isFlowThere}
                     onNavigate={setView}
                     onSelectCard={handleJumpToCard}
                     onSelectWorkstream={handleJumpToThread}
@@ -1744,6 +1750,7 @@ export function App() {
                 >
                   <ShortcutsModal
                     open={shortcutsOpen}
+                    hasFlow={isFlowThere}
                     card={view === 'inbox' ? snapshot.cards.find(({ id }) => id === selectedCardId) : null}
                     onClose={() => setShortcutsOpen(false)}
                   />

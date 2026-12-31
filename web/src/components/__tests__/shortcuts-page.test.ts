@@ -27,7 +27,10 @@ it('the list leaves out the keys that do nothing on the open card', () => {
   const queue = 'Queue: J ↓, K ↑, E, P, X, Z';
   const questions = 'Questions: 1 … 9, D, O, H, ⇧D, ⌘↵';
   const reply = 'Reply: R /, ↵, ⇧↵, ↑, Esc, Hold Space';
-  expect(shortcutsFor(null)).toBe(SHORTCUT_GROUPS);
+  expect(shortcutsFor(null, true)).toEqual(SHORTCUT_GROUPS);
+  const anywhere = (hasFlow: boolean) => shortcutsFor(null, hasFlow)[0]!.items.map(({ keys }) => keys.join(' '));
+  expect(anywhere(true)).toEqual(['⌘K', '1 2 3 4 5', '6', 'T', '?', 'Esc']);
+  expect(anywhere(false)).toEqual(['⌘K', '1 2 3 4 5', 'T', '?', 'Esc']);
   expect(keysOn({})).toEqual([queue, questions, reply]);
   // Below a draft there is no question to decide.
   expect(keysOn({ kind: 'outbound_draft' })).toEqual([queue, reply]);

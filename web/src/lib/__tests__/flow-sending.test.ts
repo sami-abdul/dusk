@@ -128,26 +128,28 @@ describe('an answer from Flow', () => {
     expect(opened).toEqual([KEY]);
   });
 
-  it('waits for a server that has only just started and has no list yet', async () => {
+  it('does not say that nothing was sent when it is signed out after a try that may have arrived', async () => {
     const page = await loadWindow();
-    onAnswer = says(404, { error: 'Flow has no list yet.' });
+    page.writeNote(KEY, press.words);
+    onAnswer = silent;
     page.sendAnswer(press);
+    await later(500);
+    onAnswer = says(401, { error: 'Not signed in' });
     await later(3000);
     expect(toast.error).not.toHaveBeenCalled();
+    expect(page.box()).toBe('');
     onAnswer = says(200, { taken: true });
-    await later(2000);
-    expect(new Set(answersSent().map(({ body }) => body.id)).size).toBe(1);
     await later(60_000);
     expect(toast.error).not.toHaveBeenCalled();
     expect(undone()).toEqual([]);
   });
 
-  it('gives the words back when the server never has a list', async () => {
+  it('gives the words back at once when the server has no list any more', async () => {
     const page = await loadWindow();
     page.writeNote(KEY, press.words);
     onAnswer = says(404, { error: 'Flow has no list yet.' });
     page.sendAnswer(press);
-    await later(20_000);
+    await later(100);
     expect(toast.error).toHaveBeenCalledExactlyOnceWith('Nothing was sent', expect.objectContaining({ description: 'Flow has no list yet.' }));
     expect(page.box()).toBe(press.words);
   });
@@ -179,17 +181,17 @@ describe('Undo', () => {
     expect(page.box()).toBe('');
   });
 
-  it('does not take an answer for undone while the server has no list, since it may still hold the answer', async () => {
+  it('goes away with its notice as soon as the answer is out, also while a pointer rests on it', async () => {
     const page = await loadWindow();
     page.sendAnswer(press);
     await later(100);
-    onUndo = says(404, { error: 'Flow has no list yet.' });
-    toast.success.mock.calls[0][1].action.onAction();
-    await later(3000);
-    expect(page.box()).toBe('');
-    onUndo = says(200, { fate: 'undone' });
-    await later(2000);
-    expect(page.box()).toBe(press.words);
+    const id = answersSent()[0].body.id;
+    page.hears(kept(id, 'waiting'));
+    expect(toast.dismiss).not.toHaveBeenCalled();
+    page.hears(kept(id, 'going'));
+    expect(toast.dismiss).toHaveBeenCalledExactlyOnceWith(`flow:${id}`);
+    page.hears(kept(id, 'sent'));
+    expect(toast.dismiss).toHaveBeenCalledOnce();
   });
 });
 
@@ -248,5 +250,33 @@ describe('an answer that did not get through', () => {
     Object.assign(document, { hidden: false });
     document.dispatchEvent(new Event('visibilitychange'));
     expect(toast.error).toHaveBeenCalledOnce();
+  });
+
+  // The server shows no answer to a question that has changed since
+  it('brings its words back also when its question changed before it went out', async () => {
+    const page = await loadWindow();
+    page.writeNote(KEY, press.words);
+    page.sendAnswer(press);
+    await later(100);
+    page.hears(kept(answersSent()[0].body.id, 'waiting'));
+    onUndo = says(200, { fate: 'back' });
+    page.hears();
+    await later(35_000);
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('Your answer did not get through', expect.objectContaining({ description: 'This has changed since. Look at it again.' }));
+    expect(page.box()).toBe(press.words);
+    expect(page.now()).toBeUndefined();
+    await later(60_000);
+    expect(undone()).toHaveLength(1);
+  });
+
+  it('is not looked for when it went out and its question is over', async () => {
+    const page = await loadWindow();
+    page.sendAnswer(press);
+    await later(100);
+    page.hears(kept(answersSent()[0].body.id, 'sent'));
+    page.hears();
+    await later(60_000);
+    expect(undone()).toEqual([]);
+    expect(toast.success).toHaveBeenCalledOnce();
   });
 });

@@ -2556,6 +2556,11 @@ async function main() {
         await cdp.click(row('cart-12'), 'the point with a question');
         await until(`Boolean(document.querySelector('[data-flow-card="cart-12"] [data-flow-answer="Both"]'))`, 'its card with the answers');
       };
+      /** A card takes no press in its first moment, because that may be the second one of a double click. */
+      const answer = async (label) => {
+        await sleep(800);
+        await cdp.click(`[data-flow-answer="${label}"]`, `the answer ${label}`);
+      };
 
       await section('Flow shows the list, and keeps what is open and typed when a new one comes', async () => {
         await flowAt({ width: 1440, height: 900 });
@@ -2573,12 +2578,12 @@ async function main() {
       });
 
       await section('an answer from Flow goes out once, and Undo takes it back', async () => {
-        await cdp.click('[data-flow-answer="Both"]', 'the answer');
+        await answer('Both');
         await until(`document.querySelector(${q(row('cart-12'))})?.innerText.includes('Answered')`, 'the row says so at once');
         await cdp.clickText('Undo');
         await until(`Boolean(document.querySelector('[data-flow-card="cart-12"] [data-flow-answer="Both"]')) && ${boxHas('Send a copy.')}`, 'Undo leads back to the question with the words');
         equal(await js(`document.querySelector(${q(row('cart-12'))}).innerText.includes('Answered')`), false, 'the row waits again');
-        await cdp.click('[data-flow-answer="Both"]', 'the answer again');
+        await answer('Both');
         const sent = () => shop.sentMessages().filter(({ text }) => text.includes('Whose address is on the bill?'));
         for (let i = 0; i < 200 && sent().length === 0; i += 1) await sleep(50);
         equal(sent().map(({ threadId }) => threadId), ['thread-e2e-1'], 'it went to its thread once');
@@ -2591,6 +2596,55 @@ async function main() {
         equal(await js(`performance.getEntriesByType('resource').filter(({ name }) => /history|conversation|timeline/i.test(name) && name.includes('/api/')).map(({ name }) => name)`), [], 'nothing asks T3 for a conversation');
       });
 
+      await section('a double click answers one question of Flow, and Undo goes away with the answer', async () => {
+        await flowAt({ width: 1440, height: 900 });
+        const before = answers().length;
+        // Two standard questions, one after the other, with the same buttons
+        writeList((list) => ({ ...list, points: list.points.map((point) => (['cart-14', 'cart-17'].includes(point.id) ? { ...point, why: { reason: 'Tests are red' } } : point)) }));
+        await shop.sync.flow.start(false);
+        await openStuck('cart');
+        await cdp.click(row('cart-14'), 'the first of the two');
+        await until(`Boolean(document.querySelector('[data-flow-card="cart-14"] [data-flow-answer="Repair and test again"]'))`, 'its standard question');
+        await sleep(800);
+        const at = await js(`(() => { const r = document.querySelector('[data-flow-answer="Repair and test again"]').getBoundingClientRect(); return { x: r.left + 20, y: r.top + r.height / 2 }; })()`);
+        for (const clickCount of [1, 2]) {
+          for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount });
+          await sleep(100);
+        }
+        await until(`Boolean(document.querySelector('[data-flow-card="cart-17"] [data-flow-answer="Repair and test again"]'))`, 'the next question stands there');
+        const spot = await js(`Boolean(document.elementFromPoint(${at.x}, ${at.y})?.closest('[data-flow-answer="Repair and test again"]'))`);
+        check(spot, 'its button is under the pointer');
+        // The pointer rests on the notice, whose time stands still by that
+        const undo = `[...document.querySelectorAll('button')].find((one) => one.innerText.trim() === 'Undo')`;
+        await until(`Boolean(${undo})`, 'the notice offers Undo');
+        const over = await js(`(() => { const r = ${undo}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...over });
+        const sent = () => shop.sentMessages().filter(({ text }) => text.includes('Repair and test again'));
+        for (let i = 0; i < 200 && sent().length === 0; i += 1) await sleep(50);
+        await until(`!${undo}`, 'Undo went away with the answer');
+        equal(sent().length, 1, 'one message went out');
+        equal(answers().slice(before).map(({ entry, answer }) => [entry, answer]), [['cart-14', 'Repair and test again']], 'and one request');
+      });
+
+      await section('Flow shows the words again whose question has left the list', async () => {
+        await flowAt({ width: 1440, height: 900 });
+        await openStuck('pay');
+        await cdp.click(row('pay-4'), 'a point with a question');
+        await until(`Boolean(document.querySelector(${q(field)}))`, 'its field');
+        await focusOn(field);
+        await cdp.send('Input.insertText', { text: 'Ask Dana Reyes first.' });
+        await answer('100');
+        writeList((list) => ({ ...list, points: list.points.filter(({ id }) => id !== 'pay-4') }));
+        await shop.sync.flow.start(false);
+        await until(`!document.querySelector(${q(row('pay-4'))})`, 'the point is gone');
+        await cdp.clickText('Undo');
+        await until(`document.querySelector('.flow-notice')?.innerText.includes('Ask Dana Reyes first.')`, 'the words stand on the page');
+        await cdp.clickText('Delete', '.flow-notice');
+        await until(`!document.querySelector('.flow-notice')`, 'and go when the person is done with them');
+        writeList();
+        await shop.sync.flow.start(false);
+      });
+
       await section('Flow works with the keyboard alone', async () => {
         await flowAt({ width: 1100, height: 760 });
         await focusOn('[data-flow-line="part:pay"] [data-state="stuck"]');
@@ -2601,6 +2655,10 @@ async function main() {
         await until(`Boolean(document.activeElement?.closest('[data-flow-card="pay-4"]'))`, 'the card has the keyboard');
         await cdp.press('Escape');
         await until(`document.activeElement === document.querySelector(${q(row('pay-4'))})`, 'Escape leads back to the row');
+        await cdp.press('4');
+        await until(`!document.querySelector('[data-flow-page]')`, 'another page');
+        await cdp.press('6');
+        await until(`Boolean(document.querySelector('[data-flow-page]'))`, 'key 6 leads back to Flow');
       });
 
       await section('seven steps with long names fit everywhere', async () => {

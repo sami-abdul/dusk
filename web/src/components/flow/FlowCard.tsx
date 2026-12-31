@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { REPLY_MAX_CHARS, type DashboardSnapshot, type FlowAnswer, type FlowQuestion, type InboxCard } from '@dusk/shared';
 import {
   LEGEND_WORDS, LONG_TEXT, STATE_MEANS, answerStands, forWords, hasGivenUp, isPoint, isWholeAsk, keyOf, linkWords, namedIn, numberOf, onTheWay, placeOf, questionOf,
@@ -9,10 +9,12 @@ import { ArrowLeft, ArrowUpRight, CornerDownRight, GitPullRequest, X } from 'luc
 import { Button } from '@/components/comms/controls';
 import { PromptComposer, type ComposerReply, type PromptComposerHandle } from '@/components/composer/PromptComposer';
 import { Recommended, RowButton } from '@/components/decision/RowButton';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
+import { useSettled } from '@/hooks/useSettled';
 import { fullMoment } from '@/lib/comms-words';
 import { useWordsToCome } from '@/lib/dictation';
-import { readCardDraft, subscribeCardDrafts } from '@/lib/draft-store';
-import { draftNote, flowCardId, flowDraftKey, sendAnswer, takeBack, writeNote } from '@/lib/flow-sending';
+import { readCardDraft } from '@/lib/draft-store';
+import { draftNote, flowCardId, flowDraftKey, sendAnswer, takeBack, useDraftNote, writeNote } from '@/lib/flow-sending';
 import { isTypingTarget } from '@/lib/key-scope';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { cn } from '@/lib/utils';
@@ -30,10 +32,7 @@ const nothing = () => undefined;
 
 /** What is typed for a question, in every window, and how it goes out. */
 function useFlowReply(key: string, send: (answer?: string) => boolean): ComposerReply {
-  const place = flowDraftKey(key);
-  const read = () => readCardDraft(place);
-  const raw = useSyncExternalStore(subscribeCardDrafts, read, read);
-  const note = useMemo(() => draftNote(raw), [raw]);
+  const note = useDraftNote(key);
   return {
     place: flowCardId(key), note, setNote: (words) => writeNote(key, words), hasNote: note.trim() !== '', open: true, maxChars: REPLY_MAX_CHARS, submit: () => send(),
     files: [], uploads: {}, setFiles: nothing, addFiles: nothing, retryUpload: nothing, askChangedLine: null, lane: null, setLane: nothing, history: [],
@@ -47,6 +46,15 @@ const cardOf = (entry: Entry): InboxCard => ({
   defaultDeadlinePkt: null, reversibleDefault: false, sourceRef: null, sender: null, channel: null, buriedTurns: 0, askMessageId: null, askCreatedAt: '', snoozedUntil: null,
   resolvedAt: null, resolutionNote: null, appliedRuleIds: [], updatedAt: '',
 });
+
+/** The entry of an open card. One can leave the list while somebody types for it. Its card stays then with the list it was in, and says so. */
+export function useKept(key: string | null, found: Entry | undefined, list: PlacedList): { entry: Entry; list: PlacedList; isGone: boolean } | null {
+  const before = useRef<{ key: string; entry: Entry; list: PlacedList } | null>(null);
+  useEffect(() => { before.current = key !== null && found ? { key, entry: found, list } : key === null ? null : before.current; }, [key, found, list]);
+  if (found) return { entry: found, list, isGone: false };
+  const last = before.current;
+  return key !== null && last?.key === key && draftNote(readCardDraft(flowDraftKey(keyOf(last.entry)))) ? { ...last, isGone: true } : null;
+}
 
 /** How many days ago, by the calendar. An answer that does not stand any more is a day old at least. */
 export function daysAgo(at: string, nowMs: number): string {
@@ -109,8 +117,7 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
 
   /** One of the points that the question names. It lies over this card, which stays as it is, with what was typed. */
   const [seenId, setSeen] = useState<string | null>(null);
-  const found = seenId === null ? undefined : list.entries.get(seenId);
-  const seen = found && isPoint(found) ? found : null;
+  const seen = useKept(seenId, seenId === null ? undefined : list.entries.get(seenId), list);
   const pressed = useRef<HTMLElement | null>(null);
   const goBack = () => { setSeen(null); requestAnimationFrame(() => pressed.current?.focus({ preventScroll: true })); };
   useEffect(() => {
@@ -124,15 +131,27 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
     return () => window.removeEventListener('keydown', onKey, true);
   }, [within, seen, onClose]);
 
+  // On a phone the back gesture leads to the question first, and not past it to the list
+  useBackLayer(BACK.about, phone && within, onClose);
+
+  const stands = Boolean(answer && answerStands(answer, nowMs));
+  const isOpen = !stands && thread !== null && !isGone;
+  // The next question opens in the place of this one, often with the same buttons
+  const settled = useSettled(isOpen);
   const speaks = useWordsToCome(card.id);
   const send = (label?: string): boolean => {
+    if (!settled()) return false;
     if (speaks) {
       toast.warning('Your words are still being written down', { description: 'Nothing was sent. Answer again in a moment.' });
       return true;
     }
     // As it stands in the box now. The last letter may not be drawn yet
     const words = draftNote(readCardDraft(flowDraftKey(key))).trim();
-    if (words.length > REPLY_MAX_CHARS || (label === undefined && !words)) return false;
+    if (words.length > REPLY_MAX_CHARS) {
+      toast.warning('Message is too long', { description: `Shorten your message to ${REPLY_MAX_CHARS.toLocaleString()} characters or fewer (currently ${words.length.toLocaleString()}).` });
+      return false;
+    }
+    if (label === undefined && !words) return false;
     const reason = entry.why?.reason;
     sendAnswer({ ...(entry.ask ? { ask: entry.ask.id } : { entry: entry.id, ...(reason && { reason }) }), ...(label !== undefined && { answer: label }), ...(words && { words }) });
     onAnswered();
@@ -140,8 +159,6 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
   };
   const reply = useFlowReply(key, send);
 
-  const stands = Boolean(answer && answerStands(answer, nowMs));
-  const isOpen = !stands && thread !== null && !isGone;
   const product = isPoint(entry) ? list.products.find(({ id }) => id === entry.product) : undefined;
   const isStuck = isPoint(entry) && entry.state === 'stuck';
   /** What the list says of it. A reason without words of its own says no more than the state, unless it is stuck. */
@@ -279,7 +296,7 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
       </div>
       {seen && (
         <div className="absolute inset-0 z-10 flex flex-col bg-[var(--surface)]">
-          <FlowCard key={seen.id} entry={seen} list={list} answer={answerOf(seen)} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} within takesFocus back="Back to the question" onClose={goBack} onAnswered={goBack} />
+          <FlowCard key={seen.entry.id} {...seen} answer={answerOf(seen.entry)} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} within takesFocus back="Back to the question" onClose={goBack} onAnswered={goBack} />
         </div>
       )}
     </div>

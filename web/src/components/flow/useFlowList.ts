@@ -35,6 +35,11 @@ export function useFlowList(rev: string): { shown: ShownList | null; failed: str
   }, []);
   useEffect(() => {
     if (last?.rev !== rev) read();
+    else {
+      // The list here is the newest again, so a reading that failed or was given up in between says nothing any more
+      setLoading(false);
+      setFailed(null);
+    }
     return () => asked.current?.abort();
   }, [rev, read]);
   useAgainWhenBack(failed !== null, read);
