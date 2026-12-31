@@ -2801,6 +2801,53 @@ async function main() {
         equal(await count(line), 0, 'this browser does not, also after it loads again');
       });
 
+      await section('the box about an answer that came back has no notice on top of it', async () => {
+        await bring();
+        await flowAt({ width: 1024, height: 677 });
+        const box = `document.querySelector('[data-flow-card="orders-23"] .flow-notice[data-bad]')?.innerText.includes('Harbour Lane pays half.')`;
+        const notice = `document.querySelector('[data-slot="toast-region"]')?.innerText.includes('did not get through')`;
+        await openStuck('orders');
+        await cdp.click(row('orders-23'), 'a point with a question');
+        await until(`Boolean(document.querySelector(${q(field)}))`, 'its field');
+        await focusOn(field);
+        await cdp.send('Input.insertText', { text: 'Harbour Lane pays half.' });
+        await answer('The buyer');
+        // The agent suggests something else by now, so the answer comes back while its card is open
+        if (!(await js(`Boolean(document.querySelector('[data-flow-card="orders-23"]'))`))) await cdp.click(row('orders-23'), 'the point again');
+        const changed = withPoint('orders-23', (point) => ({ ...point, ask: { ...point.ask, advice: 'The buyer, for every return.' } }));
+        await bring(changed);
+        for (let i = 0; i < 200 && !(await js(box)); i += 1) await sleep(50);
+        check(await js(box), 'the open card says what became of the answer');
+        await sleep(600);
+        check(!(await js(notice)), 'and no notice lies over it');
+
+        // Whoever has another page open gets the notice, until they open the question. It stands for 12 seconds, so a
+        // machine that needs most of them to open the card shows nothing, and starts again
+        let boxAt = 0;
+        let stood = Infinity;
+        for (let tries = 0; tries < 3 && stood > 8000; tries += 1) {
+          await browser.navigate(`${shop.baseUrl}/api/health`);
+          const id = await js(`fetch('/api/snapshot').then((r) => r.json()).then(({ flow }) => {
+            const { id } = flow.answers.find(({ ask }) => ask === 'ask-14');
+            const told = JSON.parse(localStorage.getItem('ci.flow.told') ?? '{}');
+            delete told[id];
+            localStorage.setItem('ci.flow.told', JSON.stringify(told));
+            return id;
+          })`);
+          await browser.navigate(`${shop.baseUrl}/?view=flow`);
+          await until(notice, 'the notice on the page of Flow');
+          const toldAt = await js(`JSON.parse(localStorage.getItem('ci.flow.told'))[${q(id)}]`);
+          await openStuck('orders');
+          await cdp.click(row('orders-23'), 'the point with the box');
+          await until(box, 'the box');
+          boxAt = Date.now();
+          stood = boxAt - toldAt;
+        }
+        check(stood <= 8000, `the card opens while the notice has time left, after ${stood} ms`);
+        await until(`!(${notice})`, 'the notice goes away once the box is there');
+        check(Date.now() - boxAt < 4000, 'and not only because its time was up');
+      });
+
       await section('words for a question of Flow that is gone have a line that leads to them', async () => {
         await bring();
         await flowAt({ width: 1440, height: 900 });

@@ -18,7 +18,15 @@ A few settings are in files outside Dusk's folder, so an update never touches th
 
 Dusk looks for each file in `~/.config/command-inbox/` first and in `~/.config/dusk/` second. The first folder that has the file wins. `COMMAND_INBOX_CONFIG` names a settings file of your own instead, for a Dusk that you start in a terminal.
 
-`workspaces.json` is one JSON object, and each setting below is one entry in it. After a change, start Dusk again:
+After a fresh install the folder and `workspaces.json` may not exist yet. This makes the folder and leaves one that exists as it is:
+
+```bash
+mkdir -p ~/.config/command-inbox
+```
+
+`nano ~/.config/command-inbox/workspaces.json` opens the file in the terminal, or a new one. `Ctrl+O` and then Enter saves it, and `Ctrl+X` leaves. If yours is in `~/.config/dusk/`, open that one instead, because a new file in `command-inbox` would hide it.
+
+`workspaces.json` is one JSON object, and each setting below is one entry in it. If you create the file, begin it with `{` and end it with `}`. After a change, start Dusk again:
 
 ```bash
 sh ~/dusk/scripts/keep-running.sh start

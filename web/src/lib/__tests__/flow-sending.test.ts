@@ -15,7 +15,7 @@ const says = (status: number, body: object) => async () => new Response(JSON.str
 const silent = () => Promise.reject(new TypeError('Failed to fetch'));
 const answersSent = () => calls.filter(({ url }) => url === '/api/flow/answers');
 const undone = () => calls.filter(({ url }) => url === '/api/flow/answers/undo');
-let toast: Record<'success' | 'error' | 'warning' | 'dismiss', ReturnType<typeof vi.fn>>;
+let toast: Record<'success' | 'error' | 'warning' | 'dismiss' | 'toasts', ReturnType<typeof vi.fn>>;
 let opened: (readonly string[])[];
 
 /** A page load, or another window: what it knows is only what the browser keeps. */
@@ -40,7 +40,7 @@ beforeEach(() => {
   vi.useFakeTimers({ now: Date.parse('2027-03-02T10:00:00Z') });
   installSessionStorage();
   vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }));
-  toast = { success: vi.fn(), error: vi.fn(), warning: vi.fn(), dismiss: vi.fn() };
+  toast = { success: vi.fn(), error: vi.fn(), warning: vi.fn(), dismiss: vi.fn(), toasts: vi.fn(() => []) };
   calls = [];
   opened = [];
   onAnswer = says(200, { taken: true });
@@ -398,6 +398,91 @@ describe('an answer that did not get through', () => {
     page.hears(...ids.map((id, at) => kept(id, 'back', { ask: `ask-${at + 1}` })));
     expect(toast.dismiss.mock.calls).toEqual(ids.map((id) => [`flow:${id}`]));
     expect(toast.error).toHaveBeenCalledExactlyOnceWith('2 of your answers did not get through', expect.anything());
+  });
+
+  describe('and has its box in this window', () => {
+    /** What the browser says of each box, by the box. */
+    let sight: Map<Element, (isIntersecting: boolean) => void>;
+    beforeEach(() => {
+      sight = new Map();
+      vi.stubGlobal('IntersectionObserver', class {
+        constructor(private readonly tell: (entries: { isIntersecting: boolean }[]) => void) {}
+        observe(box: Element) { sight.set(box, (isIntersecting) => this.tell([{ isIntersecting }])); }
+        disconnect() {}
+      });
+    });
+    const newBox = () => ({}) as Element;
+
+    it('has no notice there, whether the box or the notice came first', async () => {
+      const page = await loadWindow();
+      const box = newBox();
+      // The card is drawn before the notice is raised, and the browser says a moment later that it is in sight
+      const close = page.watchBox('gone', box);
+      page.hears(back());
+      expect(toast.error).not.toHaveBeenCalled();
+      sight.get(box)!(true);
+      await later(60_000);
+      close();
+      await later(60_000);
+      expect(toast.error).not.toHaveBeenCalled();
+
+      page.hears(back(), kept('second', 'back', { ask: 'ask-2' }));
+      expect(toast.error).toHaveBeenCalledOnce();
+      toast.dismiss.mockClear();
+      const opens = newBox();
+      page.watchBox('second', opens);
+      expect(toast.dismiss).not.toHaveBeenCalled();
+      sight.get(opens)!(true);
+      expect(toast.dismiss.mock.calls).toEqual([['flow:second']]);
+    });
+
+    it('has the notice in another window, and here when nobody can see the box', async () => {
+      const [one, other] = [await loadWindow(), await loadWindow()];
+      const box = newBox();
+      one.watchBox('gone', box);
+      sight.get(box)!(true);
+      one.hears(back());
+      expect(toast.error).not.toHaveBeenCalled();
+      other.hears(back());
+      expect(toast.error).toHaveBeenCalledOnce();
+
+      const far = newBox();
+      one.watchBox('second', far);
+      one.hears(kept('second', 'back', { ask: 'ask-2' }));
+      expect(toast.error).toHaveBeenCalledOnce();
+      sight.get(far)!(false);
+      expect(toast.error).toHaveBeenCalledTimes(2);
+    });
+
+    it('leaves a notice about the others', async () => {
+      const page = await loadWindow();
+      page.hears(...[1, 2, 3].map((at) => kept(`gone-${at}`, 'back', { ask: `ask-${at}` })));
+      toast.toasts.mockReturnValue([{ id: 'flow:back' }]);
+      const [first, second] = [newBox(), newBox()];
+      page.watchBox('gone-1', first);
+      sight.get(first)!(true);
+      expect(toast.error).toHaveBeenLastCalledWith('2 of your answers did not get through', expect.objectContaining({ id: 'flow:back' }));
+      expect(toast.dismiss).not.toHaveBeenCalledWith('flow:back');
+      page.watchBox('gone-2', second);
+      sight.get(second)!(true);
+      expect(toast.dismiss).toHaveBeenLastCalledWith('flow:back');
+      expect(toast.error).toHaveBeenLastCalledWith('Your answer did not get through', expect.objectContaining({ id: 'flow:gone-3' }));
+    });
+
+    it('leaves the notice about several also after one more came back alone', async () => {
+      const page = await loadWindow();
+      const [first, second, third] = [1, 2, 3].map((at) => kept(`gone-${at}`, 'back', { ask: `ask-${at}` }));
+      page.hears(first, second);
+      page.hears(first, second, third);
+      expect(toast.error.mock.calls.map(([, { id }]) => id)).toEqual(['flow:back', 'flow:gone-3']);
+      toast.toasts.mockReturnValue([{ id: 'flow:back' }, { id: 'flow:gone-3' }]);
+      toast.dismiss.mockClear();
+      const box = newBox();
+      page.watchBox('gone-1', box);
+      sight.get(box)!(true);
+      expect(toast.dismiss.mock.calls).toEqual([['flow:gone-1'], ['flow:back']]);
+      expect(toast.error).toHaveBeenLastCalledWith('Your answer did not get through', expect.objectContaining({ id: 'flow:gone-2' }));
+    });
   });
 
   it('is not looked for when it went out and its question is over', async () => {
