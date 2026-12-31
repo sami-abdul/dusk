@@ -261,17 +261,23 @@ export const answersWords = ({ ask }: Entry): string => ask?.answers.map(({ labe
 /** What is longer than this hides what it says. A title then stands in full at the end of the card, and a question has what it asks on top. */
 export const LONG_TEXT = 160;
 
-/** The number of a point, unless its title begins with it already. A title such as "30 days to pay" does not begin with the number 3. */
-export const numberOf = ({ number, title }: Entry): string | undefined =>
-  (number && !(title.startsWith(number) && !/^\.?[\p{L}\p{N}]/u.test(title.slice(number.length))) ? number : undefined);
+/** The number of a point, unless its title begins with it already. A title such as "3 days to pay" does not begin with the number 3. */
+export function numberOf({ number, title }: Entry): string | undefined {
+  if (!number || !title.startsWith(number)) return number;
+  const after = title.slice(number.length);
+  return (/^\d+$/.test(number) ? /^[.):]\s/.test(after) : !/^([.,:]?[\p{L}\p{N}]|[-%])/u.test(after)) ? undefined : number;
+}
 
 /** Of a long question, the first sentence with a question mark stands on its own, and the rest under it in its order. */
 export function askedIn(question: string): { asks: string; rest: string } {
   if (question.length <= LONG_TEXT) return { asks: question, rest: '' };
-  const sentences = question.split(/(?<=[.?!])\s+(?=[\p{Lu}"“])|(?<=[?!])\s+(?=\p{N})/u);
-  const at = sentences.findIndex((one) => one.endsWith('?') && one.length <= LONG_TEXT);
-  if (at < 0) return { asks: question, rest: '' };
-  return { asks: sentences[at], rest: sentences.filter((_, index) => index !== at).join(' ') };
+  // After "Dr." and a letter alone, as in "z. B.", the sentence goes on
+  const asks = question.split(/(?<=[.?!])(?<!(?<!\p{L})(?:\p{L}|Dr|Mr|Mrs|Ms|Prof|St|vs|etc)\.)\s+(?=[\p{Lu}"“])|(?<=[?!])\s+(?=\p{N})|(?<=[.?!])\s*\n\s*/u)
+    .find((one) => one.endsWith('?') && one.length <= LONG_TEXT);
+  if (!asks) return { asks: question, rest: '' };
+  const [before, after] = [question.slice(0, question.indexOf(asks)), question.slice(question.indexOf(asks) + asks.length)];
+  // An empty line on either side stays one
+  return { asks, rest: (/^\s*\n/.test(after) ? before.trimEnd() + after : before + after.trimStart()).trim() };
 }
 
 /** What a question asks and the rest of it. One about a whole part begins with what it asks and then names points, fewer and fewer of them, so
@@ -288,7 +294,7 @@ export const titleOf = (entry: Entry): string => (isWholeAsk(entry) && entry.ofP
     In `text`, more than three in a row are only "…", because the list has them all. */
 export function namedIn(text: string, entry: Entry, { entries }: PlacedList): { text: string; groups: { words: string; points: Point[] }[] } {
   const runs: { from: number; to: number; points: Point[] }[] = [];
-  for (const { 0: found, index } of text.matchAll(/[^\s,;()[\]`"“”]+/g)) {
+  for (const { 0: found, index } of text.matchAll(/[^\s,;()[\]`"“”„'‘’«»*]+/g)) {
     // A word such as "checkout" can be an ID as well, and says nothing of that point
     if (!/\d/.test(found)) continue;
     const id = entries.has(found) ? found : found.replace(/[.:?!]+$/, '');
@@ -301,10 +307,12 @@ export function namedIn(text: string, entry: Entry, { entries }: PlacedList): { 
     } else runs.push({ from: index, to: index + id.length, points: [point] });
   }
   const groups = new Map<string, Set<Point>>();
-  let short = '', at = 0;
+  let short = '', at = 0, words = '';
   for (const { from, to, points } of runs) {
     const before = text.slice(at, from);
-    const words = /:\s*$/.test(before) ? before.trim().slice(0, -1).split(/(?<=[.?!])\s+/).at(-1)!.replace(/^[^\p{L}\p{N}]+/u, '') : '';
+    // The words can name a point themselves. And they hold to the end of their sentence, also behind something that is no point
+    if (/:\s*$/.test(before)) words = text.slice(words ? at : 0, from).trim().slice(0, -1).split(/(?<=[.?!])\s+/).at(-1)!.replace(/^[^\p{L}\p{N}]+/u, '');
+    else if (/[.?!:]\s/.test(text.slice(at && at - 1, from))) words = '';
     groups.set(words, new Set([...(groups.get(words) ?? []), ...points]));
     const cut = points.length > 3;
     // A line never breaks inside an ID such as "cart-12": a sign without width stands behind each hyphen
