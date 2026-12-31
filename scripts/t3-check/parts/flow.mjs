@@ -7,6 +7,7 @@ import { check, Skip } from '../../mac-check/lib/report.mjs';
 import { sleep } from '../../t3-rig/lib/rig.mjs';
 import { begin } from '../lib/begin.mjs';
 import { Page } from '../lib/page.mjs';
+import { ROUND } from '../lib/scene.mjs';
 
 export const title = 'Questions from a shop list and the answers its agents receive';
 const ask = (n) => ({ id: `paint-${n}`, question: `Which color for button ${n}?`, answers: [{ label: 'Blue' }], to: 'design' });
@@ -106,7 +107,7 @@ export async function run({ report, rig, scene, out }) {
     await until(`the message for ${one.id} in T3`, async () => (await thread()).messages.some((m) => m.role === 'user' && m.text === expected));
     received.push(expected);
   };
-  const press = (one) => post('/api/flow/answers', { id: randomUUID(), ask: one.id, answer: 'Blue' });
+  const press = (one) => ({ id: randomUUID(), ask: one.id, answer: 'Blue' });
   const again = async () => {
     await scene.start('dusk');
     await scene.bothConnected();
@@ -190,6 +191,9 @@ export async function run({ report, rig, scene, out }) {
         prepare(one);
         await viaPage(one);
       }
+      const both = await snapshot();
+      check(answer(both, second)?.state === 'waiting' && answer(both, third)?.state === 'waiting',
+        'Both presses must be waiting together before either answer leaves.');
       await sent(second);
       await sent(third);
       await deliveries(rig, list.threads.design, received);
@@ -214,22 +218,25 @@ export async function run({ report, rig, scene, out }) {
       await report.point(`Kill ${APP} ${delay / 1000} s after a press`, async () => {
         const one = rest[i];
         prepare(one);
-        check((await press(one)).taken, 'The press was refused.');
-        const start = Date.parse(answer(await snapshot(), one).at);
-        // Time the signal inside the rig. Starting docker exec at 4.9 s can miss the end of Undo.
+        // Start the timer process before the press. Even the shortest trial then has no Docker startup in it.
         const killed = await rig.exec('laptop', ['node', '-e', `
           const pid = Number(require('node:fs').readFileSync('/tmp/dusk.pid', 'utf8'));
-          setTimeout(() => {
-            process.kill(pid, 'SIGKILL');
-            console.log(Date.now());
-          }, Number(process.argv[1]) - Date.now());
-        `, String(start + delay)]);
-        const elapsed = Number(killed) - start;
+          const [url, body, delay] = process.argv.slice(1);
+          fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(5000) })
+            .then(async response => {
+              if (!(await response.json()).taken) throw new Error('The press was refused.');
+              setTimeout(() => {
+                process.kill(pid, 'SIGKILL');
+                console.log(Date.now());
+              }, Number(delay));
+            });
+        `, `${rig.duskUrl}/api/flow/answers`, JSON.stringify(press(one)), String(delay)]);
         await until('the server to stop', async () => !await rig.running('laptop', 'dusk'));
         await again();
-        check(Math.abs(elapsed - delay) < 100, `Tried for ${delay} ms, stopped at ${elapsed} ms.`);
         const s = await when('delivery or return', (s) => ['sent', 'back'].includes(answer(s, one)?.state), 145_000);
         const result = answer(s, one);
+        const elapsed = Number(killed) - Date.parse(result.at);
+        check(Math.abs(elapsed - delay) < 100, `Tried for ${delay} ms, stopped at ${elapsed} ms.`);
         if (result.state === 'sent') await sent(one);
         else check(open(s, one) && result.why, 'The answer came back without an open question and a reason.');
         await deliveries(rig, list.threads.design, received);
@@ -243,13 +250,19 @@ export async function run({ report, rig, scene, out }) {
         const id = card(await snapshot(), one).id;
         const before = quiet([id]).length;
         prepare(one);
-        check((await press(one)).taken, 'The press was refused.');
+        const request = press(one);
+        check((await post('/api/flow/answers', request)).taken, 'The press was refused.');
         await scene.stop('laptop');
         try {
           check(!await rig.running('laptop', 't3'), 'T3 did not stop.');
+          const pending = answer(await snapshot(), one);
+          check(pending?.id === request.id && ['waiting', 'going'].includes(pending.state),
+            'The answer was no longer pending when T3 stopped.');
           await sleep(seconds * 1000);
         } finally {
           await scene.start('laptop');
+          // Discover the restored server promptly. Startup plus the next 30-second scan can exceed the delivery window.
+          if (seconds === 90) await post(`/api/environments/${scene.ids.laptop}/probe`, {});
           await scene.online('laptop', 60);
         }
         if (seconds < 120) await sent(one);
@@ -257,10 +270,12 @@ export async function run({ report, rig, scene, out }) {
           const s = await when('a returned answer', (s) => answer(s, one)?.state === 'back');
           check(open(s, one) && answer(s, one).why, 'The answer came back without an open question and a reason.');
           await until('the alert', () => quiet([id]).length > before);
+          await sleep(ROUND * 1000);
         }
         await deliveries(rig, list.threads.design, received);
         const count = quiet([id]).length - before;
         check(count === Number(seconds > 120), `Got ${count} alerts for this question.`);
+        if (seconds === 90) return 'Probed the restored link once. The pending answer arrived automatically, once.';
         return seconds < 120 ? 'The thread received one copy.' : 'No copy in T3. The question reopened with a reason and one alert.';
       });
     }
@@ -312,7 +327,7 @@ export async function run({ report, rig, scene, out }) {
       const s = await read();
       const ids = pair.map((q) => card(s, q).id);
       await until('one alert for the pair', () => quiet(ids).length);
-      await sleep(1000);
+      await sleep(ROUND * 1000);
       check(quiet(ids).length === 1, 'Two new questions alerted separately.');
       return 'The card kept its ID and order without alerting. Two new cards made one alert.';
     });

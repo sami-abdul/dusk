@@ -5,10 +5,12 @@ check uses Dusk for some minutes as a person does, restarts everything in every 
 away and brings it back, and says for each point whether it holds.
 
 ```sh
-node scripts/t3-check/run.mjs                       # the commit you are on, on GitHub's machines, in under ten minutes
+node scripts/t3-check/run.mjs                       # the commit you are on, on GitHub's machines
 node scripts/t3-check/run.mjs main                  # a branch or another commit
 node scripts/t3-check/run.mjs --with my-branch      # with the check as it is on that branch
 ```
+
+Allow about 25 minutes for the Flow job. It waits through outages and a full alert check after each expected alert.
 
 You need the [GitHub CLI](https://cli.github.com), signed in as someone who may write to the repository,
 and your commit pushed. The command waits and prints one line for each point, with the answer for both
