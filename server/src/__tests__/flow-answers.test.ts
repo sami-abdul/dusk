@@ -144,6 +144,21 @@ it('checks advice just before dispatch and the wording again when T3 comes back'
   expect(server.snapshot()[0]).toMatchObject({ ...press, state: 'back', why: changed });
 });
 
+it('accepts a retry across an upgrade when only the saved fingerprint is missing', async () => {
+  const { asRead: _asRead, ...old } = seen();
+  expect(server.take(old)).toEqual({ taken: true });
+  expect(server.take(seen())).toEqual({ taken: true });
+  expect(server.take({ ...seen(), words: 'Do not send a copy.' })).toHaveProperty('error');
+  await tick(5000);
+  expect(deliver).toHaveBeenCalledTimes(1);
+});
+
+it('compares the fingerprint too when the first press had one', () => {
+  expect(server.take(seen())).toEqual({ taken: true });
+  expect(server.take({ ...seen(), asRead: '0'.repeat(64) })).toHaveProperty('error');
+  expect(server.take({ ...seen(), asRead: undefined })).toHaveProperty('error');
+});
+
 it('sends once after a retry and a new reading of the same question', async () => {
   const request = seen();
   expect(server.take(request)).toEqual({ taken: true });

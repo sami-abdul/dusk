@@ -290,7 +290,11 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
     const result = store.transaction(() => {
       const known = get(press.id);
       if (known?.state === 'undone') return { error: 'You took this answer back. Nothing went out.' };
-      if (known) return known.press === JSON.stringify(press) ? { taken: true } : { error: 'This press already has a different answer.' };
+      if (known) {
+        // A server before the update kept no fingerprint, even when the page already sent one.
+        const retry = request(known).asRead === undefined ? { ...press, asRead: undefined } : press;
+        return known.press === JSON.stringify(retry) ? { taken: true } : { error: 'This press already has a different answer.' };
+      }
       if (!list()) return { error: 'Flow has not read the list yet. Nothing was sent. Try again in a moment.' };
       const place = where(press);
       const problem = check(place, press);

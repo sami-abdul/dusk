@@ -68,7 +68,9 @@ Use a date like `2027-03-02` or a timestamp like the ones above. Give each point
 
 ## Questions and answers
 
-Keep the same question ID when you shorten the wording. Give a new question a fresh ID, even if it belongs to a different product. A standard question offers a shortcut. Use an `ask` when an agent waits for a decision.
+Keep the same question ID when you shorten the wording. Change the words only when you need to. Even with the same ID, new wording brings a pending answer back so the person can read the question again.
+
+Give a new question a fresh ID, even if it belongs to a different product. A standard question offers a shortcut. Use an `ask` when an agent waits for a decision.
 
 An answer can include a choice, typed words or both. The intended recipient is the T3 thread your file names. Dusk never writes the answer into your file. Your program can remove a question once it has the answer.
 

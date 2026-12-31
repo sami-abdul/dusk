@@ -13,3 +13,8 @@ A new press SHALL identify the question, advice, ordered choices with recommenda
 
 - **WHEN** the list is unchanged or an older press has no comparison field
 - **THEN** the usual checks allow delivery and the dashboard omits the comparison field
+
+#### Scenario: A new page repeats a press an older server took
+
+- **WHEN** a stored press has no comparison field and the new request adds only that field
+- **THEN** the server acknowledges the original press once and still refuses a different answer
