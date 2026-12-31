@@ -370,3 +370,46 @@ it('drops the record after a timeout before either transport could send', async 
   expect(server.snapshot()[0]).toMatchObject({ state: 'back', why: expect.stringContaining('T3 did not take') });
   expect(server.store.db.prepare('SELECT 1 FROM dispatched_replies').get()).toBeUndefined();
 });
+
+it('leaves a fresh press to its own timer when a server with an older list looks after a clock jump', async () => {
+  const older = fixture();
+  older.threads[1].id = 'yesterday';
+  another(() => older);
+  await tick(14_900);
+  server.take(press);
+  vi.setSystemTime(Date.now() + 5000);
+  await tick(200);
+  expect(deliver).not.toHaveBeenCalled();
+  await tick(9800);
+  expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ thread: 'thread-2' }));
+});
+
+it.each([false, true])('recovers a second try after a crash, first send uncertain %s', async uncertain => {
+  const blocked = Promise.withResolvers<Delivery>();
+  deliver.mockImplementationOnce(async job => {
+    server.store.repeatDispatchedReply(job.record, 'reply', null);
+    return { retry: true, why: uncertain ? UNCERTAIN : 'Offline.' };
+  }).mockReturnValueOnce(blocked.promise);
+  server.take(press);
+  await tick(8000);
+  server.stop();
+  const restarted = another();
+  await tick(3000);
+  blocked.resolve({ why: 'Stale.' });
+  await tick(1);
+  const first = deliver.mock.calls[0][0];
+  expect(deliver.mock.calls[2][0]).toMatchObject({ record: first.record, uncertain });
+  expect(restarted.snapshot()[0].state).toBe('sent');
+});
+
+it('also gives the earlier press time when two servers take answers milliseconds apart', async () => {
+  const other = another();
+  server.take(press);
+  await tick(10);
+  other.take({ ...press, id: 'later', ask: 'two-ask' });
+  server.stop();
+  await tick(5250);
+  expect(deliver).not.toHaveBeenCalled();
+  await tick(1250);
+  expect(other.snapshot().map(a => a.state)).toEqual(['sent', 'sent']);
+});
