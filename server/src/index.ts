@@ -96,6 +96,7 @@ import {
 } from './actions/t3-dispatch.js';
 import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } from './adapters/index.js';
 import type { MacOs } from './adapters/macos.js';
+import { FlowFile } from './adapters/flow.js';
 import { createWhatsAppMacAdapter, type WhatsAppMacOptions } from './adapters/whatsapp-mac.js';
 import { CLOSE_LIMIT_MS, createRestarter, registerRestartRoutes, type RestartProcess } from './restart.js';
 import { WhatsAppIntake } from './whatsapp/intake.js';
@@ -2817,6 +2818,18 @@ export async function createApp(opts?: {
   knownPulls.onNews = () => foundWorkstreams.pullsMoved();
   environments.onWork(() => { if (pages.size > 0) foundWorkstreams.noticed(); });
   sync.workDone = () => foundWorkstreams.done;
+
+  const flow = config.flowFile ? new FlowFile(config.flowFile, () => sync.announce()) : undefined;
+  if (flow) {
+    sync.flow = flow;
+    app.addHook('onReady', async () => flow.start(!opts?.disableTimer));
+    app.addHook('preClose', async () => flow.close());
+  }
+  app.get('/api/flow', async (_req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    if (!flow?.body) return reply.code(404).send({ error: 'Flow has no list yet.' });
+    return reply.type('application/json; charset=utf-8').send(flow.body);
+  });
 
   // Full live snapshot. `?includeHidden=1` returns the rows of hidden groups too.
   app.get('/api/snapshot', async (req, reply) => {

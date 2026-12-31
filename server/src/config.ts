@@ -382,6 +382,8 @@ export function loadConfig(
       userOverrides.t3WatchEntry ?? path.join(homeDir, 'Projects', 't3-watch', 'bin', 't3-watch.js'),
     wattsonDir: userOverrides.wattsonDir ?? path.join(homeDir, '.config', 'wattson-t3'),
     vaultDir,
+    ...(typeof userOverrides.flowFile === 'string' && userOverrides.flowFile.trim()
+      ? { flowFile: expandHome(userOverrides.flowFile.trim(), homeDir) } : {}),
     linearEnvFile: userOverrides.linearEnvFile ?? settingsFile(homeDir, 'linear.env'),
     linearEnvVar: userOverrides.linearEnvVar ?? 'LINEAR_API_KEY',
     planeEnvFile: userOverrides.planeEnvFile ?? settingsFile(homeDir, 'plane.env'),

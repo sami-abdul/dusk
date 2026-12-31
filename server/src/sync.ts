@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { planMachine, t3Faults } from '@dusk/shared/sorting';
 import type { T3Health, TidyingFault } from '@dusk/shared/types';
+import type { FlowFile } from './adapters/flow.js';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
 import { localHistoryState, readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
 import type { AnswerReader } from './answers/reader.js';
@@ -158,6 +159,7 @@ const T3_JOIN_MS = 250;
 const DAY_WAITS_MS = 60_000;
 
 export class SyncEngine {
+  flow?: FlowFile;
   /** Adds paired machines' threads to a snapshot. It leaves out the same groups the snapshot did. */
   environmentFeed?: (base: DashboardSnapshot, hiddenGroups: ReadonlySet<string>) => DashboardSnapshot;
   /** Joins each card that no thread waits behind with the agent that works on it. */
@@ -2577,6 +2579,9 @@ export class SyncEngine {
       }
     }
     const health = [...this.store.listHealthChecks(), ...(this.whatsapp?.health?.() ?? [])];
+    // This information lives only on the page. Stored checks can raise alerts and make cards.
+    if (this.flow?.health) health.push(this.flow.health);
+    const flow = this.flow?.state;
     const t3 = this.environmentHealth?.();
     const unconnected = t3?.state === 'absent' ? this.unconnected?.() : null;
     const subscriptions = this.store.listSubscriptions();
@@ -2633,6 +2638,7 @@ export class SyncEngine {
       comms,
       people: this.people.list(hidden),
       health,
+      ...(flow ? { flow } : {}),
       ...(t3 ? { t3 } : {}),
       ...(unconnected ? { unconnected } : {}),
       ...(tidyingFault ? { tidyingFault } : {}),
