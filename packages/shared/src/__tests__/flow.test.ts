@@ -221,6 +221,7 @@ describe('the words', () => {
     expect(['https://github.com/northwind/shop/pull/12', 'https://github.com/northwind/shop/issues/3#top', 'https://tasks.example.com/9'].map(linkWords)).toEqual(['Pull request 12', 'Issue 3', 'Open its page']);
     expect(numberOf(point('cart-12'))).toBe('3.2');
     expect(numberOf(small([{ number: '3.2', title: '3.2 Two can pay' }]).points[0])).toBeUndefined();
+    for (const title of ['3 days to pay', '3,000 articles load at once', '3-day returns', '3% off']) expect(numberOf(small([{ number: '3', title }]).points[0])).toBe('3');
     expect(small([{ number: '3', title: '30 days to pay' }, { number: '3.2', title: '3.2.1 Two can pay' }, { number: '3', title: '3. Pay' }]).points.map(numberOf)).toEqual(['3', '3.2', undefined]);
   });
 
@@ -233,6 +234,10 @@ describe('the words', () => {
     const names = `5 of them read an address: ${'orders-101, '.repeat(14)}orders-115.`;
     expect(askedIn(`Go on or stop? ${names}`)).toEqual({ asks: 'Go on or stop?', rest: names });
     expect(askedIn(`${'Es geht um die Rechnung. '.repeat(7)}Änderst du sie? Danach nicht mehr.`).asks).toBe('Änderst du sie?');
+    expect(askedIn(`${'Both gave an address. '.repeat(8)}Does it go to Dr. Reyes, i.e. The first payer? Or not.`).asks).toBe('Does it go to Dr. Reyes, i.e. The first payer?');
+    const options = `${'Both gave an address. '.repeat(8)}\n\n`;
+    for (const gap of [' ', '\n\n']) expect(askedIn(`${options}Which one?${gap}- The first\n\n- The second`).rest).toBe(`${options}- The first\n\n- The second`);
+    expect(askedIn(`${options.trim()} Which one?\n\n- The first`).rest).toBe(`${options.trim()}\n\n- The first`);
     const none = 'a'.repeat(LONG_TEXT + 1);
     expect(askedIn(none)).toEqual({ asks: none, rest: '' });
     expect(wordsOf(point('cart-12'), { question: 'Whose address (Two people can pay for one order) is on the bill?', answers: [] }).asks).toBe('Whose address is on the bill?');
@@ -250,6 +255,14 @@ describe('the points that a question names', () => {
     expect(read('Go on? 5 of them touch data: s-1, s-2, s-3, s-4 and s-5. The other 2: s-6.1, s-7.')).toEqual([
       'Go on? 5 of them touch data:\u00a0… The other 2: s-6.1, s-7.', '5 of them touch data: s-1 s-2 s-3 s-4 s-5', 'The other 2: s-6.1 s-7',
     ]);
+  });
+
+  it('keeps the words over all of a sentence, also behind something that is no point', () => {
+    expect(read('5 of them read an address: s-1, s-99, s-3 (small) & s-4. Then s-5.')).toEqual([
+      '5 of them read an address: s-1, s-99, s-3 (small) & s-4. Then s-5.', '5 of them read an address: s-1 s-3 s-4', ': s-5',
+    ]);
+    expect(read('Go on? Without s-1 these cannot start: s-2, s-3.').slice(1)).toEqual(['Without s-1 these cannot start: s-2 s-3', ': s-1']);
+    expect(read('First: s-1, then: s-2.').slice(1)).toEqual(['First: s-1', 'then: s-2']);
   });
 
   it('lists an ID in a sentence once, and never the point of the card itself', () => {
@@ -273,7 +286,7 @@ describe('the points that a question names', () => {
   it('leaves an address as it is, and finds an ID in marks of code', () => {
     const address = 'See https://example.com/s-1 for it.';
     expect(namedIn(address, list.points[6], list).text).toBe(address);
-    expect(read('Is `s-1` done?')).toEqual(['Is `s-1` done?', ': s-1']);
+    for (const marked of ['`s-1`', '**s-1**', "'s-1'", '„s-1“', '«s-1»']) expect(read(`Is ${marked} done?`)).toEqual([`Is ${marked} done?`, ': s-1']);
   });
 });
 
