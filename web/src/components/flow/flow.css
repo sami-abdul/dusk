@@ -81,6 +81,8 @@
 .flow-bar { display: flex; align-self: stretch; min-width: 0; }
 .flow-piece { position: relative; display: flex; flex: var(--share) 1 0; gap: 2px; min-width: max(26px, calc(13px + var(--signs) * 7.2px)); min-height: 0; padding: 5px 1px; color: var(--on); font-size: 11.5px; line-height: 1; font-variant-numeric: tabular-nums; font-variation-settings: "wght" 560; cursor: pointer; outline: none; }
 .flow-fill { display: grid; flex: 1 1 0; place-items: center; min-width: 20px; border-radius: 3px; background: var(--fill); transition: background-color 0.2s; }
+/* The number and the tick both fit */
+.flow-piece:has(> .flow-fill + .flow-fill) { min-width: calc(37px + var(--signs) * 7.2px); }
 .flow-piece:first-child .flow-fill:first-child { border-start-start-radius: 7px; border-end-start-radius: 7px; }
 .flow-piece:last-child .flow-fill:last-child { border-start-end-radius: 7px; border-end-end-radius: 7px; }
 .flow-fill[data-answered] { background: var(--flow-answered); color: var(--flow-on-answered); }
