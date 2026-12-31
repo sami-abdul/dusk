@@ -7,6 +7,7 @@ import {
   FLOW_ANSWER_STANDS_MS, FLOW_STATES, type FlowAnswer, type FlowAnswerRequest, type FlowAsk, type FlowChange, type FlowEntry, type FlowGroup,
   type FlowList, type FlowPoint, type FlowPointState, type FlowProduct, type FlowQuestion, type FlowStandardQuestion,
 } from './contracts/flow.js';
+import { sha256Hex } from './decisions.js';
 
 /** What the card of a question carries for its row, so that no list has to be there for it. A card from an earlier server has only the ID. */
 export interface OnFlowCard { flowAsk: string; flowPlace?: string; flowTitle?: string; flowSince?: string }
@@ -139,6 +140,14 @@ export const questionOf = (entry: Entry, { standard }: PlacedList): FlowQuestion
 export function threadOf(entry: Entry, list: PlacedList): { name: string; id: string } | null {
   const to = questionOf(entry, list)?.to;
   return list.threads.find(({ name }) => name === to) ?? list.threads[0] ?? null;
+}
+
+/** What an answer was for, even when the program keeps a question's ID while changing its wording. */
+export function asRead(question: FlowQuestion | null, thread: PlacedList['threads'][number] | null): string {
+  return sha256Hex(JSON.stringify([
+    question?.question, question?.advice, question?.answers.map(({ label, recommended }) => [label, !!recommended]),
+    thread?.name, thread?.id,
+  ]));
 }
 
 /** The name of the part, for a list in which the product is known. */

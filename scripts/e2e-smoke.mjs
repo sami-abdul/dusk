@@ -2607,6 +2607,7 @@ async function main() {
         for (let i = 0; i < 200 && sent().length === 0; i += 1) await sleep(50);
         equal(sent().map(({ threadId }) => threadId), ['thread-e2e-1'], 'it went to its thread once');
         check(sent()[0].text.includes('Both') && sent()[0].text.includes('Send a copy.'), 'with the answer and the words');
+        check(answers().every(({ asRead }) => /^[0-9a-f]{64}$/.test(asRead)), 'each press identifies the question on screen');
         equal(answers().map(({ ask, answer, words }) => [ask, answer, words]), [['ask-12', 'Both', 'Send a copy.'], ['ask-12', 'Both', 'Send a copy.']], 'one request for each press');
         // Another page load shows the same
         await flowAt({ width: 1440, height: 900 });

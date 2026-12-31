@@ -1,6 +1,6 @@
 ## 1. Guard delivery
 
-- [ ] 1.1 Compare what was read at each handoff, test changes, retries, compatibility and the snapshot.
+- [x] 1.1 Compare what was read at each handoff, test changes, retries, compatibility and the snapshot.
 
 ## 2. Keep card actions and titles consistent
 

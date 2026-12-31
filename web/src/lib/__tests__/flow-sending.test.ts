@@ -73,11 +73,13 @@ describe('an answer from Flow', () => {
   it('tries the same press again when no answer comes', async () => {
     const page = await loadWindow();
     onAnswer = silent;
-    page.sendAnswer(press);
+    const asRead = 'f'.repeat(64);
+    page.sendAnswer({ ...press, asRead });
     await later(2500);
     onAnswer = says(200, { taken: true });
     await later(60_000);
     expect(answersSent().length).toBeGreaterThan(2);
+    expect(answersSent().every(({ body }) => body.asRead === asRead)).toBe(true);
     expect(new Set(answersSent().map(({ body }) => body.id)).size).toBe(1);
     expect(undone()).toEqual([]);
     expect(toast.warning).not.toHaveBeenCalled();
