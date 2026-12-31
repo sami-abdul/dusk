@@ -72,6 +72,14 @@ Keep the same question ID when you shorten the wording. Give a new question a fr
 
 An answer can include a choice, typed words or both. The intended recipient is the T3 thread your file names. Dusk never writes the answer into your file. Your program can remove a question once it has the answer.
 
+## Questions in Needs you
+
+With all groups selected, open questions from agents appear under **Flow** at the end of **Needs you**. Each counts towards today's badge. **Not now** puts the question aside even if your program changes the wording. A standard question stays on the Flow page.
+
+Answer in Flow. The card closes and shows your answer in **Closed**. If you undo the answer or it fails to reach the thread, the card comes back. After a day it comes back quietly if your program still lists the question.
+
+The first list brings no alerts. Later, new questions from one reading share an alert. An answer that fails to reach the thread also alerts you. The same settings and quiet hours apply as for other decisions.
+
 ## Check what Dusk read
 
 Open **Health** and expand **More checks on this computer**. Flow says when your program wrote the list. If the file disappears, access fails, the JSON object or its header is invalid, or the file exceeds 20 MB, Flow explains why and keeps the last good list in memory. Until the first good read, `GET /api/flow` returns 404.

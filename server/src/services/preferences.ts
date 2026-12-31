@@ -1,3 +1,4 @@
+import { isFlowCard } from '@dusk/shared/flow';
 import { personToday } from '../person-time.js';
 import type { CardStatus, InboxCard, PreferenceRule, Priority } from '../types.js';
 
@@ -60,7 +61,7 @@ export function ruleMatchesCard(
     'workspace' | 'groupId' | 'threadId' | 'threadTitle' | 'sourceRef' | 'sender' | 'channel' | 'title' | 'summary' | 'kind'
   > & Partial<Pick<InboxCard, 'metadata'>>
 ): boolean {
-  if (!rule.active) return false;
+  if (!rule.active || isFlowCard(card)) return false;
   if (rule.workspace != null && rule.matchField !== 'thread_id' && rule.workspace !== card.workspace) return false;
   if (rule.ruleType === 'suppress' && (card.kind === 'auth_grant' || card.kind === 'connector_alert')) {
     return false;

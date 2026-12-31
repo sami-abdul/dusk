@@ -160,6 +160,7 @@ export class Grouping {
   }
 
   private groupOf(table: Table, stood: string | null, workspace: string, says: Says, isWritten = false): string | null {
+    if (table === 'cards' && says[0]?.startsWith('flow:')) return null;
     if (this.keepsOwnGroup(table, says)) return stood;
     const { list, config: { t3EnvironmentId } } = this;
     const settle = (found: Found) => this.settle(found, stood, workspace);
