@@ -155,6 +155,7 @@ If none of this helps, [open an issue](https://github.com/sami-abdul/dusk/issues
 - [Keyboard shortcuts](docs/shortcuts.md)
 - [T3 Code and your computers](docs/t3.md)
 - [Settings](docs/settings.md)
+- [Give Flow a list of work](docs/flow.md)
 - [Install by hand, keep Dusk running, bring an old copy up to date](docs/running.md)
 - [Work on the code](docs/development.md)
 

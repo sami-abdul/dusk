@@ -5,6 +5,7 @@ import {
   linkWords, LONG_TEXT, madeWords, namedIn, NO_REASON, numberOf, onTheWay, partOf, placeList, placeOf, questionOf, reasonOf, reasonsOf, sinceOf, tally, threadOf, titleOf,
   wholeOf, wordsOf, type Entry, type PlacedList,
 } from '../flow.js';
+import { flowAnswerRequestSchema, flowAnswerSchema, flowListSchema } from '../schemas.js';
 import { flowShop, largeFlowShop } from './fixtures/flow-shop.js';
 
 const NOW = Date.parse('2027-03-02T17:00:00.000Z');
@@ -24,6 +25,10 @@ const small = (points: Partial<FlowPoint>[], over: Partial<FlowList> = {}): Plac
 });
 
 describe('where each entry stands', () => {
+  it('makes up a shop that the server could hand on', () => {
+    for (const list of [flowShop(NOW), largeFlowShop(NOW, 20, 40)]) expect(flowListSchema.parse(list)).toEqual(list);
+  });
+
   it('counts every point once in its product and its line', () => {
     const { points: given } = flowShop(NOW);
     expect(shop.points).toHaveLength(given.length);
@@ -98,6 +103,13 @@ describe('what an answer belongs to', () => {
     // Both without a reason is the same one
     for (const entry of ['p-1', 'p-2']) expect(answerPlace(list, { entry })).toMatchObject({ question: null, about: entry });
     expect(answerPlace(list, { entry: 'p-2', reason: 'Tests are red' })).toBeNull();
+  });
+
+  it('lets the reason that the person saw through to the server', () => {
+    const press = { id: 'press-1', entry: 'cart-17', reason: 'Tests are red', answer: 'Try again' };
+    expect(flowAnswerRequestSchema.parse(press)).toEqual(press);
+    // An answer is kept without it: the server compares it at the press
+    expect(flowAnswerSchema.parse({ ...press, at: new Date(NOW).toISOString(), state: 'sent' })).not.toHaveProperty('reason');
   });
 
   it('goes to the named thread, else to the first one, else to nobody', () => {

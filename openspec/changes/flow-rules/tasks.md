@@ -1,5 +1,5 @@
 ## 1. The contract
-- [x] 1.1 Add the types of the list, the answers and the requests.
+- [x] 1.1 Let a press on an entry say which reason the person saw.
 
 ## 2. The rules
 - [x] 2.1 Find the place of each entry once: its product, its line, its step, its question and who gets the answer.
