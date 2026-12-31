@@ -51,6 +51,7 @@ import type { CardStatus, DashboardSnapshot, InboxCard, Workstream, WorkstreamsA
 import { getUrgencyLevel, getUrgencyStyle, type UrgencyLevel } from '@/lib/urgency';
 import { listWork, shownWork, type WorkHit } from '@/lib/workstreams-list';
 import { statusLine } from '@/lib/workstreams-words';
+import type { pointsFor } from './flow/point-results';
 
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -110,12 +111,19 @@ const SETTINGS_PLACES: Place<SettingsPlace>[] = [
  * The first lines of each group. Every group shows `least`, so many hits of one kind never hide another.
  * What is left of `room` goes to the first groups.
  */
-function firstOf<T>(groups: T[][], room: number, least: number): T[] {
+function firstOf<T>(groups: T[][], room: number, least: number, extra?: { after: T[]; take: (room: number) => T[] }): T[] {
   let left = room - groups.reduce((sum, group) => sum + Math.min(group.length, least), 0);
   return groups.flatMap((group) => {
     const more = Math.max(0, Math.min(group.length - least, left));
     left -= more;
-    return group.slice(0, least + more);
+    const rows = group.slice(0, least + more);
+    // Search can use the space left after the earlier groups without taking any of their rows.
+    if (extra?.after === group && left > 0) {
+      const added = extra.take(left);
+      left -= added.length;
+      rows.push(...added);
+    }
+    return rows;
   });
 }
 
@@ -179,7 +187,7 @@ function ResultRow({
         <div className="truncate font-medium text-[var(--ink)] max-sm:line-clamp-2 max-sm:whitespace-normal">
           <InlineMarkdown plainLinks text={item.label} />
         </div>
-        <div className="truncate text-xs text-[var(--ink-tertiary)]">{item.sublabel}</div>
+        <div className={`text-xs text-[var(--ink-tertiary)] ${item.group === 'Flow' ? 'line-clamp-2 break-words' : 'truncate'}`}>{item.sublabel}</div>
       </div>
       <span className="relative z-10 flex shrink-0 items-center gap-1.5 max-sm:flex-col max-sm:items-end max-sm:gap-0.5">
         {item.urgency && urgencyStyle && (
@@ -206,6 +214,7 @@ export function CommandPalette({
   onSelectCard,
   onSelectWorkstream,
   onSelectWork,
+  onSelectPoint,
   onSelectComms,
   onSyncNow,
   onOpenActivity,
@@ -228,6 +237,7 @@ export function CommandPalette({
   onSelectWorkstream?: (ws: Workstream) => void;
   /** One of the person's workstreams. */
   onSelectWork?: (id: string) => void;
+  onSelectPoint?: (id: string) => void;
   onSelectComms: (id: string) => void;
   onSyncNow: () => void;
   onOpenActivity?: () => void;
@@ -260,6 +270,19 @@ export function CommandPalette({
     readFoundWorkstreams(controller.signal).then(setWork, () => {});
     return () => controller.abort();
   }, [open, onSelectWork]);
+
+  const rev = open && hasFlow && onSelectPoint ? snapshot.flow?.rev : undefined;
+  const [points, setPoints] = useState<Awaited<ReturnType<typeof pointsFor>>>();
+  useEffect(() => {
+    if (!rev) return;
+    let left = false;
+    void import('./flow/point-results').then(async ({ pointsFor }) => {
+      if (left) return;
+      const found = await pointsFor(rev);
+      if (!left) setPoints(found);
+    }).catch(() => {}); // The other groups still work when the list is unavailable.
+    return () => { left = true; };
+  }, [rev]);
 
   useIsoLayoutEffect(() => {
     if (open) {
@@ -510,16 +533,25 @@ export function CommandPalette({
 
     // What waits comes first and what is over comes last. Cards in Later and Closed show once words are typed.
     const later = q ? cardsThatAre('snoozed') : [];
+    const waiting = sortOpenCards(cardsThatAre('open'));
     const groups = [
-      out, hitsOf(sortOpenCards(cardsThatAre('open'))), hitsOf(later.filter(hasItInItsName)), workstreams, threads, hitsOf(later.filter((c) => !hasItInItsName(c))),
+      out, hitsOf(waiting), hitsOf(later.filter(hasItInItsName)), workstreams, threads, hitsOf(later.filter((c) => !hasItInItsName(c))),
       messages, health, named, hitsOf(q ? cardsThatAre('done', 'hidden') : []),
     ];
-    const lines = [...firstOf(groups, 14 - mentioned.length, q ? 2 : 0), ...mentioned];
+    const matches = q && points && points.rev === rev ? points.matches(q, waiting) : [];
+    const extra = matches.length && points && onSelectPoint ? {
+      after: workstreams,
+      take: (room: number) => matches.slice(0, room).map((point): PaletteResult => ({
+        id: `flow-point:${point.id}`, group: 'Flow', icon: ChartNoAxesGantt, ...points.words(point),
+        onSelect: pick(() => onSelectPoint(point.id)),
+      })),
+    } : undefined;
+    const lines = [...firstOf(groups, 14 - mentioned.length, q ? 2 : 0, extra), ...mentioned];
     // Without typed words the list is only a start, and leaves nothing out.
-    return { results: lines, leftOut: q ? groups.flat().length + mentioned.length - lines.length : 0 };
+    return { results: lines, leftOut: q ? groups.flat().length + matches.length + mentioned.length - lines.length : 0 };
     // A start or a text is kept while this is closed.
   }, [
-    open, query, snapshot, work, workspaceFilter, touch, dark, hasFlow, onNavigate, onSelectCard, onSelectWorkstream, onSelectWork, onSelectComms, onSyncNow,
+    open, query, snapshot, work, workspaceFilter, touch, dark, hasFlow, rev, points, onSelectPoint, onNavigate, onSelectCard, onSelectWorkstream, onSelectWork, onSelectComms, onSyncNow,
     onOpenActivity, onNewWorkstream, onOpenChat, onOpenSettings, onShowShortcuts, onToggleTheme, onClose,
   ]);
 

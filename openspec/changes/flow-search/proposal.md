@@ -14,4 +14,9 @@ Find points in the command palette. Open the chosen point in Flow and keep its I
 
 ## Impact
 
-Shared list rules, the command palette, the Flow page and its links. No server change or new dependency.
+- Match points in `packages/shared/src/flow.ts` and test the rules in `packages/shared/src/__tests__/flow.test.ts`.
+- Share a read in `web/src/components/flow/useFlowList.ts` and prepare results in `web/src/components/flow/point-results.ts`.
+- Show results in `web/src/components/CommandPalette.tsx` and test them in `web/src/components/__tests__/CommandPalette.test.tsx`.
+- Open the card through `web/src/App.tsx`, `web/src/components/flow/FlowPage.tsx` and `web/src/lib/location-links.ts`. Exercise the links and the case without a list in `scripts/e2e-smoke.mjs`.
+
+No server change or new dependency.

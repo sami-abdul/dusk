@@ -1,17 +1,20 @@
 import { act, Children, isValidElement, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getActionableHealthSummary, LIST_CUT, TEXT_GAP } from '@dusk/shared';
+import { getActionableHealthSummary, LIST_CUT, TEXT_GAP, type FlowReading } from '@dusk/shared';
 import { CommandPalette } from '@/components/CommandPalette';
+import { readFlowList } from '@/components/flow/useFlowList';
 import { healthEntries } from '@/components/health/health-words';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { clearDraft, EMPTY_FORM, forgetPendingStart, send, writeDraft } from '@/components/new-thread/starts';
 import { answer, group, place, row } from '@/lib/__tests__/work-builders';
 import { cardOfThread, cardText } from '@/lib/card-search';
+import { flowApi } from '@/lib/flow-api';
 import { readFoundWorkstreams } from '@/lib/found-workstreams-api';
 import { pr11Api } from '@/lib/pr11-api';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
+vi.mock('@/lib/flow-api');
 vi.mock('@/lib/found-workstreams-api');
 
 const site = { id: 'p-site', title: 'Northwind site', workspace: 'work', defaultProvider: null, defaultModel: null };
@@ -20,6 +23,7 @@ const nothing = () => {};
 type Props = Record<string, unknown> & { children?: ReactNode; item?: { id: string; group: string; label: string; sublabel: string; onSelect: () => void } };
 let root: Root;
 let tree: ReactNode;
+let setRev: (rev: string) => void;
 let setOpen: (open: boolean) => void;
 /** What the window does with a key. */
 let press: (key: Partial<KeyboardEvent>) => void;
@@ -32,6 +36,7 @@ const typeWords = (value: string) => act(async () => {
   (inside(tree).find((props) => props.role === 'combobox')!.onChange as (e: object) => void)({ target: { value } });
 });
 
+const onSelectPoint = vi.fn();
 const onSelectCard = vi.fn();
 const onOpenSettings = vi.fn();
 const onSelectWork = vi.fn();
@@ -49,9 +54,12 @@ async function open(projects: DashboardSnapshot['projects'], threads: string[] =
   } as unknown as DashboardSnapshot;
   function Harness() {
     const [open, change] = useState(true);
+    const [rev, changeRev] = useState(snapshot.flow?.rev);
     setOpen = change;
+    setRev = changeRev;
     tree = CommandPalette({
-      open, snapshot, onClose: nothing, onNavigate: nothing, onSelectCard, onSelectWork, onSelectComms: nothing,
+      open, snapshot: snapshot.flow && rev ? { ...snapshot, flow: { ...snapshot.flow, rev } } : snapshot, onSelectPoint,
+      onClose: nothing, onNavigate: nothing, onSelectCard, onSelectWork, onSelectComms: nothing,
       onSyncNow: nothing, onOpenActivity: nothing, onNewWorkstream: nothing, onOpenChat, onOpenSettings, onShowShortcuts: nothing, dark, hasFlow, onToggleTheme: nothing,
     });
     return null;
@@ -62,6 +70,7 @@ async function open(projects: DashboardSnapshot['projects'], threads: string[] =
 const foundWork = vi.mocked(readFoundWorkstreams);
 
 beforeEach(() => {
+  vi.mocked(flowApi.read).mockReset();
   foundWork.mockReset().mockResolvedValue(answer([], []));
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('window', {
@@ -339,7 +348,86 @@ describe('the command palette', () => {
       return ids;
     };
     expect(await found(false)).toEqual([false, false, false, false]);
+    expect(flowApi.read).not.toHaveBeenCalled();
     expect(await found(true)).toEqual([true, true, true, true]);
+  });
+
+  const flow = (rev: string) => ({ rev, made: '2026-12-24T09:00:00.000Z', answers: [] });
+  const shop = (rev: string): FlowReading => ({
+    rev, unread: [], unreadCount: 0,
+    list: {
+      made: flow(rev).made, threads: [], groups: [], changes: [], questions: [],
+      products: [{ id: 'shop', name: 'Web shop', steps: [], parts: [{ id: 'cart', name: 'Cart' }] }],
+      points: [
+        { id: `post-${rev}`, part: 'cart', number: '3.2', state: 'built', title: 'Postage ' + '📦'.repeat(200) },
+        { id: 'label-2', part: 'cart', number: '3.2', state: 'waiting', title: 'Print postage labels', ask: { id: 'label', question: 'Print?', answers: [] } },
+      ],
+    },
+  });
+  const settled = () => act(async () => { await vi.dynamicImportSettled(); });
+
+  it('shares a read with Flow, finds words typed while it reads and follows a new list while open', async () => {
+    let finish!: (reading: FlowReading) => void;
+    const read = vi.mocked(flowApi.read).mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    await open([], [], { flow: flow('one') }, false, true);
+    await settled();
+    await typeWords('3.2');
+    expect(shown()).toEqual({});
+    const page = readFlowList('one');
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => { finish(shop('one')); await page; });
+    expect(Object.keys(shown())).toEqual(['flow-point:post-one', 'flow-point:label-2']);
+    await act(async () => setRev('two'));
+    await settled();
+    expect(shown()).toEqual({});
+    await act(async () => finish(shop('two')));
+    expect(Object.keys(shown())).toEqual(['flow-point:post-two', 'flow-point:label-2']);
+    await act(async () => setOpen(false));
+    await act(async () => setOpen(true));
+    await settled();
+    await typeWords('POST-two');
+    expect(read).toHaveBeenCalledTimes(2);
+    vi.stubGlobal('document', { activeElement: null });
+    press({ key: 'Enter', preventDefault: nothing });
+    expect(onSelectPoint).toHaveBeenCalledWith('post-two');
+  });
+
+  it('keeps the other groups when a read fails and tries the list again on reopening', async () => {
+    vi.mocked(flowApi.read).mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValueOnce(shop('retry'));
+    await open([], ['Postage costs'], { flow: flow('retry') }, false, true);
+    await settled();
+    await typeWords('postage');
+    expect(Object.keys(shown())).toEqual(['Postage costs']);
+    await act(async () => setOpen(false));
+    await act(async () => setOpen(true));
+    await settled();
+    await typeWords('postage');
+    expect(Object.keys(shown())).toEqual(['flow-point:post-retry', 'flow-point:label-2', 'Postage costs']);
+  });
+
+  it('puts points between workstreams and threads and shows a matching open question just once', async () => {
+    vi.mocked(flowApi.read).mockResolvedValue(shop('three'));
+    foundWork.mockResolvedValue(answer([group('north', 'Northwind')], [row('work', 'north', { name: 'Postage' })]));
+    const cards = [card('Print postage labels', 'open', { metadata: { flowAsk: 'label' } })];
+    await open([], ['Postage costs'], { cards, flow: flow('three') }, false, true);
+    await settled();
+    await typeWords('postage');
+    expect(Object.keys(shown())).toEqual(['Print postage labels', 'work', 'flow-point:post-three', 'Postage costs']);
+    expect(shown()['flow-point:post-three']).toMatchObject({
+      group: 'Flow', label: 'Postage ' + '📦'.repeat(152), sublabel: '3.2 · Web shop, Cart · Built, not proven',
+    });
+    await typeWords('label-2');
+    expect(Object.keys(shown())).toEqual(['flow-point:label-2']);
+  });
+
+  it('leaves every open card and workstream in place when the rows run out', async () => {
+    vi.mocked(flowApi.read).mockResolvedValue(shop('four'));
+    const work = Array.from({ length: 15 }, (_, i) => row(`work-${i}`, 'north', { name: 'Postage' }));
+    foundWork.mockResolvedValue(answer([group('north', 'Northwind')], work));
+    await open([], ['Postage costs'], { cards: [card('Postage', 'open')], flow: flow('four') }, false, true);
+    await settled();
+    await typeWords('postage');
+    expect(Object.values(shown()).map(({ group }) => group)).toEqual(['Needs you', ...Array(12).fill('Workstream'), 'Thread']);
   });
 
   it('puts a place or an action before the cards only when the typed words begin its name', async () => {

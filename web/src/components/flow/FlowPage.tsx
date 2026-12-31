@@ -15,6 +15,7 @@ import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { fullMoment } from '@/lib/comms-words';
 import { fieldOf, noteNow, placeOfField, saysOf, useFlowAnswers, useNotesLeft } from '@/lib/flow-sending';
 import { isTypingTarget } from '@/lib/key-scope';
+import { keepPointInAddress } from '@/lib/location-links';
 import { cn } from '@/lib/utils';
 import { PANEL_COLUMN } from '@/lib/work-panel-width';
 import { FlowCard, LostCard, entryAt, useKept, type FlowCardOwn } from './FlowCard';
@@ -107,8 +108,8 @@ export interface FlowPageProps {
   state: FlowState;
   nowMs: number;
   own: FlowCardOwn;
-  /** The questions that a notice opens, by their fields. */
-  wanted?: { fields: readonly string[] } | null;
+  /** Questions from a notice or a point from search or its address. */
+  wanted?: { fields: readonly string[] } | { point: string } | null;
   /** The panel covers the bars of a phone. */
   onCover?: (covered: boolean) => void;
 }
@@ -204,11 +205,13 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
   const [takesFocus, setTakesFocus] = useState(false);
   /** What the person answered or wrote, by its field, where no question can show it. */
   const [lost, setLost] = useState<readonly string[] | null>(null);
+  const [missingPoint, setMissingPoint] = useState(false);
   /** `byKey`: a key opened it, or the card before it had the keyboard, so that goes on in the card. */
   const choose = useCallback((key: string | null, byKey = false) => {
     setTakesFocus(byKey || phone);
     setChosen(key);
     setLost(null);
+    setMissingPoint(false);
   }, [phone]);
   const close = useCallback(() => {
     setChosen(null);
@@ -270,13 +273,28 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
     sought.current = null;
     row?.scrollIntoView({ block: 'center' });
   });
+  const opened = useRef<FlowPageProps['wanted']>(null);
   useEffect(() => {
-    if (!wanted) return;
+    if (!wanted || opened.current === wanted) return;
+    if ('point' in wanted) {
+      // A cached list may still be on screen while the latest one is being read.
+      if (reading.rev !== state.rev) return;
+      opened.current = wanted;
+      const point = list.entries.get(wanted.point);
+      if (point && isPoint(point)) return show(point, true);
+      choose(null);
+      setMissingPoint(true);
+      scroll.current?.scrollTo(0, 0);
+      return;
+    }
+    opened.current = wanted;
     const [field, ...more] = wanted.fields;
     const entry = entryAt(list, placeOfField(field));
     if (more.length === 0 && entry) return show(entry, true);
     showLost(wanted.fields);
-  }, [wanted]);
+  }, [wanted, reading.rev, state.rev]);
+  const linked = wanted && 'point' in wanted && entry && isPoint(entry) ? entry.id : null;
+  useEffect(() => linked ? keepPointInAddress(linked) : undefined, [linked]);
 
   /** The question after this one opens, also from the top of the list when it was the last. */
   const goOn = (entry: Entry) => {
@@ -512,6 +530,7 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
       <div className="relative flex min-h-0 flex-1">
         <div ref={scroll} className="flow-scroll" data-flow-scroll>
           {failure}
+          {missingPoint && <p role="status" className="flow-says">This point is no longer in the list.</p>}
           <div className="flow-top" data-view={view}>
             <div className="min-w-0">
               {says || <p className="flow-says">The list has nothing in it.</p>}
