@@ -39,6 +39,7 @@ export interface RuntimeConfig {
   t3WatchEntry: string;
   wattsonDir: string;
   vaultDir: string;
+  flowFile?: string;
   linearEnvFile: string;
   linearEnvVar: string;
   planeEnvFile: string;
