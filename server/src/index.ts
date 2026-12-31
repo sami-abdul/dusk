@@ -69,6 +69,7 @@ import {
   commsActionRequestSchema,
   environmentIdSchema,
   finishedReplyRequestSchema,
+  flowAnswerRequestSchema,
   LATER_ACTIVITY_CODE,
   MAX_CARD_ID_LENGTH,
   takeDefaultRequestSchema,
@@ -98,6 +99,7 @@ import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } f
 import type { MacOs } from './adapters/macos.js';
 import { isFlowCard } from '@dusk/shared/flow';
 import { answerInFlow, canMove, watchFlowCards } from './flow/cards.js';
+import { createFlowAnswers, NOT_TAKEN, UNCERTAIN, type Delivery, type FlowDelivery } from './flow/answers.js';
 import { FlowFile } from './adapters/flow.js';
 import { createWhatsAppMacAdapter, type WhatsAppMacOptions } from './adapters/whatsapp-mac.js';
 import { CLOSE_LIMIT_MS, createRestarter, registerRestartRoutes, type RestartProcess } from './restart.js';
@@ -866,6 +868,8 @@ export async function createApp(opts?: {
   };
   /** WhatsApp on the Mac. Tests name a fixture database and the system it pretends to run on. */
   whatsapp?: WhatsAppMacOptions & { macos?: MacOs };
+  /** Tests can hold a read open as a network folder does. */
+  flowOpen?: () => Promise<import('node:fs/promises').FileHandle>;
   /** The process a restart from the page starts again. Tests replace parts of it. */
   restart?: { root?: string; process?: Partial<RestartProcess> };
   /** Stands in for the command that puts Dusk into T3's window, and for T3's app. */
@@ -1270,15 +1274,25 @@ export async function createApp(opts?: {
    * hangs finishes later what it was sent. Only the connection reaches another machine. `askId` is the ask that the
    * note answers, which its ID says to other computers. Null when it answers none, and then the ID names none that there is.
    */
-  async function postNote(threadId: string, words: string, record: string, open: NoteTry | null, askId: string | null) {
+  async function postNote(threadId: string, words: string, record: string, open: NoteTry | null, askId: string | null, current?: () => boolean) {
     const plain = replyIds('note', record);
     const first = open?.replyId;
     const ids = first && isSameReply(first, plain.messageId) ? { ...plain, messageId: first } : forAsk(plain, askId ?? record);
     const elsewhere = threadId.startsWith('@');
     // The record keeps the ID only while no try without it may still arrive.
     const named = open && !elsewhere && !underOurId(open) ? null : ids.messageId;
-    const keep = (messageId: string | null, hash?: string) =>
-      store.repeatDispatchedReply(record, ids.messageId, messageId, hash);
+    let attempted = false;
+    const keep = (messageId: string | null, hash?: string) => {
+      const remember = () => store.repeatDispatchedReply(record, ids.messageId, messageId, hash);
+      if (!current) { remember(); return true; }
+      // A second server can take over a stalled Flow send. Check and mark the attempt together.
+      attempted = store.transaction(() => {
+        if (!current()) return false;
+        remember();
+        return true;
+      });
+      return attempted;
+    };
     const notSent = (stderr: string, repeat = false) =>
       outcomeOf({ ok: false, stdout: '', stderr, failedBeforeDelivery: true, repeat }, open);
     const notYet = (why: string) => notSent(`${why} right now${open
@@ -1296,7 +1310,7 @@ export async function createApp(opts?: {
       if (elsewhere || environments.namesReplies()) {
         const known = named ? null : await lookAgain();
         if (known) return known;
-        keep(named);
+        if (!keep(named)) return notSent('This answer has changed.');
         const res = elsewhere ? await environments.note(threadId, words, ids)
           : await environments.localReply(threadId, words, { ids, settled: true });
         if (res.ok && open) {
@@ -1306,14 +1320,16 @@ export async function createApp(opts?: {
         }
         if (res.ok || !res.failedBeforeDelivery || res.refused || elsewhere) return outcomeOf(res, open);
       }
+      if (current && open) return notYet('T3 did not confirm this answer');
       const known = await lookAgain();
       if (known) return known;
       // The command gives no ID, so the next look needs the words of this try, which can differ from the first.
-      keep(null, hashReplyText(words));
+      if (!keep(null, hashReplyText(words))) return notSent('This answer has changed.');
       const res = outcomeOf(await environments.localReply(threadId, words), open);
       if (res.sentNothing) keep(named, open?.messageHash);
       return res;
     } catch (err) {
+      if (attempted) throw err; // Flow must look for the message before trying again.
       // Only the record can fail, and never after its message went out.
       console.warn('[comms] could not write the record of a note:', err);
       return notSent('Local storage is unavailable or read-only. Nothing was sent to T3.');
@@ -1351,38 +1367,75 @@ export async function createApp(opts?: {
     return res;
   }
 
-  /** Refuses a note while T3 waits for another answer in the thread, because it would take the note for it. */
-  async function blockNote(reply: FastifyReply, threadId: string, live: ThreadRead | null): Promise<boolean> {
-    if (!live) return blockWaitingPrompt(reply, threadId);
-    if (live.waits) reply.code(409).send({ error: T3_ASKS, dispatchFailedBeforeDelivery: true });
-    return live.waits;
-  }
-
-  async function blockWaitingPrompt(reply: FastifyReply, threadId: string): Promise<boolean> {
+  /** The check also runs when there is no longer a web request, after a Flow answer's Undo time. */
+  async function noteRefusal(threadId: string, live: ThreadRead | null): Promise<ThreadRefusal | null> {
+    if (live) return live.waits ? { status: 409, error: T3_ASKS } : null;
     if (hasInFlightPendingRequestForThread(threadId)) {
-      reply.code(409).send({
-        error: 'A response to the pending T3 prompt on this thread is already in flight. Wait for it to finish before sending another message.',
-        dispatchFailedBeforeDelivery: true,
-      });
-      return true;
+      return { status: 409, error: 'A response to the pending T3 prompt on this thread is already in flight. Wait for it to finish before sending another message.' };
     }
     const cached = () => store.hasWaitingNativePrompt(threadId);
     if (!cached()) {
-      const live = await livePromptState(threadId);
-      if (live === 'unavailable') {
-        reply.code(503).send({
-          error: 'Could not verify whether a native T3 prompt is waiting because T3 history is temporarily locked or unavailable. Nothing was sent; retry shortly.',
-          dispatchFailedBeforeDelivery: true,
-        });
-        return true;
+      const state = await livePromptState(threadId);
+      if (state === 'unavailable') {
+        return { status: 503, error: 'Could not verify whether a native T3 prompt is waiting because T3 history is temporarily locked or unavailable. Nothing was sent; retry shortly.' };
       }
-      if (live === 'none' && !cached() && !hasInFlightPendingRequestForThread(threadId)) return false;
+      if (state === 'none' && !cached() && !hasInFlightPendingRequestForThread(threadId)) return null;
     }
-    reply.code(409).send({
-      error: 'A native T3 prompt is waiting on this thread. Answer it before sending another message to this thread.',
-      dispatchFailedBeforeDelivery: true,
-    });
-    return true;
+    return { status: 409, error: 'A native T3 prompt is waiting on this thread. Answer it before sending another message to this thread.' };
+  }
+
+  async function blockNote(reply: FastifyReply, threadId: string, live: ThreadRead | null): Promise<boolean> {
+    const refusal = await noteRefusal(threadId, live);
+    if (refusal) refuseThread(reply, refusal);
+    return !!refusal;
+  }
+
+  function blockWaitingPrompt(reply: FastifyReply, threadId: string) {
+    return blockNote(reply, threadId, null);
+  }
+
+  async function deliverFlow({ thread, words, record, uncertain, current }: FlowDelivery): Promise<Delivery> {
+    if (!isValidThreadId(thread)) return { why: 'The thread ID is not valid.' };
+    const later = { why: uncertain ? UNCERTAIN : NOT_TAKEN, retry: true };
+    const refused = { why: uncertain ? UNCERTAIN : 'This thread cannot take an answer. Check it in T3.' };
+    const opened = await openDraftThread(thread, true);
+    if ('error' in opened) return opened.status === 503 ? later : refused;
+    const { live } = opened;
+    let prior: NoteTry | null = null;
+    if (uncertain) {
+      prior = store.db.prepare(`SELECT id, message_id AS messageId, reply_id AS replyId, message_hash AS messageHash,
+        created_at AS createdAt, draft_told_at AS toldAt FROM dispatched_replies WHERE id = ?`).get(record) as NoteTry;
+      if (!prior) return later;
+      if (prior.toldAt) return 'sent';
+      const found = await findNote(thread, prior, words, live);
+      if (found?.live) {
+        keepNote({ id: record, messageId: found.id });
+        return 'sent';
+      }
+      // The command picks an ID itself. Only a named message over the link can safely go out again.
+      if (!underOurId(prior) || !environments.namesReplies()) return later;
+    }
+    if (!live && t3HistoryAvailable(config)) {
+      // The command can reopen a settled thread, but an archived or deleted one must stay closed.
+      const result = await runT3Sql<{ closed: number; waits: number }>(config, `
+        SELECT archived_at IS NOT NULL OR deleted_at IS NOT NULL AS closed,
+          EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id = '${thread}'
+            AND type IN ('approval_request', 'secret_request', 'user_input_request') AND status IN ('waiting', 'pending', 'running', 'in_progress')) AS waits
+        FROM orchestration_v2_projection_threads WHERE thread_id = '${thread}' LIMIT 1`, 1);
+      if (result.error) return later;
+      if (!result.rows.length || result.rows[0].closed) return refused;
+      if (result.rows[0].waits) return { why: uncertain ? UNCERTAIN : T3_ASKS };
+    }
+    const blocked = await noteRefusal(thread, live);
+    if (blocked) return blocked.status === 503 ? later : { why: uncertain ? UNCERTAIN : T3_ASKS };
+    if (!current()) return { why: uncertain ? UNCERTAIN : 'This has changed since you answered. Look at it again.' };
+    const res = await postNote(thread, words, record, prior, null, current);
+    if (res.ok) {
+      keepNote({ id: record, messageId: res.messageId });
+      return 'sent';
+    }
+    if (!res.preDelivery) return { why: UNCERTAIN, retry: true };
+    return res.refused ? refused : later;
   }
 
   // Fresh T3 source verification right before dispatching `/decide`, `/take-default`, or `/reply`
@@ -2825,16 +2878,41 @@ export async function createApp(opts?: {
   const flow = config.flowFile ? new FlowFile(config.flowFile, () => {
     if (sync.flow?.list) sync.nameFlowThreads(sync.flow.list.threads);
     sync.announce();
-  }) : undefined;
+  }, opts?.flowOpen) : undefined;
   if (flow) {
     sync.flow = flow;
-    app.addHook('onReady', async () => flow.start(!opts?.disableTimer));
+    app.addHook('onReady', async () => { void flow.start(!opts?.disableTimer); });
     app.addHook('preClose', async () => flow.close());
   }
   app.get('/api/flow', async (_req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     if (!flow?.body) return reply.code(404).send({ error: 'Flow has no list yet.' });
     return reply.type('application/json; charset=utf-8').send(flow.body);
+  });
+
+  const flowAnswers = flow && createFlowAnswers({
+    store, list: () => flow.list, changed: () => sync.announce(), deliver: deliverFlow,
+  });
+  if (flowAnswers) {
+    sync.flowAnswers = flowAnswers.snapshot;
+    app.addHook('onReady', async () => flowAnswers.resume());
+    app.addHook('preClose', async () => flowAnswers.stop());
+  }
+
+  app.post('/api/flow/answers', async (req, reply) => {
+    if (!flowAnswers) return reply.code(404).send({ error: 'Flow has no list yet.' });
+    const press = flowAnswerRequestSchema.safeParse(req.body);
+    if (!press.success) return reply.code(400).send({ error: 'Choose a question and an answer or write your own.' });
+    const result = flowAnswers.take(press.data);
+    return 'error' in result ? reply.code(409).send(result) : result;
+  });
+
+  const flowUndo = z.object({ id: z.string().min(1).max(100) });
+  app.post('/api/flow/answers/undo', async (req, reply) => {
+    if (!flowAnswers) return reply.code(404).send({ error: 'Flow has no list yet.' });
+    const press = flowUndo.safeParse(req.body);
+    if (!press.success) return reply.code(400).send({ error: 'Choose an answer to take back.' });
+    return { fate: flowAnswers.undo(press.data.id) };
   });
 
   // Full live snapshot. `?includeHidden=1` returns the rows of hidden groups too.
@@ -7330,7 +7408,7 @@ export async function createApp(opts?: {
     commsTurns.stop();
     automation.close();
     await scheduledRun;
-    await Promise.all([outgoing.settled(), push.settled?.()]);
+    await Promise.all([outgoing.settled(), flowAnswers?.settled(), push.settled?.()]);
     await sync.close();
     await connectorRuntime.signIn.sessions.close();
     voice.close();

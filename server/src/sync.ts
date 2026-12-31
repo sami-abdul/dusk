@@ -2585,6 +2585,7 @@ export class SyncEngine {
     // This information lives only on the page. Stored checks can raise alerts and make cards.
     if (this.flow?.health) health.push(this.flow.health);
     const flow = this.flow?.state;
+    if (flow && this.flowAnswers) flow.answers = this.flowAnswers();
     const t3 = this.environmentHealth?.();
     const unconnected = t3?.state === 'absent' ? this.unconnected?.() : null;
     const subscriptions = this.store.listSubscriptions();

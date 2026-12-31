@@ -31,6 +31,8 @@ export const sentFrom = {
   signIn: (card: Named, isSaved: boolean) => `${isSaved ? 'Saved in T3' : 'Declined'}: ${card?.title ?? 'a sign-in'}`,
 };
 
+export const answeredInFlow = (what: string) => 'Answered in Flow: ' + Array.from(what).slice(0, 200).join('');
+
 export const cardCount = (n: number) => `${n} card${n === 1 ? '' : 's'}`;
 
 /** A picked plan with its model and effort, as the plan list names them: "Claude Work, Opus 4.8, High". */
