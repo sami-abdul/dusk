@@ -5,12 +5,14 @@ import { placeList, type Entry } from '@dusk/shared/flow';
 import { flowShop } from '../../../../../packages/shared/src/__tests__/fixtures/flow-shop';
 import { installSessionStorage } from '@/components/composer/__tests__/card-harness';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { useSettled } from '@/hooks/useSettled';
 import { fieldOf, writeNote } from '@/lib/flow-sending';
 import { daysAgo, FlowCard, LostCard } from '../FlowCard';
 import { FlowPage } from '../FlowPage';
 import { useFlowList } from '../useFlowList';
 
 vi.mock('../useFlowList', () => ({ useFlowList: vi.fn() }));
+vi.mock('@/hooks/useSettled', () => ({ useSettled: vi.fn(() => () => true) }));
 
 const NOW = Date.parse('2027-03-02T10:00:00Z');
 const HOUR = 3_600_000;
@@ -187,6 +189,26 @@ describe('the card', () => {
     // Answered again from there
     const since = words(render(<LostCard fields={['ask:ask-14?']} list={list} answers={new Map([['ask:ask-14', back({ ask: 'ask-14', answer: 'The buyer', state: 'waiting' })]])} phone={false} onShow={none} onDelete={none} onClose={none} />));
     expect(since).toContain('You have answered it since. The buyer');
+    // Nothing is left to delete
+    expect(since).not.toContain('Delete');
+  });
+
+  it('shows all that its Delete takes, and says that nothing brings it back', () => {
+    writeNote('ask:ask-14?', 'Harbour Lane pays its own.');
+    const since: FlowAnswer = { id: 'two', ask: 'ask-14', answer: 'The buyer', at: ago(1), state: 'sent' };
+    const said = words(render(<LostCard fields={['ask:ask-14?']} list={list} answers={new Map([['ask:ask-14', since]])} phone={false} onShow={none} onDelete={none} onClose={none} />));
+    expect(said).toContain('You have answered it since. The buyer This is still in its field in this browser. “Harbour Lane pays its own.” Open the question Delete Only in this browser, and for good.');
+  });
+
+  it('gives a press on its buttons a moment again when a new list names another thread for them', () => {
+    const stoodFor = (name: string) => {
+      vi.mocked(useSettled).mockClear();
+      const now = placeList({ ...flowShop(NOW), threads: [{ name, id: name }] });
+      render(<FlowCard entry={now.entries.get('cart-12')!} list={now} newest={now} held={null} answer={undefined} nowMs={NOW} own={own} phone={false} onClose={none} onAnswered={none} answerOf={none} />);
+      return vi.mocked(useSettled).mock.calls[0][0];
+    };
+    expect(stoodFor('lead')).toBe(stoodFor('lead'));
+    expect(stoodFor('lead')).not.toBe(stoodFor('night'));
   });
 
   it.each([

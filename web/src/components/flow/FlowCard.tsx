@@ -54,10 +54,11 @@ function readIn(entry: Entry, list: PlacedList): string {
   const asks = questionOf(entry, list);
   return JSON.stringify([fieldAt(entry), asks?.question, asks?.advice, asks?.answers]);
 }
-/** Whether they read the same in both, and the same one gets it. A list that names nobody for a while takes nothing of the question away. */
-function isAsRead(entry: Entry, list: PlacedList, now: Entry, newest: PlacedList): boolean {
-  const [before, after] = [threadOf(entry, list), threadOf(now, newest)];
-  return readIn(entry, list) === readIn(now, newest) && (!before || !after || before.name === after.name);
+/** Whether they read the same in both, and the same one gets it. A list that names nobody for a while takes nothing of the question away,
+    so `named` is the last one that they read of. */
+function isAsRead(entry: Entry, list: PlacedList, named: string | undefined, now: Entry, newest: PlacedList): boolean {
+  const next = threadOf(now, newest)?.name;
+  return readIn(entry, list) === readIn(now, newest) && (!named || !next || named === next);
 }
 
 export interface Kept {
@@ -71,22 +72,22 @@ export interface Kept {
 
 /** The entry of an open card. While something is typed or spoken for it, its question stays as it was read, whatever a new list brings. */
 export function useKept(key: string | null, found: Entry | undefined, list: PlacedList): Kept | null {
-  const before = useRef<{ key: string; entry: Entry; list: PlacedList; isGone: boolean } | null>(null);
+  const before = useRef<{ key: string; entry: Entry; list: PlacedList; isGone: boolean; named: string | undefined } | null>(null);
   const [, draw] = useState(0);
   const last = key !== null && before.current?.key === key ? before.current : null;
   const place = last && fieldAt(last.entry);
   const typed = useIsTyped(place);
   const speaks = useWordsToCome(place === null ? '' : flowCardId(place));
   const has = typed || speaks;
-  const held = !last ? null : !found ? (has || last.isGone ? 'gone' : null) : has && !isAsRead(last.entry, last.list, found, list) ? 'changed' : null;
+  const held = !last ? null : !found ? (has || last.isGone ? 'gone' : null) : has && !isAsRead(last.entry, last.list, last.named, found, list) ? 'changed' : null;
   const shown = held ? last : found ? { entry: found, list } : null;
   useEffect(() => {
-    before.current = key !== null && shown ? { key, entry: shown.entry, list: shown.list, isGone: held === 'gone' } : null;
+    before.current = key !== null && shown ? { key, entry: shown.entry, list: shown.list, isGone: held === 'gone', named: threadOf(shown.entry, shown.list)?.name ?? last?.named } : null;
   });
   if (key === null || !shown) return null;
   const showNow = () => {
     if (!found) return;
-    before.current = { key, entry: found, list, isGone: false };
+    before.current = { key, entry: found, list, isGone: false, named: threadOf(found, list)?.name };
     // The person sees them there before anything goes out
     if (held === 'changed') moveNote(place!, fieldAt(found), found.id);
     draw((count) => count + 1);
@@ -117,6 +118,14 @@ const CameBack = ({ answer, words = answer.words, isBefore }: { answer: FlowAnsw
   </div>
 );
 
+/** Takes words off this browser, and says that nothing brings them back. */
+const DeleteHere = ({ onClick }: { onClick: () => void }) => (
+  <>
+    <Button type="button" size="compact" variant="secondary" onClick={onClick}>Delete</Button>
+    <small>Only in this browser, and for good.</small>
+  </>
+);
+
 /** What somebody answered or wrote for what this entry asked before. It stands beside the question, and never in its field. */
 function Before({ entry, field, list, answer }: { entry: Entry; field: string; list: PlacedList; answer: FlowAnswer | undefined }) {
   const notes = useNotesOn(entry.id).filter((one) => one.field !== field && ![...list.asks.values()].some((other) => fieldAt(other) === one.field));
@@ -128,7 +137,7 @@ function Before({ entry, field, list, answer }: { entry: Entry; field: string; l
         <div key={one.field} className="flow-notice">
           <b>You wrote this for what stood here before.</b>
           <Given words={one.note} />
-          <Button type="button" size="compact" variant="secondary" className="mt-1.5" onClick={() => writeNote(one.field, '')}>Delete</Button>
+          <div className="flow-delete mt-1.5"><DeleteHere onClick={() => writeNote(one.field, '')} /></div>
         </div>
       ))}
     </>
@@ -140,16 +149,22 @@ export const entryAt = (list: PlacedList, { ask, entry }: Pick<FlowAnswer, 'ask'
 
 /** One of several answers that came back, or one whose question is not in the list any more. */
 function LostAnswer({ of, entry, answer, onShow, onDelete }: { of: string; entry: Entry | undefined; answer: FlowAnswer | undefined; onShow: (entry: Entry) => void; onDelete: () => void }) {
-  const note = useDraftNote(of);
+  const typed = useDraftNote(of);
+  const note = typed.trim() && typed;
   const { ask, entry: id } = placeOfField(of);
   const came = answer?.state === 'back';
   return (
     <section data-flow-lost={of}>
       <h3>{entry ? plainWords(titleOf(entry).slice(0, 400)) : `${ask ?? id} is not in the list any more`}</h3>
-      <div className="mt-1.5">{came ? <CameBack answer={answer} words={note || answer.words} /> : answer ? <div className="flow-notice"><b>You have answered it since.</b><Given {...answer} /></div> : note ? <div className="flow-notice"><b>You typed this for it.</b><Given words={note} /></div> : <p>Nothing of yours is left here.</p>}</div>
-      <div className="flex flex-wrap gap-1.5">
+      <div className="mt-1.5">{came ? <CameBack answer={answer} words={note || answer.words} /> : answer ? (
+        <>
+          <div className="flow-notice"><b>You have answered it since.</b><Given {...answer} /></div>
+          {note && <div className="flow-notice"><b>This is still in its field in this browser.</b><Given words={note} /></div>}
+        </>
+      ) : note ? <div className="flow-notice"><b>You typed this for it.</b><Given words={note} /></div> : <p>Nothing of yours is left here.</p>}</div>
+      <div className="flow-delete">
         {entry && <Button type="button" size="compact" variant="secondary" onClick={() => onShow(entry)}>Open the question</Button>}
-        {(came || note) && <Button type="button" size="compact" variant="secondary" onClick={() => { forget(of, came ? answer : undefined); onDelete(); }}>Delete</Button>}
+        {(came || note) && <DeleteHere onClick={() => { forget(of, came ? answer : undefined); onDelete(); }} />}
       </div>
     </section>
   );
@@ -259,8 +274,8 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
   const stands = Boolean(answer && answerStands(answer, nowMs));
   const isGone = held === 'gone';
   const isOpen = !stands && thread !== null && !isGone;
-  // Another question opens in the place of this one, often with the same buttons
-  const settled = useSettled(`${isOpen} ${readIn(entry, list)}`);
+  // Another question opens in the place of this one, often with the same buttons, and a new list can name another thread for it
+  const settled = useSettled(`${isOpen} ${readIn(entry, list)} ${thread?.name}`);
   const speaks = useWordsToCome(card.id);
   /** Sends what is typed, with the pressed answer. For a question that is another one by now it shows that one, and sends nothing. */
   const send = (label?: string): boolean => {
@@ -281,7 +296,7 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
     }
     if (label === undefined && !words) return false;
     const reason = entry.why?.reason;
-    sendAnswer({ ...(entry.ask ? { ask: entry.ask.id } : { entry: entry.id, ...(reason && { reason }) }), ...(label !== undefined && { answer: label }), ...(words && { words }) }, entry.id);
+    sendAnswer({ ...(entry.ask ? { ask: entry.ask.id } : { entry: entry.id, ...(reason && { reason }) }), ...(label !== undefined && { answer: label }), ...(words && { words }) }, entry.id, titleOf(entry));
     onAnswered();
     return true;
   };

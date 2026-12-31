@@ -4,6 +4,7 @@ import { BRAND } from '@dusk/shared/brand';
 import { answerKey, answerPlace, type PlacedList } from '@dusk/shared/flow';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { newTryId } from './access-api';
+import { excerptOf } from './comms-words';
 import { ApiError } from './api';
 import { draftStorageKey, readCardDraft, subscribeCardDrafts, writeCardDraft } from './draft-store';
 import { asOne, readShared, share, sharedUnder, subscribeShared } from './every-window';
@@ -45,6 +46,8 @@ interface Press {
   undo?: true;
   /** The entry it was given on. */
   on?: string;
+  /** What it is about, for a notice that comes long after. */
+  about?: string;
   /** When it began to go back. */
   since?: number;
 }
@@ -157,10 +160,10 @@ const isRefusal = (error: unknown): error is ApiError => error instanceof ApiErr
 const isFromFlow = (error: unknown): error is ApiError => isRefusal(error) && REFUSED.includes(error.status);
 
 /** Sends a pressed answer and typed words as one, and takes the words out of their box. `on` is the entry whose card it was. */
-export function sendAnswer(answer: Omit<FlowAnswerRequest, 'id'>, on?: string): void {
+export function sendAnswer(answer: Omit<FlowAnswerRequest, 'id'>, on?: string, about?: string): void {
   const id = newTryId();
   asOne(() => {
-    keepPress(id, { request: { ...answer, id }, at: new Date().toISOString(), step: 'new', on });
+    keepPress(id, { request: { ...answer, id }, at: new Date().toISOString(), step: 'new', on, ...(about && { about: excerptOf(about) }) });
     writeNote(fieldOf(answer), '');
   });
   offered.add(id);
@@ -235,8 +238,10 @@ async function bringBack(id: string, press: Press, undo = press.undo, waits = ()
       if (fate === 'back') return void keepPress(id, null);
       if (fate) {
         keepPress(id, fate === 'going' ? { ...press, step: 'taken' } : null);
-        if (undo) toast.warning(fate === 'sent' ? 'It went out already' : 'It goes out already', noteOf(id));
-        else toast.success('Sent', { ...noteOf(id), duration: REPLY_UNDO_MS });
+        // The page may have been closed in between, for a day
+        const note = { ...noteOf(id), description: press.about && `“${press.about}”` };
+        if (undo) toast.warning(fate === 'sent' ? 'It went out already' : 'It goes out already', note);
+        else toast.success('Sent', note);
         return;
       }
       const isLate = Date.now() - since > GIVE_UP_MS;

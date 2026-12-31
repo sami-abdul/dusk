@@ -252,6 +252,20 @@ describe('an answer whose window closed', () => {
     expect(undone()).toHaveLength(1);
   });
 
+  it('is named when it went out, because the page may have been closed for a day', async () => {
+    onAnswer = () => new Promise(() => undefined);
+    const closed = await loadWindow();
+    closed.sendAnswer(press, 'cart-12', 'The bill goes to **the buyer**');
+    expect(toast.success).toHaveBeenLastCalledWith('Sent', expect.objectContaining({ description: undefined }));
+    vi.clearAllTimers();
+    vi.setSystemTime(Date.now() + 24 * 3_600_000);
+    onUndo = says(200, { fate: 'sent' });
+    const page = await loadWindow();
+    page.hears();
+    await later(1000);
+    expect(toast.success).toHaveBeenLastCalledWith('Sent', expect.objectContaining({ description: '“The bill goes to the buyer”' }));
+  });
+
   it('goes back when its Undo was cut off, also while the server shows the answer', async () => {
     onUndo = () => new Promise(() => undefined);
     const closed = await loadWindow();
