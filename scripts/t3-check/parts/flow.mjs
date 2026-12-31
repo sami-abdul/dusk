@@ -120,8 +120,8 @@ export async function run({ report, rig, scene, out }) {
   };
   const quiet = (ids) => rig.alerts().filter((a) => ids.includes(a.cardId));
   const oldQuestion = 'Should I order the oak chairs or the pine ones?';
-  const openThread = (s, id, text) => s.cards.some((c) => c.status === 'open' &&
-    (c.threadId === id || c.threadId?.endsWith('/' + id)) && c.summary.includes(text));
+  const inThread = (c, id) => c.status === 'open' && (c.threadId === id || c.threadId?.endsWith('/' + id));
+  const openThread = (s, id, text) => s.cards.some((c) => inThread(c, id) && c.summary.includes(text));
   try {
     await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
     await rig.wantAlerts();
@@ -209,13 +209,20 @@ export async function run({ report, rig, scene, out }) {
       await report.point(`Kill ${APP} ${delay / 1000} s after a press`, async () => {
         const one = rest[i];
         prepare(one);
-        const start = Date.now();
         check((await press(one)).taken, 'The press was refused.');
-        await sleep(Math.max(0, delay - (Date.now() - start)));
-        await rig.exec('laptop', ['sh', '-ec', 'kill -KILL "$(cat /tmp/dusk.pid)"']);
-        const elapsed = Date.now() - start;
+        const start = Date.parse(answer(await snapshot(), one).at);
+        // Time the signal inside the rig. Starting docker exec at 4.9 s can miss the end of Undo.
+        const killed = await rig.exec('laptop', ['node', '-e', `
+          const pid = Number(require('node:fs').readFileSync('/tmp/dusk.pid', 'utf8'));
+          setTimeout(() => {
+            process.kill(pid, 'SIGKILL');
+            console.log(Date.now());
+          }, Number(process.argv[1]) - Date.now());
+        `, String(start + delay)]);
+        const elapsed = Number(killed) - start;
         await until('the server to stop', async () => !await rig.running('laptop', 'dusk'));
         await again();
+        check(Math.abs(elapsed - delay) < 100, `Tried for ${delay} ms, stopped at ${elapsed} ms.`);
         const s = await when('delivery or return', (s) => ['sent', 'back'].includes(answer(s, one)?.state), 145_000);
         const result = answer(s, one);
         if (result.state === 'sent') await sent(one);
@@ -234,6 +241,7 @@ export async function run({ report, rig, scene, out }) {
         check((await press(one)).taken, 'The press was refused.');
         await scene.stop('laptop');
         try {
+          check(!await rig.running('laptop', 't3'), 'T3 did not stop.');
           await sleep(seconds * 1000);
         } finally {
           await scene.start('laptop');
@@ -264,7 +272,7 @@ export async function run({ report, rig, scene, out }) {
         { tool: 't3_thread_send', input: { threadId: id, message: 'Ask with a form.' } },
         { say: 'I asked for a form.' },
       ] });
-      const s = await when('the form', (s) => s.cards.some((c) => c.status === 'open' && c.threadId === id && c.metadata.t3Question));
+      const s = await when('the form', (s) => s.cards.some((c) => inThread(c, id) && c.metadata.t3Question));
       check(openThread(s, old, oldQuestion), 'The earlier thread lost its question.');
       return 'A plain question and a form appeared without a person writing there. The old thread still waits.';
     });
@@ -347,7 +355,9 @@ export async function run({ report, rig, scene, out }) {
         ask: i < 80 ? (i ? ask(101 + i) : big) : undefined,
       }));
       const s = await read();
-      check(flowCards(s).filter(c => c.status === 'open').length === 80, 'Expected 80 open cards.');
+      const reading = await rig.dusk('/api/flow');
+      check(reading.list.points.length === 2500 && reading.list.points[0].title.length === 3000, 'The big list was cut short.');
+      check(flowCards(s).filter((c) => c.status === 'open').length === 80, 'Expected 80 open cards.');
       await cdp.waitFor(find(`[data-queue-row][data-card-id="${card(s, big).id}"]`), 'the new inbox');
       const measure = (button, shows) => js(`(async () => {
         const at = performance.now();
