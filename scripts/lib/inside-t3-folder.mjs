@@ -62,6 +62,23 @@ function checkLinks({ folder, ...places }) {
   }
 }
 
+/** For the list before confirmation. Do not create a lock file just to look. */
+export function busy({ lock }) {
+  const file = there(lock);
+  if (!file) return false;
+  if (!file.isFile()) return true;
+  const db = new DatabaseSync(lock, { readOnly: true });
+  try {
+    db.exec('PRAGMA schema_version');
+    return false;
+  } catch (err) {
+    if (/locked/.test(err.message)) return true;
+    throw err;
+  } finally {
+    db.close();
+  }
+}
+
 /** Does the work while no other run is in the folder. The system lets go of the lock when a run ends, however it ends. */
 export async function alone(p, work) {
   checkRights(p);
@@ -186,7 +203,8 @@ export async function takeAway(p, check) {
   try {
     fs.rmdirSync(p.folder);
     return true;
-  } catch {
+  } catch (err) {
+    if (err.code !== 'ENOTEMPTY' && err.code !== 'EEXIST') throw err;
     return false;
   }
 }

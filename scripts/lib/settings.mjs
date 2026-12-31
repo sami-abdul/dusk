@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { again, CODE } from './product.mjs';
 import { run } from './shell.mjs';
+import { resolveT3DataDir } from './t3-data.mjs';
 import { Stop } from './talk.mjs';
 import { fill, writeWhole } from './versions.mjs';
 
@@ -46,6 +47,17 @@ function read(file) {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (err) {
     throw new Stop(`${file} cannot be read: ${err.message}. Fix it, then run this again:${again()}`);
+  }
+}
+
+/** The same choice as the server. An unreadable setting is no reason to guess a folder for removal. */
+export function t3DataDir() {
+  try {
+    const configured = process.env.T3_DATA_DIR?.trim() || read(mainFile()).t3DataDir;
+    const folder = resolveT3DataDir(os.homedir(), configured);
+    return path.isAbsolute(folder) ? folder : undefined;
+  } catch {
+    return undefined;
   }
 }
 
