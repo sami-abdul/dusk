@@ -1236,6 +1236,7 @@ export class Store {
       .prepare(
         `SELECT id FROM cards
          WHERE status IN ('done', 'hidden') AND ${shown}
+           AND (fingerprint NOT GLOB 'flow:*' OR json_extract(metadata_json, '$.flowGone') IS NOT 1)
          ORDER BY ${CLOSED_AT} DESC, ${CLOSED_TOGETHER} LIMIT ?`
       )
       .all(...hiddenGroups, resolvedLimit);
@@ -1249,7 +1250,7 @@ export class Store {
   listCardsForPage(ids: readonly string[]): InboxCard[] {
     return ids.flatMap((id) => {
       const card = this.getCardById(id);
-      return card ? [card.status === 'open' || card.status === 'snoozed' ? card : archivedCard(card)] : [];
+      return card && !card.metadata.flowGone ? [card.status === 'open' || card.status === 'snoozed' ? card : archivedCard(card)] : [];
     });
   }
 

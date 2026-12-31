@@ -3340,7 +3340,7 @@ export async function createApp(opts?: {
     const route = req.routeOptions.url;
     if (req.method !== 'POST' || !route?.startsWith('/api/cards/:id/') || route === '/api/cards/:id/status') return;
     const card = store.getCardById((req.params as { id: string }).id);
-    if (card && isFlowCard(card)) return reply.code(409).send(answerInFlow);
+    if (card && isFlowCard(card)) return reply.code(422).send(answerInFlow);
   });
 
   app.post('/api/cards/:id/reply', { preSerialization: sayOutcome }, async (req, reply) => {
@@ -4706,7 +4706,7 @@ export async function createApp(opts?: {
       });
     }
 
-    if (!canMove(card, body.status, body.snoozedUntil)) return reply.code(409).send(answerInFlow);
+    if (!canMove(card, body.status, body.snoozedUntil)) return reply.code(422).send(answerInFlow);
     // Undo and Reopen have nothing left to do for a card that is back by itself, such as with a newer ask.
     if (body.status === 'open' && card.status === 'open') return { ok: true, snapshot: sync.emitSnapshot() };
     if (!matchesCardExpectations(card, body) ||
@@ -4874,13 +4874,20 @@ export async function createApp(opts?: {
       return reply.code(400).send({ error: 'snoozedUntil is required when batch-snoozing cards' });
     }
 
-    if (body.ids.some(id => !canMove(store.getCardById(id), body.status, body.snoozedUntil))) return reply.code(409).send(answerInFlow);
-    // Among cards that are closed together, an alert stays.
+    // Leave Flow questions to Flow and open alerts to the machine that raised them.
+    let questions = 0;
     const ids = body.ids.filter((id) => {
-      const card = isClosed(body.status) && store.getCardById(id);
-      return !card || !onlyClosesByItself(card);
+      const card = store.getCardById(id);
+      if (card && isFlowCard(card)) {
+        questions++;
+        return false;
+      }
+      return !card || !isClosed(body.status) || !onlyClosesByItself(card);
     });
-    if (ids.length === 0 && body.ids.length > 0) return reply.code(409).send(staysOpen);
+    if (ids.length === 0 && body.ids.length > 0) {
+      if (questions === body.ids.length) return reply.code(422).send(answerInFlow);
+      return reply.code(409).send(staysOpen);
+    }
 
     const reopened = isClosed(body.status) ? []
       : ids.flatMap((id) => store.getCardById(id) ?? []).filter((card) => isClosed(card.status));
@@ -4930,9 +4937,14 @@ export async function createApp(opts?: {
 
   app.post('/api/cards/batch-restore', async (req, reply) => {
     const body = batchCardRestoreRequestSchema.parse(req.body);
-    if (body.entries.some(e => !canMove(store.getCardById(e.id), e.status, e.snoozedUntil))) return reply.code(409).send(answerInFlow);
+    // Undo of a single snooze also comes through here.
+    const entries = body.entries.filter(e => {
+      const card = store.getCardById(e.id);
+      return body.entries.length === 1 ? canMove(card, e.status, e.snoozedUntil) : !card || !isFlowCard(card);
+    });
+    if (!entries.length) return reply.code(422).send(answerInFlow);
 
-    const { restoredCount, skippedCount } = putBack(body.entries.map((e) => ({
+    const { restoredCount, skippedCount } = putBack(entries.map((e) => ({
       id: e.id,
       status: e.status,
       snoozedUntil: e.snoozedUntil ?? null,
@@ -4950,11 +4962,11 @@ export async function createApp(opts?: {
 
     if (restoredCount > 0) {
       store.recordAudit({
-        action: body.entries.length === 1 ? 'card_undo' : 'batch_card_undo',
+        action: entries.length === 1 ? 'card_undo' : 'batch_card_undo',
         targetType: 'card',
-        targetId: body.entries[0].id,
-        summary: body.entries.length === 1
-          ? `Back in ${CARD_TAB[body.entries[0].status]}: ${store.getCardById(body.entries[0].id)?.title}`
+        targetId: entries[0].id,
+        summary: entries.length === 1
+          ? `Back in ${CARD_TAB[entries[0].status]}: ${store.getCardById(entries[0].id)?.title}`
           : `Put ${cardCount(restoredCount)} back where ${restoredCount === 1 ? 'it was' : 'they were'}`,
         detail: skippedCount > 0 ? `${skippedCount} had changed since and stayed as ${skippedCount === 1 ? 'it was' : 'they were'}` : null,
       });

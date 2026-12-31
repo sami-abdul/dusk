@@ -18,6 +18,11 @@ Each agent question SHALL have one stored decision card by question ID. The card
 - **WHEN** an older page tries to answer or close the card outside Flow
 - **THEN** the server refuses and directs the person to Flow without starting an agent
 
+#### Scenario: Select all
+
+- **WHEN** a person selects cards together
+- **THEN** Flow questions stay out of the selection and the server moves the other cards in a mixed batch
+
 #### Scenario: Tidying
 
 - **WHEN** tidying, a plan or a rule runs
@@ -32,6 +37,11 @@ Cards SHALL close with the answer while it stands and when the question leaves. 
 - **WHEN** the list cannot be read
 - **THEN** cards follow the last good list until restart, then close quietly until the list returns
 
+#### Scenario: Closed history
+
+- **WHEN** a question leaves or the list is unavailable at startup
+- **THEN** only an answered question belongs in Closed and automatic closures take no places there
+
 #### Scenario: First reading in progress
 
 - **WHEN** a restart leaves Dusk waiting for a folder or a file
@@ -45,6 +55,11 @@ Cards SHALL close with the answer while it stands and when the question leaves. 
 ### Requirement: New questions arrive together
 
 The first list, repeats and returning questions SHALL be quiet. New questions on a later list SHALL alert together under the usual settings.
+
+#### Scenario: Rollback
+
+- **WHEN** an earlier server starts after the first list
+- **THEN** its alert log already covers the quiet cards
 
 #### Scenario: Delivery fails
 

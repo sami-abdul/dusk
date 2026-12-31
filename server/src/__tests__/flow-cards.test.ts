@@ -8,6 +8,7 @@ import { dashboardSnapshotSchema } from '@dusk/shared/schemas';
 import { groupOpenCards, sortOpenCards } from '@dusk/shared/sorting';
 import type { FlowAnswer, InboxCard } from '@dusk/shared/types';
 import { cardsForView } from '../contexts/service.js';
+import { pushKey } from '../services/push.js';
 import { reconcileCards } from '../services/card-dedup.js';
 import { at, cleanUp, database, dusk, later, signUp } from './fixtures/linked-machine.js';
 
@@ -45,6 +46,7 @@ it('puts 81 questions after other cards, outside groups, and alerts once when tw
   const before = d.snapshot();
   const cards = waiting(before.cards);
   expect(cards).toHaveLength(81);
+  expect(cards.every(c => d.store.hasPushBeenSent(pushKey(c)))).toBe(true);
   expect(cards.every(c => c.kind === 'decision' && c.threadId === null && c.groupId === null && !takesRequest(c))).toBe(true);
   expect(cardsForView(cards, new Set(['work', 'personal']))).toHaveLength(81);
   expect(cards.every(c => inGroup(c, 'all') && !inGroup(c, 'work'))).toBe(true);
@@ -97,13 +99,16 @@ it('follows Undo, failed delivery and expiry across windows without repeating th
   const { id } = d.card();
   d.answers(answer);
   expect(waiting(d.snapshot().cards)).toEqual([]);
-  expect((await d.call('POST', '/cards/' + id + '/status', { status: 'open' })).status).toBe(409);
+  expect((await d.call('POST', '/cards/' + id + '/status', { status: 'open' })).status).toBe(422);
   d.answers();
   expect(d.card().status).toBe('open');
   d.answers({ ...answer, state: 'sent', at: at(-1440) });
   expect(d.card().status).toBe('open');
   expect(d.alerts).toEqual([]);
-  d.answers({ ...answer, state: 'back', why: 'The thread closed.' });
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(d.card().askCreatedAt) });
+  try {
+    d.answers({ ...answer, state: 'back', why: 'The thread closed.' });
+  } finally { vi.useRealTimers(); }
   await vi.waitFor(() => expect(d.alerts).toEqual([id]));
   d.sync.announce();
   await d.sync.syncNow();
@@ -117,13 +122,13 @@ it('refuses actions from older pages, tidying and rules, even with two identical
   const { id } = d.card();
   const post = async (path: string, body: object) => {
     const result = await d.call('POST', '/cards/' + path, body);
-    expect([result.status, result.body.error], path).toEqual([409, 'Answer this question in Flow.']);
+    expect([result.status, result.body.error], path).toEqual([422, 'Answer this question in Flow.']);
   };
   for (const action of ['reply', 'decide', 'take-default', 'close-questions', 'answer', 'approval', 'sign-in', 'priority', 'undo-move', 'check']) {
     await post(id + '/' + action, { message: 'Go ahead.' });
   }
   await post(id + '/status', { status: 'done' });
-  await post('batch-status', { ids: [id, 'other'], status: 'done' });
+  await post('batch-status', { ids: [id], status: 'done' });
   await post('batch-restore', { entries: [{ id, status: 'done' }] });
   for (const ruleType of ['suppress', 'boost'] as const) d.store.addRule({
     ruleType, active: true, matchField: 'kind', matchValue: 'decision', priorityOverride: 'urgent', reason: 'Other decisions',
@@ -135,6 +140,49 @@ it('refuses actions from older pages, tidying and rules, even with two identical
   expect(d.card()).toMatchObject({ id, status: 'open', priority: 'normal', appliedRuleIds: [], threadId: null });
 });
 
+function ordinary(d: Awaited<ReturnType<typeof boot>>) {
+  return d.store.upsertCard({ ...d.card(), id: 'other', fingerprint: 'other', workspace: 'work', metadata: {} }).card.id;
+}
+
+it.each(['done', 'hidden'])('moves only the ordinary card to %s and restores it in a mixed batch', async status => {
+  const d = await boot(list());
+  const { id } = d.card();
+  const other = ordinary(d);
+  const move = await d.call('POST', '/cards/batch-status', { ids: [id, other], status });
+  expect(move.body.updatedIds).toEqual([other]);
+  expect(d.store.getCardById(other)?.status).toBe(status);
+  expect(d.card().status).toBe('open');
+  const restore = await d.call('POST', '/cards/batch-restore', { entries: [{ id, status }, { id: other, status: 'open' }] });
+  expect(restore.body.restoredCount).toBe(1);
+  expect(d.store.getCardById(other)?.status).toBe('open');
+  expect(d.card().status).toBe('open');
+});
+
+it('allows Undo of a single postponement and leaves it alone in a mixed restore', async () => {
+  const d = await boot(list());
+  const { id } = d.card();
+  const other = ordinary(d);
+  await d.call('POST', '/cards/' + id + '/status', { status: 'snoozed', snoozedUntil: at(1500) });
+  const entry = { id, status: 'open' };
+  await d.call('POST', '/cards/batch-restore', { entries: [entry, { id: other, status: 'open' }] });
+  expect(d.card().status).toBe('snoozed');
+  await d.call('POST', '/cards/batch-restore', { entries: [entry] });
+  expect(d.card().status).toBe('open');
+});
+
+it('keeps a manual close and an answer in Closed when 81 other questions leave', async () => {
+  const d = await boot(list(82));
+  const other = ordinary(d);
+  const { id } = d.card();
+  const gone = d.store.getCardByFingerprint('flow:q2')!.id;
+  expect((await d.call('POST', '/cards/' + other + '/status', { status: 'done' })).status).toBe(200);
+  d.answers({ id: 'press', ask: 'q1', answer: 'Green', at: at(119), state: 'sent' });
+  await d.read(list(0));
+  const closed = d.snapshot().cards.filter(c => c.status === 'done').map(c => c.id);
+  expect(closed.sort()).toEqual([other, id].sort());
+  expect((await d.call('GET', '/cards/closed?id=' + gone)).body.cards).toEqual([]);
+});
+
 it('holds the last list, closes after an unreadable start and returns quietly, even after a brief absence', async () => {
   const d = await boot(list());
   const { id } = d.card();
@@ -144,10 +192,12 @@ it('holds the last list, closes after an unreadable start and returns quietly, e
   await d.close();
   const again = await boot(undefined, d.db);
   expect(again.card().status).toBe('done');
+  expect(again.snapshot().cards.some(c => c.id === id)).toBe(false);
   await again.read(list());
   expect(again.card()).toMatchObject({ id, status: 'open' });
   await again.read(list(0));
   expect(again.card().status).toBe('done');
+  expect(again.snapshot().cards.some(c => c.id === id)).toBe(false);
   await again.read(list());
   await again.sync.syncNow();
   expect(again.card()).toMatchObject({ id, status: 'open' });
@@ -285,7 +335,7 @@ it('closes on a press in another window and reopens on Undo', async () => {
   const answer = { id: 'press', ask: 'q1', answer: 'Green', words: 'For the cart.' };
   expect((await d.call('POST', '/flow/answers', answer)).body).toEqual({ taken: true });
   expect(d.card()).toMatchObject({ id, status: 'done', resolutionNote: 'Green\nFor the cart.' });
-  expect((await d.call('POST', '/cards/' + id + '/status', { status: 'open' })).status).toBe(409);
+  expect((await d.call('POST', '/cards/' + id + '/status', { status: 'open' })).status).toBe(422);
   expect((await d.call('POST', '/flow/answers/undo', { id: answer.id })).body).toEqual({ fate: 'undone' });
   expect(d.card()).toMatchObject({ id, status: 'open', resolutionNote: null });
   expect(d.alerts).toEqual([]);

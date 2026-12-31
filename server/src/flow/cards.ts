@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { askedFirst, answerStands, isFlowCard, isWholeAsk, placeList, wholeOf } from '@dusk/shared/flow';
 import { FLOW_ANSWER_STANDS_MS, type FlowAnswer, type FlowList, type InboxCard } from '@dusk/shared/types';
 import type { Store } from '../db.js';
+import { pushKey } from '../services/push.js';
 import type { SyncEngine } from '../sync.js';
 
 const SEEN = 'flow_cards';
@@ -28,6 +29,7 @@ function align(store: Store, list: FlowList | undefined, answers: readonly FlowA
     for (const row of waiting) {
       const card = store.getCardById(String(row.id))!;
       if (!isFlowCard(card) || placed?.asks.has(card.metadata.flowAsk)) continue;
+      store.updateCardMetadata(card.id, { ...card.metadata, flowGone: true, flowNotice: undefined });
       store.updateCardStatus(card.id, 'done', {
         snoozedUntil: card.snoozedUntil,
         resolutionNote: list ? 'This question is no longer in Flow.' : 'The Flow list is unavailable.',
@@ -52,7 +54,8 @@ function align(store: Store, list: FlowList | undefined, answers: readonly FlowA
         summary: ask.question, body: ask.question, recommendedDefault: null, defaultDeadlinePkt: null, reversibleDefault: false,
         items: [], threadId: null, threadTitle: null, threadLink: null, sourceRef: null, channel: null, buriedTurns: 0,
         status: closed ? 'done' : snoozedUntil ? 'snoozed' : 'open', snoozedUntil,
-        askCreatedAt: notify || !old ? at : old.askCreatedAt,
+        // Even a return in the same millisecond needs its own alert key.
+        askCreatedAt: notify && old ? new Date(Math.max(now, Date.parse(old.askCreatedAt) + 1)).toISOString() : old?.askCreatedAt ?? at,
         resolvedAt: closed ? answer.at : null,
         resolutionNote: closed ? [answer.answer, answer.words].filter(Boolean).join('\n') : null,
         appliedRuleIds: [],
@@ -62,6 +65,8 @@ function align(store: Store, list: FlowList | undefined, answers: readonly FlowA
           flowBack: back ? answer.id : old?.metadata.flowBack,
         },
       });
+      // An older server also checks this key when catching up on alerts after a rollback.
+      if (!card.metadata.flowNotice) store.markPushSent(pushKey(card), card.id);
       if (notify) notices.push(card);
     }
   });
