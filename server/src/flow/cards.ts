@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { askedFirst, answerStands, isFlowCard, isWholeAsk, placeList, wholeOf } from '@dusk/shared/flow';
+import { askedFirst, answerStands, isFlowCard, isWholeAsk, placeList, placeOf, titleOf, wholeOf } from '@dusk/shared/flow';
 import { FLOW_ANSWER_STANDS_MS, type FlowAnswer, type FlowList, type InboxCard } from '@dusk/shared/types';
 import type { Store } from '../db.js';
 import { pushKey } from '../services/push.js';
@@ -12,6 +12,14 @@ export const answerInFlow = { error: 'Answer this question in Flow.' };
 export function canMove(card: InboxCard | null, to: string, until?: string | null): boolean {
   return !card || !isFlowCard(card) || ((card.status === 'open' || card.status === 'snoozed') &&
     (to === 'open' || (to === 'snoozed' && !!until)));
+}
+
+export function closeMissingQuestion(store: Store, card: InboxCard, list: FlowList | undefined) {
+  store.updateCardMetadata(card.id, { ...card.metadata, flowGone: true });
+  store.updateCardStatus(card.id, 'done', {
+    snoozedUntil: card.snoozedUntil,
+    resolutionNote: list ? 'This question is no longer in Flow.' : 'The Flow list is unavailable.',
+  });
 }
 
 /** The list owns the questions. Only their place in the inbox, including a snooze, belongs to the cards. */
@@ -41,11 +49,7 @@ function align(store: Store, list: FlowList | undefined, answers: readonly FlowA
         store.updateCardStatus(id, 'done', { resolvedAt: flowSentAt, resolutionNote: flowSentNote, snoozedUntil: card.snoozedUntil });
         continue;
       }
-      store.updateCardMetadata(id, { ...card.metadata, flowGone: true });
-      store.updateCardStatus(id, 'done', {
-        snoozedUntil: card.snoozedUntil,
-        resolutionNote: list ? 'This question is no longer in Flow.' : 'The Flow list is unavailable.',
-      });
+      closeMissingQuestion(store, card, list);
     }
     if (!placed) return;
     for (const [flowOrder, entry] of askedFirst(placed.asks.values()).entries()) {
@@ -75,6 +79,7 @@ function align(store: Store, list: FlowList | undefined, answers: readonly FlowA
         appliedRuleIds: [],
         metadata: {
           flowAsk: ask.id, flowOrder,
+          flowPlace: isWholeAsk(entry) ? subject : placeOf(entry, placed), flowTitle: titleOf(entry), flowSince: ask.since,
           flowSentAt: expired ? answer.at : !answer ? old?.metadata.flowSentAt : undefined,
           flowSentNote: expired ? note : !answer ? old?.metadata.flowSentNote : undefined,
           flowNotice: notify ? 'flow:' + at : !closed ? old?.metadata.flowNotice : undefined,

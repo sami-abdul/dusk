@@ -45,6 +45,8 @@ export interface LookPlace {
   name: string;
   /** What one entry is, for the plan: "tasks with their text and comments". */
   holds: string;
+  /** Take one copy for this run. Give it back when the look ends or waits. */
+  prepare?(signal: AbortSignal): Promise<(finished: boolean) => void>;
   /** Entries that hold these words, of any age, the best first. Throws `PlaceUnread` when it cannot say, and never answers "none" then. */
   search(words: string, signal: AbortSignal): Promise<LookHits>;
   /** One entry whole, in the order in which it was written, with what stands next to it. [] when there is no such entry. */
@@ -60,6 +62,13 @@ export class PlaceUnread extends Error {
   constructor(readonly why: string, readonly againMs?: number) {
     super(why);
     this.name = 'PlaceUnread';
+  }
+}
+
+/** The link is away or the next part has to wait. Neither uses up a retry. */
+export class ThreadWaits extends PlaceUnread {
+  constructor(ms: number, readonly advanced = false) {
+    super('The conversation is still being read.', Math.max(1, Math.ceil(ms)));
   }
 }
 

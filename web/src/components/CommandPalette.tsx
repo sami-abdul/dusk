@@ -134,7 +134,8 @@ interface PaletteResult {
   id: string;
   group: string;
   label: string;
-  literal?: boolean;
+  /** The label is shown as it was written, and no mark in it is read. */
+  exact?: boolean;
   sublabel: string;
   icon: typeof Inbox;
   urgency?: UrgencyLevel;
@@ -188,8 +189,8 @@ function ResultRow({
         )}
       </span>
       <div className="relative z-10 min-w-0 flex-1">
-        <div className="truncate font-medium text-[var(--ink)] max-sm:line-clamp-2 max-sm:whitespace-normal">
-          {item.literal ? item.label : <InlineMarkdown plainLinks text={item.label} />}
+        <div className="truncate font-medium text-[var(--ink)] max-sm:line-clamp-2 max-sm:whitespace-normal max-sm:wrap-anywhere">
+          <InlineMarkdown plainLinks exact={item.exact} text={item.label} />
         </div>
         <div className={`text-xs text-[var(--ink-tertiary)] ${item.group === 'Flow' ? 'line-clamp-2 break-words' : 'truncate'}`}>{item.sublabel}</div>
       </div>
@@ -438,7 +439,8 @@ export function CommandPalette({
           return {
             id: c.id,
             ...CARD_PLACE[c.status],
-            label: cardHeadline(c), literal: isFlowCard(c),
+            label: cardHeadline(c),
+            exact: isFlowCard(c),
             sublabel: withGroup(c, issue ? `${issue.issueKey} · ${plainWords(issue.title)}` : cardSource(c)),
             urgency: c.status === 'open' ? getUrgencyLevel(c) : undefined,
             onSelect: pick(() => onSelectCard(c.id)),
@@ -555,7 +557,7 @@ export function CommandPalette({
     const extra = matches.length && points && onSelectPoint ? {
       after: workstreams,
       take: (room: number) => points.rows(matches, q, room, marked).map((point): PaletteResult => ({
-        id: `flow-point:${point.id}`, group: 'Flow', literal: true, icon: ChartNoAxesGantt, ...points.words(point),
+        id: `flow-point:${point.id}`, group: 'Flow', exact: true, icon: ChartNoAxesGantt, ...points.words(point),
         onSelect: pick(() => onSelectPoint(point.id)),
       })),
     } : undefined;

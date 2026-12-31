@@ -1,9 +1,12 @@
 import { act, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CardGlassToaster, type CardGlassToasterProps } from '@/components/CardGlassToaster';
 import { GlassToast, GlassToastAction, GlassToastDescription, type GlassToastData, type GlassToasterProps } from '@/components/liquid-glass/glass-toast';
 import { byAttr, byType, call, findAll, type Props } from '@/components/onboarding/__tests__/harness';
+import { InlineMarkdown } from '@/components/MarkdownText';
+import { cardToastRef } from '@/lib/cardToast';
 import { KeyCap } from '@/lib/key-cap';
 
 vi.mock('@/lib/card-moves', () => ({ takesBackNext: (id: string) => id === 'last' }));
@@ -65,6 +68,14 @@ describe('the notices of the app', () => {
     expect(findAll(here.children, (el) => el.type === 'button')).toHaveLength(0);
     // Without a card the words are the notice's own.
     expect(byType(notice({ description: 'Everything is up to date.' }), GlassToastDescription).children).toBeUndefined();
+  });
+
+  it('name a question of Flow letter by letter', () => {
+    const odd = 'Put a <br> and `two` [three';
+    const card = { id: 'card_f', title: 'Cart', summary: 'What?', metadata: { flowAsk: 'ask-12', flowTitle: odd }, kind: 'decision', source: 't3' } as unknown as Parameters<typeof cardToastRef>[0];
+    const words = byType(notice({ data: cardToastRef(card) as unknown as Record<string, unknown> }), GlassToastDescription);
+    expect(findAll(words.children, (el) => el.props.text === odd && el.props.exact === true)).toHaveLength(1);
+    expect(renderToStaticMarkup(<InlineMarkdown exact text={odd} />)).toBe('Put a &lt;br&gt; and `two` [three');
   });
 
   it('do not keep the focus once something in them is pressed, because they would stay for as long', async () => {

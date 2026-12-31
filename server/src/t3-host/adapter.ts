@@ -15,7 +15,7 @@ import type { RuntimeConfig } from '../types.js';
 import { routeKindOf, usableTargets } from './address.js';
 import { approvalNow, isStepBefore, linkOfRawItem, matchesSibling } from './approvals.js';
 import { inOrder } from './asks.js';
-import { Conversation, partLines } from './conversation.js';
+import { Conversation } from './conversation.js';
 import { launchOf, pickedPlan, planFor, setupOf, whyNotStarted, type NewThread } from './new-thread.js';
 import { RouteManager } from './route-manager.js';
 import type { T3ProviderLimits } from './provider-limits.js';
@@ -230,7 +230,7 @@ export class T3HostAdapter {
   constructor(readonly host: Environment, private readonly config: RuntimeConfig,
     private readonly store: EnvironmentStore, private readonly event: (event?: StreamEvent) => void,
     /** The threads of this machine the inbox holds, each with its last row. */
-    private readonly held: () => ReadonlyMap<string, { row: ShellThread }> = () => new Map()) {
+    private readonly held: () => ReadonlyMap<string, { row: ShellThread; news?: number }> = () => new Map()) {
     const look = async (route: Route, signal: AbortSignal) => {
       const info = await describe(this.address(route), signal, host.id);
       this.described(info);
@@ -888,14 +888,14 @@ export class T3HostAdapter {
   }
 
   /** What T3 says of one thread, each time as it is now. */
-  reader(id: string) {
+  reader(id: string, newestMs?: number) {
     const client = () => {
       if (!this.client?.ready || !this.connected) throw offline();
       return this.client;
     };
     return {
       newest: async () => {
-        const live = await client().newest(id);
+        const live = await client().newest(id, newestMs);
         const { thread } = live;
         // The old copy of a thread that moved to another machine takes no reply, but can still be read.
         if (thread?.id !== id || thread.deletedAt || !replyEligible(this.config, { ...thread, handoff: null })) {
@@ -903,12 +903,16 @@ export class T3HostAdapter {
         }
         return live;
       },
-      part: async (cursor: string | null, ms?: number) => client().part(id, cursor, ms),
-      find: async (query: string, at: Parameters<RpcClient['find']>[2]) => client().find(id, query, at),
-      said: async (messageId: string) => {
-        const part = await client().said(id, messageId);
-        return partLines(part)[0] ?? (part.entries.length ? 'gone' as const : null);
+      news: () => {
+        const spoke = this.spoke;
+        const thread = this.held().get(id);
+        if (!spoke || thread?.news === undefined || thread.row.deletedAt ||
+            !replyEligible(this.config, { ...thread.row, handoff: null })) return null;
+        const active = Boolean(thread.row.activeRunId);
+        if (active && !this.follows(id)) return null;
+        return { key: `${spoke.connection}/${thread.news}`, active };
       },
+      part: async (cursor: string | null, ms?: number) => client().part(id, cursor, ms),
     };
   }
 
@@ -940,7 +944,9 @@ export class T3HostAdapter {
     if (live.runtimeRequests.some((r) => r.status === 'pending')) throw new HostError(T3_ASKS, 409);
     if (!askerStillIn()) throw new HostError(SIGNED_OUT, 409);
     const busy = live.runs.some((r) => UNDER_WAY.includes(r.status));
-    return client.dispatch(data, busy, messageId);
+    const sent = await client.dispatch(data, busy, messageId);
+    this.conversations.get(data.threadId)?.replyAccepted();
+    return sent;
   }
 
   /** The connection that takes an answer now. */

@@ -5,7 +5,21 @@ import { failedWords } from '@/lib/access-api';
 import { useAgainWhenBack } from '@/lib/away';
 import { flowApi } from '@/lib/flow-api';
 
-export interface ShownList extends Omit<FlowReading, 'list'> { list: PlacedList }
+export interface ShownList extends Omit<FlowReading, 'list'> {
+  list: PlacedList;
+  /** The reading that the server spoke of when this one was asked for. It is that one, or one that is newer still. */
+  of?: string;
+}
+
+/** Whether the list that is shown is the newest one. */
+export interface Newest {
+  /** A newer one is on its way. */
+  late: boolean;
+  /** Why it could not be read. */
+  failed: string | null;
+  loading: boolean;
+  again: () => void;
+}
 
 /** The page and search share both the finished list and a read that is still on its way. */
 let last: ShownList | null = null;
@@ -20,7 +34,7 @@ export function readFlowList(rev: string): Promise<ShownList> {
   const timeout = setTimeout(() => controller.abort(new DOMException('Flow took too long.', 'TimeoutError')), 20_000);
   const read = flowApi.read(controller.signal).then(({ list, ...reading }) => {
     controller.signal.throwIfAborted();
-    last = { ...reading, list: placeList(list) };
+    last = { ...reading, list: placeList(list), of: rev };
     return last;
   }).finally(() => {
     clearTimeout(timeout);
@@ -31,7 +45,7 @@ export function readFlowList(rev: string): Promise<ShownList> {
 }
 
 /** While a new list is on its way, or cannot be read, the page keeps the one before. */
-export function useFlowList(rev: string): { shown: ShownList | null; failed: string | null; loading: boolean; again: () => void } {
+export function useFlowList(rev: string): Newest & { shown: ShownList | null } {
   const [shown, setShown] = useState(last);
   const [failed, setFailed] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -53,5 +67,5 @@ export function useFlowList(rev: string): { shown: ShownList | null; failed: str
     return () => { left = true; };
   }, [rev, attempt]);
   useAgainWhenBack(failed !== null, again);
-  return { shown, failed, loading, again };
+  return { shown, late: shown !== null && shown.rev !== rev && shown.of !== rev, failed, loading, again };
 }

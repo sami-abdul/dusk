@@ -2,12 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import webpush from 'web-push';
 import { BRAND, brandLink } from '@dusk/shared/brand';
+import { isFlowCard } from '@dusk/shared/flow';
 import { signInOf } from '@dusk/shared/t3-sign-ins';
 import { TEST_ALERT_TAG, type AlertRefusal, type AlertSettings, type QuietHoursConfig, type TestAlertResult } from '@dusk/shared/types';
 import { compareCardWhen, isNeededTodayOrOverdue, neededTogether, neededWords, remainingItemsOf, whenCardNeeded } from '@dusk/shared/when-needed';
 import { isSignIn } from '../collectors/closing-card.js';
 import type { Store } from '../db.js';
-import { lineOf } from '../long-texts.js';
+import { cutText, lineOf } from '../long-texts.js';
 import { isQuietAt } from '../onboarding/quiet-hours.js';
 import type { LetInAs } from '../own-devices.js';
 import { personTimeZone } from '../person-time.js';
@@ -726,16 +727,18 @@ export class PushService {
   private alertFor(cards: readonly News[], silent: boolean, shown?: string): string {
     const [card] = cards;
     const zone = personTimeZone() ?? undefined;
-    const names = cards.slice(0, NAMED).map((one) => lineOf(alertWords(one).title, 80));
+    // What stands in the list of Flow is sent letter by letter
+    const line = isFlowCard(card) ? cutText : lineOf;
+    const names = cards.slice(0, NAMED).map((one) => (isFlowCard(one) ? cutText : lineOf)(alertWords(one).title, 80));
     const words = alertWords(card);
     const [title, body] =
       cards.length > 1 && card.day ? [`${cards.length} cards need you ${neededTogether(cards, Date.now(), zone)}`.trimEnd(), [...names, ...(cards.length > NAMED ? [`and ${cards.length - NAMED} more`] : [])].join('\n')]
-      : cards.length > 1 && card.metadata.flowAsk ? [`${cards.length} questions in Flow`, lineOf(words.body, 180)]
+      : cards.length > 1 && card.metadata.flowAsk ? [`${cards.length} questions in Flow`, line(words.body, 180)]
       : cards.length > 1 ? [`${linkedSource(card)?.environmentName}: ${cards.length} cards need you`, lineOf(words.title, 180)]
-      : [words.title, lineOf(card.day ? `${neededWords(card, Date.now(), zone)}. ${words.body}` : words.body, 180)];
+      : [words.title, line(card.day ? `${neededWords(card, Date.now(), zone)}. ${words.body}` : words.body, 180)];
     return JSON.stringify({
       // A push service refuses an alert of more than about 4,000 bytes.
-      title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${lineOf(title, 180)}`,
+      title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${line(title, 180)}`,
       body,
       cardId: card.id,
       // Relative, so each browser opens the card at the address it uses itself.

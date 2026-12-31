@@ -17,6 +17,7 @@ import { checkLocalHistory, t3WrittenAt } from '../collectors/t3.js';
 import { readT3Approval } from '../collectors/t3-runtime-requests.js';
 import { eligibleThread, type LocalLinkSource } from '../collectors/t3-sign-in-links.js';
 import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.js';
+import { LinkedThreads } from '../look/linked-thread.js';
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
 import { clientName, computerName } from '../this-computer.js';
@@ -171,6 +172,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     plain: oldAsksUntil(deps.store, 'plain'), agentTurns: oldAsksUntil(deps.store, 'agentTurns'),
     discovery: oldAsksUntil(deps.store, 'discovery') };
   const asks = new EnvironmentAskStore(deps.store.db);
+  const linkedThreads = new LinkedThreads();
   const aggregate = new EnvironmentAggregator(config, asks, deps.store, () => sync.groupOf(), deps.answers ?? null);
   aggregate.oldUntil = oldUntil;
   aggregate.pulls = deps.pulls;
@@ -193,6 +195,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   };
   const localLinks: LocalLinkSource = {
     paired: () => localAdapter()?.paired === true,
+    news: (id) => localAdapter()?.reader(id).news()?.key,
     threadTitle(id: string): string | null {
       return eligibleLocal(id)?.held.row.title ?? null;
     },
@@ -1215,6 +1218,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const pruning = deps.disableTimer ? undefined : setInterval(() => asks.prune(), 3_600_000).unref();
   app.addHook('preClose', async () => {
     closing.abort();
+    linkedThreads.close();
     aggregate.stop();
     clearTimeout(flush);
     clearTimeout(newsTimer);
@@ -1428,10 +1432,15 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const reader = adapter.reader(thread);
       return {
         ...reader,
-        /** Fails for a thread that is none for this inbox, by the list that the connection keeps. Of one that is not in it, or is there with a name to leave out, T3 has the last word. */
+        shared: { cache: linkedThreads, link: adapter, name },
+        newest: (ms?: number) => adapter.reader(thread, ms).newest(),
+        online: () => Boolean(adapter.spoke),
+        counter: () => aggregate.lookup(adapter.host.id, thread)?.news,
         allowed: async () => {
+          if (hosts.get(adapter.host.id) !== adapter || !adapter.host.enabled) throw new HostError('Machine unavailable.', 403);
           const row = aggregate.lookup(adapter.host.id, thread)?.row;
-          if (!row || row.deletedAt || !replyEligible(config, { ...row, handoff: null })) await reader.newest();
+          if (!row) return 'unlisted' as const;
+          if (row.deletedAt || !replyEligible(config, { ...row, handoff: null })) throw new HostError('Thread unavailable.', 403);
         },
       };
     },

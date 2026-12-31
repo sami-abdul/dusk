@@ -1,6 +1,7 @@
 import { unlinkSync, writeFileSync } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
 import { afterEach, expect, it, vi } from 'vitest';
+import webpush from 'web-push';
 import { computeRailBadges } from '@dusk/shared/badges';
 import { takesRequest } from '@dusk/shared/card-requests';
 import { inGroup } from '@dusk/shared/groups';
@@ -242,6 +243,25 @@ it('hides a missing question from Closed if its answer comes back after it left'
   expect(d.alerts).toEqual([]);
 }, 15_000);
 
+it('takes the answer out of Closed on Undo after the question has already left', async () => {
+  const shop = { ...list(), threads: { lead: 'shop' } };
+  const d = await boot(shop);
+  const { id } = d.card();
+  const press = { id: 'press', ask: 'q1', answer: 'Green', words: 'For the cart.' };
+  expect((await d.call('POST', '/flow/answers', press)).body).toEqual({ taken: true });
+  await d.read(list(0));
+  expect(d.card()).toMatchObject({ status: 'done', resolutionNote: 'Green\nFor the cart.' });
+  expect((await d.call('POST', '/flow/answers/undo', { id: press.id })).body).toEqual({ fate: 'undone' });
+  expect(d.card()).toMatchObject({ status: 'done', resolutionNote: 'This question is no longer in Flow.' });
+  expect(d.snapshot().cards.some(c => c.id === id)).toBe(false);
+  expect((await d.call('GET', '/cards/closed?id=' + id)).body.cards).toEqual([]);
+  await d.read(shop);
+  expect(d.card()).toMatchObject({ id, status: 'open', resolutionNote: null });
+  expect(d.snapshot().flow?.answers).toEqual([]);
+  await d.sync.syncNow();
+  expect(d.alerts).toEqual([]);
+});
+
 it('keeps an untold return through an unreadable start but never repeats a delivered alert', async () => {
   const d = await boot(list(), undefined, true);
   const { id } = d.card();
@@ -407,4 +427,34 @@ it('retries the same reading together if writing the second question fails', asy
   d.sync.announce();
   expect(waiting(d.snapshot().cards)).toHaveLength(2);
   await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+});
+
+it('says on the card where its question belongs, what it is about in short and since when, for a row that has no list', async () => {
+  const since = at(30);
+  const d = await boot({ ...list(0),
+    products: [{ id: 'shop', name: 'Web shop', asks: [ask('whole')], parts: [{ id: 'cart', name: 'Checkout', asks: [ask('part', '2027-03-01')] }] }],
+    points: [{ ...point, part: 'cart', ask: ask('q1', since) }], groups: [{ id: 'small', name: 'Small repair' }],
+    changes: [{ id: 'bill', title: 'Address on bill', group: 'small', ask: ask('change') }] });
+  const on = (id: string) => {
+    const { flowPlace, flowTitle, flowSince } = d.store.getCardByFingerprint('flow:' + id)!.metadata;
+    return [flowPlace, flowTitle, flowSince];
+  };
+  expect(on('q1')).toEqual(['Web shop, Checkout', 'Shopping cart', since]);
+  expect(on('part')).toEqual(['Web shop, Checkout', 'Which colour for part?', '2027-03-01']);
+  expect(on('whole').slice(1)).toEqual(['Which colour for whole?', undefined]);
+  expect(on('whole')[0]).toBe('Web shop');
+  expect(on('change')).toEqual(['Small repair', 'Address on bill', undefined]);
+});
+
+it('says in an alert what the list says, letter by letter, and never half of an emoji', async () => {
+  const d = await boot(list(1));
+  await vi.waitFor(() => expect(waiting(d.snapshot().cards)).toHaveLength(1));
+  const sent = vi.mocked(webpush.sendNotification);
+  sent.mockClear();
+  const odd = 'Put a <br> and `two` [three';
+  const long = 'a'.repeat(178) + '\u{1f389} and more';
+  await d.read({ ...list(1), points: [{ ...point, title: odd, ask: { ...ask('odd'), question: long } }] });
+  await vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+  const { title, body } = JSON.parse(String(sent.mock.calls[0][1]));
+  expect([title, body]).toEqual([odd, 'a'.repeat(178) + '…']);
 });

@@ -5439,12 +5439,32 @@ export async function createApp(opts?: {
     // The history reader can stop in the middle of a look, and come back.
     const now = () => (local && !(localHistoryState(config) === 'unreadable' && environments.localConnected()) ? local
       : linked ??= linkedThread({ ...environments.threadReader(threadId), marked: (lines) => markOperatorMessages(lines, receipts.filter((one) => one.messageId)) }));
-    return { find: (...asked) => now().find(...asked), read: (...asked) => now().read(...asked), before: (...asked) => now().before(...asked) };
+    return {
+      prepare: async (signal) => (await now().prepare?.(signal)) ?? (() => {}),
+      find: (...asked) => now().find(...asked), read: (...asked) => now().read(...asked), before: (...asked) => now().before(...asked),
+    };
   };
+
+  // An idle page does not poll. Tell it once when a failed link lookup can try again, even if T3 stays quiet.
+  const linkRetries = new Map<string, { at: number; timer: NodeJS.Timeout }>();
+  const retryLinks = (threadId: string, at: number) => {
+    const last = linkRetries.get(threadId);
+    if (last && last.at <= at) return;
+    clearTimeout(last?.timer);
+    const timer = setTimeout(() => {
+      linkRetries.delete(threadId);
+      sync.emitTimelineUpdated({ threadIds: [threadId], dbChanged: false, updatedAt: new Date().toISOString() });
+    }, Math.ceil(at - performance.now())).unref();
+    linkRetries.set(threadId, { at, timer });
+  };
+  app.addHook('onClose', async () => {
+    for (const { timer } of linkRetries.values()) clearTimeout(timer);
+    linkRetries.clear();
+  });
 
   app.get('/api/threads/:threadId/messages', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
-    const query = req.query as { limit?: string; before?: string; beforeId?: string } | undefined;
+    const query = req.query as { limit?: string; before?: string; beforeId?: string; retry?: string } | undefined;
     const rawLimit = Number(query?.limit ?? 20);
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(40, Math.floor(rawLimit))) : 20;
     const beforeMs = typeof query?.before === 'string' ? Date.parse(query.before) : NaN;
@@ -5469,16 +5489,20 @@ export async function createApp(opts?: {
       const { activeRun, partial, messages, held } = timeline;
       if (partial) missing();
       const attributed = await attributeTimelinePage(config, threadId, messages, limit, receipts, missing);
-      const restored = await restoreTimelineLinks(config, threadId, attributed, missing, environments.localLinks);
+      const missingLink = (retryAt?: number) => {
+        missing();
+        if (retryAt !== undefined) retryLinks(threadId, retryAt);
+      };
+      const restored = await restoreTimelineLinks(config, threadId, attributed, missingLink, environments.localLinks);
       if (!held?.length) return { messages: restored, activeRun };
       const attributedHeld = await attributeHeldMessages(config, threadId, held, receipts, missing);
-      const restoredHeld = await restoreTimelineLinks(config, threadId, attributedHeld, missing, environments.localLinks);
+      const restoredHeld = await restoreTimelineLinks(config, threadId, attributedHeld, missingLink, environments.localLinks);
       return { messages: restored, held: restoredHeld, activeRun };
     }));
     reply.header('Cache-Control', 'private, no-store');
     if (conversation) return { ok: true, threadId, ...conversation };
     const { messages, ...page } = await environments.conversation(threadId)
-      .page(limit, beforeIso ? { createdAt: beforeIso, id: beforeId ?? '' } : undefined);
+      .page(limit, beforeIso ? { createdAt: beforeIso, id: beforeId ?? '' } : undefined, receipts.at(-1)?.id, query?.retry === '1');
     return { ok: true, threadId, messages: markOperatorMessages(messages, receipts.filter((r) => r.messageId)), ...page };
   });
 
@@ -5488,7 +5512,7 @@ export async function createApp(opts?: {
     const read = await fromHistory(threadId, () => ifAllowed(threadId, () => getThreadSingleMessage(config, threadId, messageId)));
     const message = read === null
       ? await environments.conversation(threadId).message(messageId)
-      : read && (await restoreTimelineLinks(config, threadId, [read], undefined, environments.localLinks))[0];
+      : read && (await restoreTimelineLinks(config, threadId, [read], undefined, environments.localLinks, 'single'))[0];
     if (!message) {
       return reply.code(404).send({ error: 'Message not found' });
     }

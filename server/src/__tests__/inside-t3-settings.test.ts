@@ -62,6 +62,17 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 describe('What Settings says', () => {
+  it('takes the build away at once when T3 uses a server address', async () => {
+    const inside = make();
+    await inside.setUp();
+    t3Uses(look.path);
+    expect((await inside.state()).phase).toBe('used');
+    fs.writeFileSync(path.join(dir, 'desktop-settings.json'), JSON.stringify({ customFrontend: { server: 'https://studio.example.test', publicKey: 'example' } }));
+    await inside.leave(true);
+    expect(asked.at(-1)).toBe('--take-away');
+    expect((await inside.state()).phase).toBe('none');
+  });
+
   it('goes from nothing over the path to in use, and away again', async () => {
     t3Uses(null);
     const inside = make();

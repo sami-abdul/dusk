@@ -11,6 +11,6 @@
 
 ## 3. Keep search usable while the list changes
 
-- [ ] 3.1 Keep a matching selection across revisions and report slow or failed reads. End a stalled read at 20 seconds.
-- [ ] 3.2 Limit points to four rows when other groups need space and keep a row for an exact match.
-- [ ] 3.3 Show the title as written, including tags and backticks.
+- [x] 3.1 Keep a matching selection across revisions and report slow or failed reads. End a stalled read at 20 seconds.
+- [x] 3.2 Limit points to four rows when other groups need space and keep a row for an exact match.
+- [x] 3.3 Show the title as written, including tags and backticks.

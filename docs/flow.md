@@ -78,13 +78,15 @@ Dusk shows Flow in its navigation once it has read a list. A view that would be 
 
 A point stuck at `Reviewed` stands between that step and the next one, because `at` names the step it reached. Steps of up to 21 letters fit on every screen.
 
-Dusk puts the choices as buttons under a question, the recommended one first. An answer waits five seconds for **Undo** and then goes out once. The question counts as answered for a day. If the list still has it then, it opens again. An answer that did not get through stays on the page for seven days with what you wrote, also when your program has taken the question off the list. A line at the top then leads to it, and to words you typed for such a question in this browser. When the list names no thread, the page shows the question and offers no answer. Entries that Dusk left out stand at the bottom of the page. Point at one, or move to it with the keyboard, to see why.
+Dusk puts the choices as buttons under a question, the recommended one first. It shows every text letter by letter as your file has it. An answer waits five seconds for **Undo** and then goes out once. If your program has written a newer list, an answer first waits until Dusk has read it, and goes out only if the question, its answers and its thread are still the same. While Dusk cannot read the newest list, the card says so and holds its buttons. The question counts as answered for a day. If the list still has it then, it opens again. An answer that did not get through stays on the page for seven days with what you wrote, also when your program has taken the question off the list. A line at the top then leads to it, and to words you typed for such a question in this browser. **Delete** there is final and counts for this browser alone. When the list names no thread, the page shows the question and offers no answer. Entries that Dusk left out stand at the bottom of the page. Point at one, or move to it with the keyboard, to see why.
 
 ## Questions in Needs you
 
-With all groups selected, open questions from agents appear under **Flow** at the end of **Needs you**. Each counts towards today's badge. **Not now** puts the question aside even if your program changes the wording. A standard question stays on the Flow page.
+With all groups selected, open questions from agents appear under **Flow** at the end of **Needs you**. Each counts towards today's badge. A row says where the question belongs, what it is about and since when it waits. A standard question stays on the Flow page.
 
-Answer in Flow. The card closes and shows your answer in **Closed**. If you undo the answer or it fails to reach the thread, the card comes back. After a day it comes back quietly if your program still lists the question.
+Press a row to answer right there, on the same card as in Flow. Words you typed on one stand on the other. The card closes at your press, the next one opens, and **Closed** keeps the question with your answer. If you press **Undo** or the answer fails to reach the thread, the card comes back, to **Later** if you answered it there. After a day it comes back quietly if your program still lists the question.
+
+**Not now** puts a question into **Later** until 09:00 on the day you pick, even if your program changes the wording. The agent hears nothing of it. The card also closes when your program takes the question off the list, unless you are typing. Then it stays with your words and says that nothing can be sent.
 
 The first list brings no alerts. Later, new questions from one reading share an alert. An answer that fails to reach the thread also alerts you. The same settings and quiet hours apply as for other decisions.
 

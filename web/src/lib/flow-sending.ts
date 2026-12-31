@@ -1,9 +1,10 @@
 import { useMemo, useSyncExternalStore } from 'react';
-import { REPLY_UNDO_MS, type FlowAnswer, type FlowAnswerFate, type FlowAnswerRequest, type FlowState } from '@dusk/shared';
+import { REPLY_UNDO_MS, type DashboardSnapshot, type FlowAnswer, type FlowAnswerFate, type FlowAnswerRequest, type FlowState } from '@dusk/shared';
 import { BRAND } from '@dusk/shared/brand';
-import { answerKey, answerPlace, type PlacedList } from '@dusk/shared/flow';
+import { answerKey, answerPlace, answerStands, isFlowCard, type PlacedList } from '@dusk/shared/flow';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { newTryId } from './access-api';
+import { startOf } from './comms-words';
 import { ApiError } from './api';
 import { draftStorageKey, readCardDraft, subscribeCardDrafts, writeCardDraft } from './draft-store';
 import { asOne, readShared, share, sharedUnder, subscribeShared } from './every-window';
@@ -45,6 +46,8 @@ interface Press {
   undo?: true;
   /** The entry it was given on. */
   on?: string;
+  /** What it is about, for a notice that comes long after. */
+  about?: string;
   /** When it began to go back. */
   since?: number;
 }
@@ -157,10 +160,10 @@ const isRefusal = (error: unknown): error is ApiError => error instanceof ApiErr
 const isFromFlow = (error: unknown): error is ApiError => isRefusal(error) && REFUSED.includes(error.status);
 
 /** Sends a pressed answer and typed words as one, and takes the words out of their box. `on` is the entry whose card it was. */
-export function sendAnswer(answer: Omit<FlowAnswerRequest, 'id'>, on?: string): void {
+export function sendAnswer(answer: Omit<FlowAnswerRequest, 'id'>, on?: string, about?: string): void {
   const id = newTryId();
   asOne(() => {
-    keepPress(id, { request: { ...answer, id }, at: new Date().toISOString(), step: 'new', on });
+    keepPress(id, { request: { ...answer, id }, at: new Date().toISOString(), step: 'new', on, ...(about && { about: startOf(about, 90) }) });
     writeNote(fieldOf(answer), '');
   });
   offered.add(id);
@@ -235,8 +238,10 @@ async function bringBack(id: string, press: Press, undo = press.undo, waits = ()
       if (fate === 'back') return void keepPress(id, null);
       if (fate) {
         keepPress(id, fate === 'going' ? { ...press, step: 'taken' } : null);
-        if (undo) toast.warning(fate === 'sent' ? 'It went out already' : 'It goes out already', noteOf(id));
-        else toast.success('Sent', { ...noteOf(id), duration: REPLY_UNDO_MS });
+        // The page may have been closed in between, for a day
+        const note = { ...noteOf(id), description: press.about && `“${press.about}”` };
+        if (undo) toast.warning(fate === 'sent' ? 'It went out already' : 'It goes out already', note);
+        else toast.success('Sent', note);
         return;
       }
       const isLate = Date.now() - since > GIVE_UP_MS;
@@ -368,9 +373,33 @@ export function answersNow(of: readonly FlowAnswer[]): Map<string, FlowAnswer> {
   return now;
 }
 
+/**
+ * The cards of Needs you with what was pressed here a moment ago. The server closes and opens them too, and until it has said so
+ * a question that somebody answered would stand there on, and one that they took back would be gone.
+ */
+export function withAnswers(snapshot: DashboardSnapshot, { answers: of }: FlowState): DashboardSnapshot {
+  if (!snapshot.cards.some(isFlowCard)) return snapshot;
+  const now = answersNow(of);
+  const takenBack = new Set(of.filter(({ id }) => gone.has(id)).map(answerKey));
+  let isSame = true;
+  const cards = snapshot.cards.map((card) => {
+    if (!isFlowCard(card)) return card;
+    const key = answerKey({ ask: card.metadata.flowAsk });
+    const answer = now.get(key);
+    const isOpen = card.status === 'open' || card.status === 'snoozed';
+    if (isOpen ? !answer || !answerStands(answer, Date.now()) : answer || !takenBack.has(key)) return card;
+    isSame = false;
+    return isOpen ? { ...card, status: 'done' as const, resolvedAt: answer!.at, resolutionNote: [answer!.answer, answer!.words].filter(Boolean).join('\n') }
+      // One that was put off waits on until its day
+      : { ...card, status: Date.parse(card.snoozedUntil ?? '') > Date.now() ? 'snoozed' as const : 'open' as const, resolvedAt: null, resolutionNote: null };
+  });
+  return isSame ? snapshot : { ...snapshot, cards };
+}
+
 let version = 0;
-const subscribe = (reader: () => void) => subscribeShared(KEPT, () => { version += 1; reader(); });
+export const answersVersion = (): number => version;
+export const subscribeAnswers = (reader: () => void) => subscribeShared(KEPT, () => { version += 1; reader(); });
 export function useFlowAnswers({ answers: of }: FlowState): Map<string, FlowAnswer> {
-  const at = useSyncExternalStore(subscribe, () => version, () => version);
+  const at = useSyncExternalStore(subscribeAnswers, answersVersion, answersVersion);
   return useMemo(() => answersNow(of), [of, at]);
 }
