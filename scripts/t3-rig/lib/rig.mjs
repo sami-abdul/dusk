@@ -656,6 +656,9 @@ export class Rig {
       return exec('cp', ['-a', from, to]);
     });
     fs.copyFileSync(path.join(folder, 'package.json'), path.join(target, 'package.json'));
+    // The built server imports shared scripts by relative path. Take them from the version under test.
+    const library = path.join(folder, 'scripts/lib');
+    if (fs.existsSync(library)) fs.cpSync(library, path.join(target, 'scripts/lib'), { recursive: true });
     await copy(path.join(folder, 'node_modules'), path.join(target, 'node_modules'), true);
     for (const part of ['server', 'web', ...fs.readdirSync(path.join(folder, 'packages')).map((name) => `packages/${name}`)]) {
       fs.mkdirSync(path.join(target, part), { recursive: true });
