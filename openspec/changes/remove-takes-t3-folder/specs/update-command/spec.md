@@ -23,3 +23,16 @@ Removal SHALL delete Dusk's copy of T3's interface only in the marked default fo
 #### Scenario: The system refuses deletion
 - **WHEN** a file in the interface folder cannot be deleted
 - **THEN** the command removes the rest of Dusk and reports the folder and the reason
+
+#### Scenario: More than one T3 data folder
+- **WHEN** a named or usual T3 settings file selects any part of the interface folder, including through a link, or cannot be read
+- **THEN** the folder stays even if another T3 uses a different interface
+- **AND** a missing settings file at a usual location does not override a known choice elsewhere
+
+#### Scenario: T3 uses a server
+- **WHEN** T3 has selected a server address for its interface
+- **THEN** this choice needs no local interface folder
+
+#### Scenario: A personal file in a build
+- **WHEN** removal finds a file in the build that Dusk did not put there
+- **THEN** the folder stays and the command names that file without telling anyone to delete it

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { again, CODE } from './product.mjs';
 import { run } from './shell.mjs';
-import { resolveT3DataDir } from './t3-data.mjs';
+import { defaultT3Home, expandHome } from './t3-data.mjs';
 import { Stop } from './talk.mjs';
 import { fill, writeWhole } from './versions.mjs';
 
@@ -50,14 +50,18 @@ function read(file) {
   }
 }
 
-/** The same choice as the server. An unreadable setting is no reason to guess a folder for removal. */
-export function t3DataDir() {
+/** A terminal and a settings file can name different T3 profiles. Removal must check both. */
+export function namedT3Folders() {
   try {
-    const configured = process.env.T3_DATA_DIR?.trim() || read(mainFile()).t3DataDir;
-    const folder = resolveT3DataDir(os.homedir(), configured);
-    return path.isAbsolute(folder) ? folder : undefined;
+    const home = os.homedir();
+    const files = settingsFolders().map((dir) => path.join(dir, SETTINGS[0]));
+    if (process.env.COMMAND_INBOX_CONFIG) files.push(process.env.COMMAND_INBOX_CONFIG);
+    const names = [process.env.T3_DATA_DIR, ...files.map((file) => read(file).t3DataDir)];
+    const folders = names.filter((name) => typeof name === 'string' && name.trim()).map((name) => expandHome(name.trim(), home));
+    if (process.env.T3CODE_HOME?.trim()) folders.push(path.join(defaultT3Home(), 'userdata'));
+    return folders.every((dir) => path.isAbsolute(dir)) ? folders : null;
   } catch {
-    return undefined;
+    return null;
   }
 }
 

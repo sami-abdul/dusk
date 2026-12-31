@@ -284,7 +284,61 @@ exec /bin/cp "$@"
     expect(read(inside, 'note')).toBe('mine');
   });
 
-  it('reads the saved T3 folder before removing settings and respects the terminal override', async (t) => {
+  it('names a personal file inside the build and never tells the person to delete it', async (t) => {
+    const product = await begin(t);
+    const { ready } = withInterface(product);
+    const folder = product.get('archive');
+    fs.writeFileSync(path.join(ready, 'note.txt'), 'mine');
+    const said = await product.works(folder, 'remove', '--yes', '--keep-nothing');
+    expect(said).toContain('~/.small-inside-t3 stays because ~/.small-inside-t3/interface/note.txt did not come with Small.');
+    expect(said).not.toMatch(/Delete it yourself|then delete|--folder|Nothing was changed/);
+    expect(read(ready, 'note.txt')).toBe('mine');
+    expect(read(ready, 'index.html')).toBe('the interface');
+    expect(fs.existsSync(folder)).toBe(false);
+  });
+
+  it('checks the usual T3 even when a second profile uses its own interface', async (t) => {
+    const product = await begin(t);
+    const { inside, ready, settings } = withInterface(product);
+    product.terminal.T3CODE_HOME = '~/second';
+    const second = path.join(product.home, 'second', 'userdata');
+    fs.mkdirSync(second, { recursive: true });
+    fs.writeFileSync(path.join(second, 'desktop-settings.json'), '{}');
+    fs.writeFileSync(settings, JSON.stringify({ customFrontend: { directory: fs.realpathSync(ready) } }));
+    const remove = () => product.works(product.get('archive'), 'remove', '--yes', '--keep-nothing');
+    expect(await remove()).toContain('Restore Bundled Frontend');
+    expect(read(ready, 'index.html')).toBe('the interface');
+    fs.chmodSync(settings, 0);
+    try {
+      expect(await remove()).toContain('Restore Bundled Frontend');
+      expect(fs.existsSync(inside)).toBe(true);
+    } finally {
+      fs.chmodSync(settings, 0o600);
+    }
+    fs.unlinkSync(settings);
+    expect(await remove()).not.toContain('Restore Bundled Frontend');
+    expect(fs.existsSync(inside)).toBe(false);
+  });
+
+  it('keeps a different build in the same folder, including through a link, but a server needs no files', async (t) => {
+    const product = await begin(t);
+    const { inside, settings } = withInterface(product);
+    const next = path.join(inside, 'interface.new');
+    fs.mkdirSync(next);
+    const alias = path.join(product.home, 'alias');
+    fs.symlinkSync(next, alias);
+    const remove = () => product.works(product.get('archive'), 'remove', '--yes', '--keep-nothing');
+    for (const directory of [next, alias]) {
+      fs.writeFileSync(settings, JSON.stringify({ customFrontend: { directory } }));
+      expect(await remove()).toContain('Restore Bundled Frontend');
+      expect(fs.existsSync(next)).toBe(true);
+    }
+    fs.writeFileSync(settings, JSON.stringify({ customFrontend: { server: 'https://studio.example.test', publicKey: 'example' } }));
+    expect(await remove()).toContain('~/.small-inside-t3, 1 MB');
+    expect(fs.existsSync(inside)).toBe(false);
+  });
+
+  it('checks both the saved T3 folder and the terminal overrides before removing settings', async (t) => {
     const product = await begin(t);
     const { inside, ready, settings } = withInterface(product, path.join(product.home, 'T3 data'));
     const chosen = JSON.stringify({ customFrontend: { directory: fs.realpathSync(ready) } });
@@ -294,6 +348,7 @@ exec /bin/cp "$@"
     fs.writeFileSync(config, JSON.stringify({ t3DataDir: '~/T3 data' }));
     product.terminal.T3CODE_HOME = '~/other';
     const elsewhere = path.join(product.home, 'other', 'userdata');
+    product.terminal.T3_DATA_DIR = elsewhere;
     fs.mkdirSync(elsewhere, { recursive: true });
     fs.writeFileSync(path.join(elsewhere, 'desktop-settings.json'), JSON.stringify({ customFrontend: { directory: elsewhere } }));
     const remove = () => product.works(product.get('archive'), 'remove', '--yes', '--keep-nothing');

@@ -58,7 +58,7 @@ function checkRights({ folder }) {
 function checkLinks({ folder, ...places }) {
   const inSource = ['.git', 'node_modules', 'apps', 'apps/web'].map((name) => path.join(places.source, name));
   for (const file of [...Object.values(places), ...inSource]) {
-    if (there(file)?.isSymbolicLink()) throw new Stop(`${file} is a link, and this command makes none there. Nothing was changed. Take it away, or name another folder with --folder.`);
+    if (there(file)?.isSymbolicLink()) throw Object.assign(new Stop(`${file} is a link, and this command makes none there. Nothing was changed. Take it away, or name another folder with --folder.`), { otherFile: file });
   }
 }
 
@@ -113,7 +113,7 @@ export const buildIn = (p) => (fs.existsSync(path.join(p.ready, 'index.html')) ?
 const filesIn = (folder) => (there(folder) ? fs.readdirSync(folder, { recursive: true, withFileTypes: true }) : [])
   .filter((one) => !one.isDirectory() && one.name !== NOBODYS).map((one) => path.relative(folder, path.join(one.parentPath, one.name)));
 
-const stopFor = (file) => new Stop(`${file} is not from this command, and this would remove it. Nothing was changed. Move it away, or name another folder with --folder.`);
+const stopFor = (file) => Object.assign(new Stop(`${file} is not from this command, and this would remove it. Nothing was changed. Move it away, or name another folder with --folder.`), { otherFile: file });
 
 /** Stops when a folder holds a file that is not one of ours. */
 export function checkFiles(folder, isMade) {

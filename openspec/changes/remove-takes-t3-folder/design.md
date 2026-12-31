@@ -13,3 +13,5 @@ Share the Node functions for finding and reading T3's settings between the serve
 ## Risks / Trade-offs
 
 A person can change T3's choice while answering the question or while Dusk backs up the inbox. Check again before removing the interface. T3 does not take Dusk's lock, so the two programs cannot make their decisions in a single transaction.
+
+The server checks whether one desktop app shows the current build. Removal needs a different answer. It checks all the named and usual settings locations for any directory in the tree. An unreadable choice keeps the tree. A server address needs no local files. The Settings regression test lives in `server/src/__tests__/inside-t3-settings.test.ts`.

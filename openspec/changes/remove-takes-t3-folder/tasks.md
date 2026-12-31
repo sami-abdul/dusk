@@ -8,3 +8,10 @@
 
 - [x] 2.1 Cover use, nonuse, unknown choice, shared settings, ownership, locking and failed deletion in the removal tests.
 - [x] 2.2 Explain removal and custom folders in the README and running guide.
+
+## 3. Review fixes
+
+- [x] 3.1 Check all named and usual T3 data folders, including unreadable settings.
+- [x] 3.2 Protect the entire folder and resolve links while keeping the server's exact build check.
+- [x] 3.3 Explain which personal file kept the folder without suggesting deletion.
+- [x] 3.4 Recognize a server address in the command and in Settings.

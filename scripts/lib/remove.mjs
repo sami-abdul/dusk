@@ -9,9 +9,9 @@ import { removeBuild } from './inside-t3.mjs';
 import { findPnpm, megabytes, PNPM, rightsProblem, roomProblem, storesOutside } from './make.mjs';
 import { again, APP, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
 import { howItRuns, keepRunning, LOG, logOf, MAC, otherCopy, quit, refuseServiceByHand, servicesOf } from './running.mjs';
-import { SETTINGS, settingsFolders, t3DataDir } from './settings.mjs';
+import { namedT3Folders, SETTINGS, settingsFolders } from './settings.mjs';
 import { run, tail } from './shell.mjs';
-import { usesFrontend } from './t3-data.mjs';
+import { unusedFrontendFolder } from './t3-data.mjs';
 import { agree, helpOf, inWords, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { alone, currentVersion, folderOf, places, readJson } from './versions.mjs';
 
@@ -63,15 +63,20 @@ function ourInterface(p) {
 }
 
 /** A build or a change in T3 since the question can keep the folder. Other failures go in the usual list. */
-async function deleteInterface(p, data) {
-  const unused = () => ourInterface(p) && t3DataDir() === data && usesFrontend(data, p.ready) === false;
+async function deleteInterface(p, named) {
+  const unused = () => {
+    const now = namedT3Folders();
+    return now && ourInterface(p) && unusedFrontendFolder([...named, ...now], p.folder);
+  };
   if (!unused()) return;
   const changed = new Error('T3 may need the interface now.');
   try {
-    return await removeBuild(p, () => {
+    const gone = await removeBuild(p, () => {
       if (!unused()) throw changed;
     });
+    if (!gone) return `${typed(p.folder)} has other files in it, and those stay.`;
   } catch (err) {
+    if (err.otherFile) return `${typed(p.folder)} stays because ${typed(err.otherFile)} did not come with ${APP}.`;
     if (err !== changed && err.why !== 'busy') stuck.set(p.folder, err.message);
   }
 }
@@ -158,9 +163,9 @@ async function remove(p, given) {
   const [code, fetched] = await step('Looking at what is here', async () => [await codeOf(p), await sharedFolders(p)]);
   const shared = otherCopy(p.root);
   const inside = placesIn(path.join(HOME, `.${APP.toLowerCase()}-inside-t3`));
-  const data = !shared && ourInterface(inside) ? t3DataDir() : undefined;
+  const named = !shared && ourInterface(inside) ? namedT3Folders() : null;
   let takeInside = false;
-  if (usesFrontend(data, inside.ready) === false) attempt(inside.folder, () => { takeInside = !busy(inside); });
+  if (unusedFrontendFolder(named, inside.folder)) attempt(inside.folder, () => { takeInside = !busy(inside); });
   const settings = shared ? [] : settingsFiles();
   const logs = [...new Set([...services.map(logOf), ...(shared ? [] : [LOG])])].filter((file) => file && fs.existsSync(file));
   const older = namesIn(p.backups).filter(isCopy).sort();
@@ -183,7 +188,7 @@ async function remove(p, given) {
 
   // A folder that is gone cannot be the one this works in.
   process.chdir(HOME);
-  let otherFiles = false;
+  let insideKept;
   await toTheEnd(async () => {
     try {
       if (runner) await step(`Stopping ${APP}`, () => quit(p, runner));
@@ -202,7 +207,7 @@ async function remove(p, given) {
         `When that is mended, run this again:${again()}${runner ? `\nTo use ${APP} again instead, run:\n  ${command(p.root, 'install.sh')}` : ''}`);
     }
     await step(`Deleting ${APP}`, async () => {
-      if (takeInside) otherFiles = await deleteInterface(inside, data) === false;
+      if (takeInside) insideKept = await deleteInterface(inside, named);
       [...settings, ...logs].forEach((file) => drop(file));
       if (!shared) settingsFolders().forEach(removeEmpty);
       deleteFrom(p, code);
@@ -223,7 +228,7 @@ async function remove(p, given) {
   }
   if (code.stays) say('', `The code is still in ${p.root}, because ${code.stays}.`);
   if (shared) say('', `Your settings stay, because ${APP} in ${shared} uses them.`);
-  if (otherFiles) say('', `${typed(inside.folder)} has other files in it, and those stay.`);
+  if (insideKept) say('', insideKept);
   const theirs = code.stays ? [] : theirsIn(p.root);
   if (theirs.length) say('', `These files did not come with ${APP} and are still in ${p.root}:`, ...list(theirs));
   for (const folder of shared ? [] : settingsFolders()) {
@@ -236,7 +241,7 @@ async function remove(p, given) {
   say('', 'Some things only you can remove, if you set them up:',
     `  In T3 Code, on each computer you connected: every entry that says ${name} under Settings, Sharing & access`,
     `    An older one can say another name this computer had, or only ${APP}, Inbox or t3 pair.`,
-    ...(ourInterface(inside) && !isStuck(inside.folder) ? [shared
+    ...(!insideKept && ourInterface(inside) && !isStuck(inside.folder) ? [shared
       ? `  ${typed(inside.folder)} stays for ${APP} in ${shared}.`
       : `  In T3 Code on this computer: choose View > Restore Bundled Frontend, then delete ${typed(inside.folder)}`] : []),
     '  At accounts such as Slack or Google: the access you gave',
