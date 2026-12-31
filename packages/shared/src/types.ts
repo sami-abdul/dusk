@@ -22,6 +22,7 @@ export * from './contracts/asks.js';
 export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
+export * from './contracts/flow.js';
 export * from './contracts/found-workstreams.js';
 export * from './contracts/inside-t3.js';
 export * from './contracts/maintenance.js';

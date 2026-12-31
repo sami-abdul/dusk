@@ -34,6 +34,10 @@
       "types": "./dist/schemas.d.ts",
       "default": "./dist/schemas.js"
     },
+    "./flow": {
+      "types": "./dist/flow.d.ts",
+      "default": "./dist/flow.js"
+    },
     "./groups": {
       "types": "./dist/groups.d.ts",
       "default": "./dist/groups.js"
