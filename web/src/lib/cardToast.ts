@@ -88,7 +88,7 @@ export function extractCardToastData(data: unknown): CardToastLinkData | null {
     typeof record.cardTitle === 'string' && record.cardTitle.trim()
       ? record.cardTitle.trim()
       : undefined;
-  return { cardId, cardTitle, exact: record.exact === true, offer: record.offer as ToastOffer | undefined };
+  return { cardId, cardTitle, exact: record.exact === true || undefined, offer: record.offer as ToastOffer | undefined };
 }
 
 type CardToastFn = ((message: ReactNode, options: CardToastOptions) => string) & {
