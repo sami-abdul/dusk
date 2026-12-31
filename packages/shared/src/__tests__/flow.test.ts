@@ -105,11 +105,12 @@ describe('what an answer belongs to', () => {
     expect(answerPlace(list, { entry: 'p-2', reason: 'Tests are red' })).toBeNull();
   });
 
-  it('lets the reason that the person saw through to the server', () => {
+  it('keeps the reason the person saw through the press and the snapshot', () => {
     const press = { id: 'press-1', entry: 'cart-17', reason: 'Tests are red', answer: 'Try again' };
     expect(flowAnswerRequestSchema.parse(press)).toEqual(press);
-    // An answer is kept without it: the server compares it at the press
-    expect(flowAnswerSchema.parse({ ...press, at: new Date(NOW).toISOString(), state: 'sent' })).not.toHaveProperty('reason');
+    const sent = { ...press, at: new Date(NOW).toISOString(), state: 'sent' };
+    expect(flowAnswerSchema.parse(sent)).toEqual(sent);
+    expect(flowAnswerSchema.safeParse({ ...sent, reason: undefined }).success).toBe(true);
   });
 
   it('goes to the named thread, else to the first one, else to nobody', () => {

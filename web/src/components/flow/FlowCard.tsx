@@ -139,7 +139,7 @@ function LostAnswer({ of, entry, answer, onShow }: { of: string; entry: Entry | 
   const note = useNotes(of).map((one) => one.note.trim()).join('\n\n');
   return (
     <section data-flow-lost={of}>
-      <h3>{entry ? plainWords(titleOf(entry).slice(0, 400)) : 'Not in the list any more'} <span className="flow-number">{of.slice(of.indexOf(':') + 1)}</span></h3>
+      <h3>{entry ? plainWords(titleOf(entry).slice(0, 400)) : `${of.slice(of.indexOf(':') + 1)} is not in the list any more`}</h3>
       <div className="mt-1.5">{answer?.state === 'back' ? <CameBack answer={answer} words={note || answer.words} /> : note ? <div className="flow-notice"><b>You typed this for it.</b><Given words={note} /></div> : <p>Nothing was sent.</p>}</div>
       {entry && <Button type="button" size="compact" variant="secondary" onClick={() => onShow(entry)}>Open the question</Button>}
     </section>

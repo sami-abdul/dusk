@@ -2693,7 +2693,7 @@ async function main() {
         await until(`!document.querySelector(${q(row('orders-23'))})`, 'the point is gone');
         await cdp.clickText('Undo');
         await until(`document.querySelector('[data-flow-lost="ask:ask-14"]')?.innerText.includes('Harbour Lane pays its own.')`, 'a card shows the words');
-        check((await text('[data-flow-lost]')).includes('Not in the list any more'), 'and says that the question is gone');
+        check((await text('[data-flow-lost]')).includes('ask-14 is not in the list any more'), 'and says that the question is gone');
         await cdp.press('Escape');
         await until(`!document.querySelector('[data-flow-card]')`, 'Escape closes it');
       });

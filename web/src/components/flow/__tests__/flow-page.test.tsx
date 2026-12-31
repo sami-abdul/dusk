@@ -153,8 +153,8 @@ describe('the card', () => {
     const back = (of: Partial<FlowAnswer>): FlowAnswer => ({ id: 'one', answer: 'Both', at: ago(30), state: 'back', why: 'Nothing went out.', ...of });
     const answers = new Map([['ask:ask-99', back({ ask: 'ask-99', words: 'Send Dana Reyes a copy.' })], ['ask:ask-14', back({ ask: 'ask-14', answer: 'The shop' })]]);
     const said = words(render(<LostCard keys={[...answers.keys()]} find={(key) => list.asks.get(key.slice(4))} answers={answers} phone={false} onShow={none} onClose={none} />));
-    expect(said).toContain('Not in the list any more ask-99 Your answer did not get through. Nothing went out. Both “Send Dana Reyes a copy.”');
-    expect(said).toContain('A return is paid back in one day ask-14 Your answer did not get through. Nothing went out. The shop Open the question');
+    expect(said).toContain('ask-99 is not in the list any more Your answer did not get through. Nothing went out. Both “Send Dana Reyes a copy.”');
+    expect(said).toContain('A return is paid back in one day Your answer did not get through. Nothing went out. The shop Open the question');
   });
 
   it.each([
