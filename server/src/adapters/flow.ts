@@ -38,6 +38,7 @@ export class FlowFile {
   private timer?: NodeJS.Timeout;
   private slow?: NodeJS.Timeout;
   private repeat = false;
+  private retryChange = false;
   private closed = false;
   private reading?: Promise<void>;
   private key?: string;
@@ -81,6 +82,7 @@ export class FlowFile {
 
   private async poll() {
     if (this.reading) return;
+    if (this.retryChange) void this.notify();
     const result = await this.guarded();
     if (result === 'asking') this.report(this.platform === 'darwin'
       ? `macOS is asking whether ${BRAND.name} may read this folder.` : 'Waiting for the folder to open.');
@@ -149,6 +151,16 @@ export class FlowFile {
       id: 'flow', category: 'host', name: 'Flow', state: problem ? 'degraded' : 'ok', summary,
       detail: null, repairHint: null, lastCheckedAt: now, lastSuccessAt: problem ? this.health?.lastSuccessAt ?? null : now,
     };
-    this.changed();
+    void this.notify();
+  }
+
+  // Saving the names can fail even when the file was fine. Retry without needing a new revision.
+  private async notify() {
+    this.retryChange = false;
+    try {
+      await this.changed();
+    } catch {
+      this.retryChange = true;
+    }
   }
 }

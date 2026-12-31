@@ -184,7 +184,8 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
     const until = row.until ?? now + GIVE_UP;
     const first = earlier.find(other => (other.thread ?? where(request(other))?.thread?.id) === thread);
     if (first) {
-      watch(first);
+      // Even two presses in one thread can have their timers on different servers.
+      if (first.state === 'going' || now - first.due >= 1000) watch(first);
       // Undo has ended. Give this answer its own deadline, but choose its thread only when it can leave.
       schedule(id, Math.min(250, until - now));
       if (row.state === 'going') return;
@@ -241,6 +242,10 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
         back(row, job.uncertain || mayHaveLeft(row) ? UNCERTAIN : NOT_TAKEN);
       } else if (result.retry && Date.now() < job.until) {
         const due = Math.min(job.until, Date.now() + RETRY);
+        // Keep the dispatch identity, but a crash during the next check must not revive a failed send.
+        if (result.why !== UNCERTAIN) {
+          db.prepare('UPDATE dispatched_replies SET reply_id = NULL, message_id = NULL WHERE id = ?').run(job.record);
+        }
         db.prepare('UPDATE flow_answers SET due = ?, owner = NULL, why = ? WHERE id = ?').run(due, result.why, id);
         schedule(id, due - Date.now(), due);
       } else back(row, result.why);
@@ -303,7 +308,11 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
     // Another server may have accepted a press and died without leaving a timer here.
     sweep = setInterval(() => {
       try {
-        for (const row of pending.all() as Row[]) watch(row);
+        for (const row of pending.all() as Row[]) {
+          // Let the accepting server use its own list and its full Undo timer.
+          if (row.state === 'waiting' && Date.now() - row.due <= STALL) continue;
+          watch(row);
+        }
       } catch { /* A busy database gets another look on the next pass. */ }
     }, 15_000);
     sweep.unref();
