@@ -37,7 +37,7 @@ import { TWO_QUERY, usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useSettled } from '@/hooks/useSettled';
 import { useSteadyPlaces } from '@/hooks/useSteadyPlaces';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
-import { isPutAway, moveCards } from '@/lib/card-moves';
+import { closedRowHere, isPutAway, moveCards } from '@/lib/card-moves';
 import { linkedCard } from '@/lib/card-request';
 import { cardHeadline } from '@/lib/card-kinds';
 import { cardText } from '@/lib/card-search';
@@ -111,10 +111,10 @@ interface InboxViewProps {
   onCardShown?: (shown: boolean) => void;
 }
 
-/** The tab a card is listed in. */
 /** The keys that close, rank, hide or answer the open card. */
 const CARD_KEYS = /^[epxdoh]$/i;
 
+/** The tab a card is listed in. */
 function tabOf(card: InboxCard): QueueStatusTab {
   return card.status === 'open' ? 'open' : card.status === 'snoozed' ? 'later' : 'closed';
 }
@@ -640,7 +640,9 @@ export function InboxView({
   const mount = (last?.mount ?? 0) + (sameRow ? 0 : 1);
   /** Nobody opened this card: the one before it went, and it stands in that one's place. What is pressed too soon was meant for that one.
       Who closes or hides one card after the other goes on, since that tells nobody anything and has Undo. */
-  const isCleared = chosenCard && isPutAway(chosenCard) && chosenCard.status !== 'snoozed';
+  const isCleared = chosenCard && chosenCard.status !== 'snoozed' && (
+    isPutAway(chosenCard) || (!sameRow && before?.row?.cardId === chosenCard.id && closedRowHere(chosenCard, before.row.questions))
+  );
   const itself = sameRow ? Boolean(last?.itself) : Boolean(before && activeCard && !isCleared && !(chosenRow && rowKey(chosenRow) === rowKey(activeCard)));
   const settled = useSettled(mount);
   const tooSoon = useRef<() => boolean>(() => false);
