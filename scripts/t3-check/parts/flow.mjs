@@ -112,10 +112,15 @@ export async function run({ report, rig, scene, out }) {
     await scene.bothConnected();
     await when('the file after restart', (s) => s.flow?.made === list.made);
   };
+  const choose = async (button) => {
+    // A second click within 700 ms belongs to the question that just left this spot.
+    await sleep(850);
+    await cdp.click(button);
+  };
   const viaPage = async (one, note) => {
     await show(one);
     if (note) await type(note);
-    await cdp.click(`${panel(one)} [data-flow-answer="Blue"]`);
+    await choose(`${panel(one)} [data-flow-answer="Blue"]`);
     await cdp.waitFor(`${find(row(one))}?.innerText.includes('Answered')`, 'the Answered row');
   };
   const quiet = (ids) => rig.alerts().filter((a) => ids.includes(a.cardId));
@@ -199,7 +204,7 @@ export async function run({ report, rig, scene, out }) {
       await again();
       await typed(note);
       prepare(draft);
-      await cdp.click(`${panel(draft)} [data-flow-answer="Blue"]`);
+      await choose(`${panel(draft)} [data-flow-answer="Blue"]`);
       await sent(draft, note);
       await deliveries(rig, list.threads.design, received);
       return 'The page and words stayed. The thread received one answer.';
@@ -324,7 +329,7 @@ export async function run({ report, rig, scene, out }) {
       check(!await js(`!!${find(`[data-queue-row][data-card-id="${saved.id}"]`)}`), 'The postponed card is in Needs you.');
       await show(one, 'pay');
       prepare(one);
-      await cdp.click(`${panel(one)} [data-flow-answer="Blue"]`);
+      await choose(`${panel(one)} [data-flow-answer="Blue"]`);
       await sent({ ...one, place: 'Web shop, Payment' });
       await deliveries(rig, list.threads.design, received);
       return 'The card stayed in Later. The page closed it and the answer arrived once.';
@@ -384,7 +389,7 @@ export async function run({ report, rig, scene, out }) {
       const button = '[data-flow-answer="Blue"]';
       if (!await js(`!!${find(button)}`)) throw new Skip('not there yet');
       prepare(big);
-      await cdp.click(button);
+      await choose(button);
       await sent({ ...big, place: 'p0' });
       await deliveries(rig, list.threads.design, received);
       return 'The card closed and its answer reached the agent once.';
