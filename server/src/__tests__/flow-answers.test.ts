@@ -2,11 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { answerStands } from '@dusk/shared/flow';
+import { flowAnswerSchema } from '@dusk/shared/schemas';
 import type { FlowAnswerRequest, FlowList } from '@dusk/shared/types';
 import { Store } from '../db.js';
 import { createFlowAnswers, type Delivery, type FlowDelivery, UNCERTAIN } from '../flow/answers.js';
 
 const day = 86_400_000;
+const daysLater = (days: number) => vi.setSystemTime(Date.now() + days * day);
 const ask = { id: 'address', question: 'Whose address?', answers: [{ label: 'Both' }], to: 'constructor' };
 const press = { id: 'press', ask: ask.id, answer: 'Both', words: 'Send a copy.' };
 const standard = { id: 'second', entry: 'fix', reason: 'Red', answer: 'Try again' };
@@ -163,7 +166,7 @@ it('gives Undo five seconds again after sleep', async () => {
   expect(deliver).toHaveBeenCalledTimes(1);
 });
 
-it('retries with the same dispatch record for two minutes and preserves the words and doubt for a day', async () => {
+it('retries with the same dispatch record for two minutes and keeps the words and doubt after the question disappears', async () => {
   deliver.mockResolvedValue({ retry: true, why: UNCERTAIN });
   server.take(press);
   await tick(5000 + 119999);
@@ -173,8 +176,13 @@ it('retries with the same dispatch record for two minutes and preserves the word
   expect(new Set(deliver.mock.calls.map(([job]) => job.record)).size).toBe(1);
   expect(deliver.mock.calls.length).toBeGreaterThan(1);
   expect(server.store.listRecentAudit()).toHaveLength(0);
-  await tick(day);
+  list = { ...list, points: [] };
+  daysLater(6);
+  const uncertain = flowAnswerSchema.parse(server.snapshot()[0]);
+  expect(uncertain).toMatchObject({ state: 'back', words: press.words, why: UNCERTAIN, unsure: true });
+  daysLater(1);
   expect(server.snapshot()).toEqual([]);
+  list = fixture();
   expect(server.take({ ...press, id: 'again' })).toEqual({ taken: true });
 });
 
@@ -412,4 +420,99 @@ it('also gives the earlier press time when two servers take answers milliseconds
   expect(deliver).not.toHaveBeenCalled();
   await tick(1250);
   expect(other.snapshot().map(a => a.state)).toEqual(['sent', 'sent']);
+});
+
+it.each(['question', 'entry', 'reason', 'state', 'step', 'since'])('keeps the words when the %s changes before delivery', async what => {
+  const typed = { id: 'typed', entry: 'other', words: 'Make it blue.' };
+  const request = what === 'question' ? press : typed;
+  server.take(request);
+  list = fixture();
+  if (what === 'question') delete list.points[0].ask;
+  if (what === 'entry') list.points.pop();
+  if (what === 'reason') list.points[2].why = { reason: 'Red' };
+  if (what === 'state') list.points[2].state = 'waiting';
+  if (what === 'step') list.points[2].at = 'Plan';
+  if (what === 'since') list.points[2].since = '2027-03-01';
+  expect(server.snapshot()).toEqual([]);
+  await tick(5000);
+  expect(deliver).not.toHaveBeenCalled();
+  const [returned] = server.snapshot();
+  const why = what === 'question' || what === 'entry'
+    ? 'It is not in the list any more, so nothing went out.'
+    : 'This has changed since you answered. Look at it again.';
+  expect(returned).toMatchObject({ ...request, state: 'back', why });
+  expect(returned).not.toHaveProperty('unsure');
+  expect(answerStands(returned, Date.now())).toBe(false);
+  daysLater(6);
+  expect(server.snapshot()).toEqual([returned]);
+  daysLater(1);
+  expect(server.snapshot()).toEqual([]);
+});
+
+it('starts the seven days on Monday when a Friday press comes back at startup', async () => {
+  vi.setSystemTime(new Date('2027-03-05T18:00:00Z'));
+  server.take(press);
+  await tick(1000);
+  server.stop();
+  daysLater(3);
+  const monday = another();
+  const [returned] = monday.snapshot();
+  expect(returned).toMatchObject({ ...press, at: '2027-03-05T18:00:00.000Z', state: 'back', why: expect.stringContaining('Nothing went out') });
+  daysLater(6);
+  expect(another().snapshot()).toEqual([returned]);
+  daysLater(1);
+  expect(monday.snapshot()).toEqual([]);
+  expect(deliver).not.toHaveBeenCalled();
+  daysLater(81);
+  monday.snapshot();
+  expect(monday.store.db.prepare('SELECT id FROM flow_answers').all()).toEqual([]);
+});
+
+it('replaces a returned answer as soon as another press is accepted', async () => {
+  deliver.mockResolvedValueOnce({ why: 'T3 refused the message.' });
+  server.take(press);
+  await tick(5000);
+  expect(answerStands(server.snapshot()[0], Date.now())).toBe(false);
+  const again = { ...press, id: 'again', words: 'Another answer' };
+  expect(server.take(again)).toEqual({ taken: true });
+  expect(server.snapshot()).toEqual([expect.objectContaining({ ...again, state: 'waiting' })]);
+  await tick(5000);
+  expect(server.snapshot()).toEqual([expect.objectContaining({ ...again, state: 'sent' })]);
+});
+
+it('stops suggesting another look when a changed question later disappears', async () => {
+  server.take(press);
+  list = fixture();
+  list.points[0].ask = { ...ask, answers: [] };
+  await tick(5000);
+  expect(server.snapshot()[0].why).toContain('Look at it again.');
+  list = { ...list, points: [] };
+  expect(server.snapshot()[0].why).toBe('It is not in the list any more, so nothing went out.');
+});
+
+it('uses the press time for a returned answer from before the upgrade', async () => {
+  deliver.mockResolvedValueOnce({ why: UNCERTAIN });
+  server.take(press);
+  await tick(5000);
+  server.stop();
+  server.store.db.exec('ALTER TABLE flow_answers DROP COLUMN returned_at');
+  const upgraded = another();
+  daysLater(6);
+  expect(upgraded.snapshot()[0]).toMatchObject({ ...press, state: 'back', unsure: true });
+  await tick(day - 5000);
+  expect(upgraded.snapshot()).toEqual([]);
+});
+
+it('recovers one abandoned press within twenty seconds after the clock goes back an hour', async () => {
+  const survivor = another();
+  server.take(press);
+  await tick(1000);
+  server.stop();
+  vi.setSystemTime(Date.now() - 3600_000);
+  await tick(18_999);
+  expect(deliver).not.toHaveBeenCalled();
+  await tick(1);
+  expect(survivor.snapshot()[0].state).toBe('sent');
+  await tick(30_000);
+  expect(deliver).toHaveBeenCalledTimes(1);
 });

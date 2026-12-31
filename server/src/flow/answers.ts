@@ -18,6 +18,7 @@ export const UNCERTAIN = 'T3 did not answer, so nobody knows whether it arrived.
 type Place = NonNullable<ReturnType<typeof answerPlace>>;
 type Row = {
   id: string; press: string; stamp: string; at: number; due: number; state: FlowAnswer['state'] | 'undone';
+  returned_at: number | null;
   owner: string | null; thread: string | null; record: string | null; until: number | null; why: string | null;
 };
 
@@ -41,7 +42,12 @@ interface Dependencies {
 const request = (row: Row): FlowAnswerRequest => JSON.parse(row.press);
 function answer(row: Row): FlowAnswer {
   const { reason, ...press } = request(row);
-  return { ...press, at: new Date(row.at).toISOString(), state: row.state as FlowAnswer['state'], ...(row.state === 'back' && row.why && { why: row.why }) };
+  const result: FlowAnswer = { ...press, at: new Date(row.at).toISOString(), state: row.state as FlowAnswer['state'] };
+  if (row.state === 'back' && row.why) {
+    result.why = row.why;
+    if (row.why === UNCERTAIN) result.unsure = true;
+  }
+  return result;
 }
 
 /** A question follows its ID. An answer without one belongs to this stop in the work alone. */
@@ -75,10 +81,15 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
   db.exec(`
     CREATE TABLE IF NOT EXISTS flow_answers (
       id TEXT PRIMARY KEY, subject TEXT, press TEXT, stamp TEXT, at INTEGER NOT NULL,
-      state TEXT NOT NULL, due INTEGER, until INTEGER, thread TEXT, record TEXT, why TEXT, owner TEXT
+      state TEXT NOT NULL, due INTEGER, until INTEGER, thread TEXT, record TEXT, why TEXT, owner TEXT, returned_at INTEGER
     );
     CREATE INDEX IF NOT EXISTS flow_by_subject ON flow_answers(subject);
   `);
+  store.transaction(() => {
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('flow_answers') WHERE name = 'returned_at'").get()) {
+      db.exec('ALTER TABLE flow_answers ADD COLUMN returned_at INTEGER');
+    }
+  });
   const pending = db.prepare("SELECT * FROM flow_answers WHERE state IN ('waiting', 'going')");
   const active = new Set<string>();
   let sweep: NodeJS.Timeout;
@@ -89,11 +100,15 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
   let stopped = false;
   let nextPrune = 0;
   let cached: { list: FlowList; placed: PlacedList } | undefined;
-  function where(press: FlowAnswerRequest) {
+  function placed() {
     const current = list();
     if (!current) return null;
     if (cached?.list !== current) cached = { list: current, placed: placeList(current) };
-    return answerPlace(cached.placed, press);
+    return cached.placed;
+  }
+  function where(press: FlowAnswerRequest) {
+    const current = placed();
+    return current && answerPlace(current, press);
   }
 
   function latest() {
@@ -111,7 +126,18 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
     const now = Date.now();
     prune(now);
     return latest().flatMap(row => {
-      if (row.state === 'back' && now - row.at >= DAY) return [];
+      // A return belongs to the person even after the question has left the list.
+      if (row.state === 'back') {
+        if (now - (row.returned_at ?? row.at) >= 7 * DAY) return [];
+        const returned = answer(row);
+        const current = returned.why === CHANGED && placed();
+        if (current) {
+          const { ask, entry } = returned;
+          const present = ask ? current.asks.has(ask) : current.entries.has(entry ?? '');
+          if (!present) returned.why = 'It is not in the list any more, so nothing went out.';
+        }
+        return [returned];
+      }
       const place = where(request(row));
       return place && stamp(place) === row.stamp ? [answer(row)] : [];
     });
@@ -136,7 +162,8 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
 
   function back(row: Row, why: string) {
     if (row.record && why !== UNCERTAIN) store.deleteDispatchedReply(row.record);
-    db.prepare("UPDATE flow_answers SET state = 'back', owner = NULL, why = ? WHERE id = ?").run(why, row.id);
+    db.prepare("UPDATE flow_answers SET state = 'back', owner = NULL, why = ?, returned_at = ? WHERE id = ?")
+      .run(why, Date.now(), row.id);
   }
 
   // postNote writes reply_id before either transport can send. A command can have no message_id.
@@ -309,8 +336,9 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
     sweep = setInterval(() => {
       try {
         for (const row of pending.all() as Row[]) {
-          // Let the accepting server use its own list and its full Undo timer.
-          if (row.state === 'waiting' && Date.now() - row.due <= STALL) continue;
+          // A deadline beyond a full Undo interval means the clock went back.
+          const left = row.due - Date.now();
+          if (row.state === 'waiting' && left >= -STALL && left <= REPLY_UNDO_MS) continue;
           watch(row);
         }
       } catch { /* A busy database gets another look on the next pass. */ }
