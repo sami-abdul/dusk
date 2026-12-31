@@ -20,6 +20,21 @@ const { openAlert, subscription } = await load('alerts.mjs');
 const { fetchT3 } = await load('fetch.mjs');
 const { Rig, ensureImage, keep } = await load('rig.mjs');
 
+it('installs the library the server imports from the chosen build alone', async () => {
+  const folder = path.join(state, 'build');
+  const library = path.join(folder, 'scripts/lib');
+  const installed = path.join(state, 'laptop/dusk/scripts/lib');
+  for (const part of ['node_modules', 'packages']) fs.mkdirSync(path.join(folder, part), { recursive: true });
+  fs.writeFileSync(path.join(folder, 'package.json'), '{}');
+  fs.cpSync(path.join(rig, '../lib'), library, { recursive: true });
+  const install = () => Rig.prototype.installDusk.call({ home: () => path.join(state, 'laptop'), save: vi.fn() }, { folder });
+  await install();
+  expect(fs.readdirSync(installed, { recursive: true }).sort()).toEqual(fs.readdirSync(library, { recursive: true }).sort());
+  fs.rmSync(library, { recursive: true });
+  await install();
+  expect(fs.existsSync(installed)).toBe(false);
+});
+
 describe('an alert, as the browser of the rig gets it', () => {
   it('can be read as Dusk sends it', () => {
     const wanted = subscription();

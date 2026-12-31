@@ -7,3 +7,4 @@
 ## 2. Verify the check
 
 - [x] 2.1 Run both T3 arrangements on GitHub and report failures separately from skips.
+- [x] 2.2 Install the library the built server imports and check that switching versions leaves no files behind.

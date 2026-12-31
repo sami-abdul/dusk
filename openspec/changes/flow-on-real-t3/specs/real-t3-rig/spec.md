@@ -4,6 +4,11 @@
 
 The check SHALL run Flow alone and in the full check, once with each T3 version next to the inbox. It SHALL compare answers with the exact messages in T3 and report each point separately.
 
+#### Scenario: The server imports a shared script
+
+- **WHEN** the rig installs a build with a `scripts/lib` directory
+- **THEN** it installs that build's library at the same relative path and keeps no files from a previous build
+
 #### Scenario: The shop supplies a list
 
 - **WHEN** the check starts without a file and then adds one

@@ -14,4 +14,4 @@ Add Flow to the check on two linked T3 servers. Read back what each agent receiv
 
 ## Impact
 
-Only the version check and its guide change. All examples use a made-up shop.
+The version check, its guide and the rig that installs the built server change. All examples use a made-up shop.
