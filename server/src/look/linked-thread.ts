@@ -13,7 +13,8 @@ export interface LinkedThread extends ThreadReader {
   allowed?(): Promise<void | 'unlisted'>;
   newest(ms?: number): ReturnType<ThreadReader['newest']>;
   online?(): boolean;
-  news?(): number | undefined;
+  /** Whether the list changed during the first walk, even if the page cannot trust the stream. */
+  counter?(): number | undefined;
   marked(lines: ThreadMessageItem[]): ThreadMessageItem[];
 }
 
@@ -53,7 +54,7 @@ class Back {
   cursor?: string | null;
   expires = 0;
   activeUntil = 0;
-  news?: number;
+  counter?: number;
   checkedUntil = 0;
 
   previous?: Pick<Back, 'lines' | 'sizes' | 'letters' | 'cut'>;
@@ -159,13 +160,13 @@ export class LinkedThreads {
         signal.throwIfAborted();
       }
       if (back.cursor !== null) {
-        if (back.cursor === undefined && !back.previous) back.news = thread.news?.();
+        if (back.cursor === undefined && !back.previous) back.counter = thread.counter?.();
         const cursor = back.cursor ?? null;
         const part = await pace.request((ms) => thread.part(cursor, ms));
         signal.throwIfAborted();
         back.add(part);
         // An agent can write while a long conversation is on the way. Refresh once, even if it keeps writing.
-        if (back.cursor === null && back.news !== undefined && back.news !== thread.news?.() && !back.previous) {
+        if (back.cursor === null && back.counter !== undefined && back.counter !== thread.counter?.() && !back.previous) {
           back = new Back(link, back);
           back.activeUntil = Date.now() + 65_000;
         }

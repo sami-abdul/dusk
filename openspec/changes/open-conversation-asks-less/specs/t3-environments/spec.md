@@ -19,6 +19,7 @@ The server SHALL reuse a thread's newest messages for up to 30 seconds while the
 #### Scenario: A person sends a reply
 - **WHEN** the next page sees a new local receipt
 - **THEN** it checks the newest messages immediately
+- **AND** if a page used that check before T3 accepted the reply, the next page checks again on confirmation
 
 #### Scenario: A walk fails before any message arrives
 - **WHEN** the connection changes, news arrives or the person chooses Retry

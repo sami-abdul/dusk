@@ -944,7 +944,9 @@ export class T3HostAdapter {
     if (live.runtimeRequests.some((r) => r.status === 'pending')) throw new HostError(T3_ASKS, 409);
     if (!askerStillIn()) throw new HostError(SIGNED_OUT, 409);
     const busy = live.runs.some((r) => UNDER_WAY.includes(r.status));
-    return client.dispatch(data, busy, messageId);
+    const sent = await client.dispatch(data, busy, messageId);
+    this.conversations.get(data.threadId)?.replyAccepted();
+    return sent;
   }
 
   /** The connection that takes an answer now. */

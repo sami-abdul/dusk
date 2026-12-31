@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as history from '../adapters/t3-history.js';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { CONVERSATION_BOUNDS } from '../t3-host/conversation.js';
+import { replyIds } from '../t3-host/reply-ids.js';
 import type { InboxCard, ThreadMessageItem, TimelineUpdatedEvent } from '../types.js';
 import { askPlan, item } from './fixtures/asks.js';
 import {
@@ -396,8 +397,13 @@ describe('The conversation of a thread on another machine', () => {
     Object.assign(runs[0], { status: 'running', completedAt: null });
     const d = await dusk(t3, undefined, local ? { t3EnvironmentId: 'studio' } : {});
     await d.shows('Launch the site');
-    const page = () => read(d, local ? 'launch' : '@studio/launch');
+    const name = local ? 'launch' : '@studio/launch';
+    const reader = d.environments.threadReader(name);
+    const page = () => read(d, name);
+    await vi.waitFor(() => expect(reader.news()?.active).toBe(true));
     expect((await page()).messages).toHaveLength(2);
+    const counter = reader.counter();
+    expect(counter).toBeTypeOf('number');
     t3.live('launch', 'turn-item.updated', { type: 'command_execution', status: 'completed' });
     t3.send(t3.updated({ ...t3.rows.get('launch')!, updatedAt: at(3), itemCount: 5 }));
     await later();
@@ -406,6 +412,30 @@ describe('The conversation of a thread on another machine', () => {
     messages.pop();
     t3.live('launch', 'message.removed', { id: part(1, 1) });
     await vi.waitFor(async () => expect((await page()).messages).toHaveLength(1));
+    expect(reader.counter()).not.toBe(counter);
+    expect(t3.state.talk.filter((kind) => kind === 'newest')).toHaveLength(2);
+  });
+
+  it('checks once after T3 accepts a reply even if a poll already saw the receipt', async () => {
+    Object.assign(CONVERSATION_BOUNDS, usual);
+    const t3 = await anotherMachine();
+    const { messages, runs } = hold(t3, 'launch', 1, 1, { status: 'running', activeRunId: 'run:launch:1', latestRunCompletedAt: null });
+    Object.assign(runs[0], { status: 'running', completedAt: null });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+    const name = `@${t3.id}/launch`;
+    await vi.waitFor(() => expect(d.environments.threadReader(name).news()?.active).toBe(true));
+    const ids = replyIds('more');
+    d.store.recordDispatchedReply(name, null, 'hash', at(2), ids.messageId);
+    let accept!: () => void;
+    t3.state.says = new Promise((resolve) => { accept = resolve; });
+    const sent = d.environments.tell(t3.id, 'launch', 'One more.', ids);
+    await vi.waitFor(() => expect(t3.state.commands).toHaveLength(1));
+    expect((await read(d, name)).messages).toHaveLength(2);
+    messages.push(said(ids.messageId, 'user', 'One more.', 2));
+    accept();
+    await sent;
+    for (let i = 0; i < 2; i++) expect((await read(d, name)).messages.at(-1)?.text).toBe('One more.');
     expect(t3.state.talk.filter((kind) => kind === 'newest')).toHaveLength(2);
   });
 

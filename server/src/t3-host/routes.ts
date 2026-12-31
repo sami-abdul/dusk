@@ -1435,7 +1435,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         shared: { cache: linkedThreads, link: adapter, name },
         newest: (ms?: number) => adapter.reader(thread, ms).newest(),
         online: () => Boolean(adapter.spoke),
-        news: () => aggregate.lookup(adapter.host.id, thread)?.news,
+        counter: () => aggregate.lookup(adapter.host.id, thread)?.news,
         allowed: async () => {
           if (hosts.get(adapter.host.id) !== adapter || !adapter.host.enabled) throw new HostError('Machine unavailable.', 403);
           const row = aggregate.lookup(adapter.host.id, thread)?.row;

@@ -152,6 +152,7 @@ export class Conversation {
   private readAt = -Infinity;
   private readMs = 0;
   private lastReceipt?: string;
+  private accepted = 0;
   /** The news before the last projection, and before the last one that established the end of the conversation. */
   private readNews?: string;
   private linesNews?: string;
@@ -166,11 +167,14 @@ export class Conversation {
 
   constructor(private readonly reader: ThreadReader) {}
 
+  /** A page can see the receipt before T3 takes the reply, even during a read. */
+  replyAccepted() { this.accepted++; }
+
   /** The newest messages, or the ones before a place. It is fewer than `limit` only at the beginning of the thread, or with `more`. */
   page(limit: number, before?: Place, receipt?: string, retry = false): Promise<ConversationPage> {
     return this.next(async (asked) => {
       // Further back only the parts tell more. T3 lists a long run in full each time, however little is asked for.
-      if (!before || !this.lines.length) await this.readNewest(asked, { receipt, retry });
+      if (!before || !this.lines.length) await this.readNewest(asked, { receipt: receipt && `${receipt}/${this.accepted}`, retry });
       const there = () => {
         const [first] = this.lines;
         const known = [
