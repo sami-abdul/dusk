@@ -9,6 +9,6 @@
 
 ## 2. Deliver and verify
 
-- [ ] 2.1 Check thread policy and waiting prompts, send through the note path and publish outcomes and Activity.
-- [ ] 2.2 Test signed-in routes, absent configuration, changing lists and delivery.
-- [ ] 2.3 Check delivery, Undo and offline recovery on real isolated T3 servers.
+- [x] 2.1 Check thread policy and waiting prompts, send through the note path and publish outcomes and Activity.
+- [x] 2.2 Test signed-in routes, absent configuration, changing lists and delivery.
+- [x] 2.3 Check delivery, Undo and offline recovery on real isolated T3 servers.
