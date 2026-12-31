@@ -43,7 +43,7 @@ export const wasNotRead = (check: Pick<HealthCheck, 'summary'>) => check.summary
 
 /** What a check asks of the person, or null when it is no alert, or nobody can tell from its words. */
 export function alertKind(check: HealthCheck): AlertKind | null {
-  if (check.state === 'ok' || passesByItself(check)) return null;
+  if (check.id === 'flow' || check.state === 'ok' || passesByItself(check)) return null;
   const broken = check.state === 'broken';
   if (check.id.startsWith('sub-auth:') || (broken && check.id === 'wattson:logins')) return 'auth_grant';
   if (isOwnTool(check.id)) {

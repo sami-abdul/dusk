@@ -10,6 +10,7 @@ import { askItemSchema, askReadingSchema } from './contracts/asks.schema.js';
 import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
 import { environmentIdSchema, t3HealthSchema } from './contracts/environments.schema.js';
+import { flowStateSchema } from './contracts/flow.schema.js';
 import { workstreamsFoundEventSchema } from './contracts/found-workstreams.schema.js';
 import { isZone, maintenanceEventSchema } from './contracts/maintenance.schema.js';
 import { neededSchema } from './contracts/needed.schema.js';
@@ -34,6 +35,7 @@ export * from './contracts/access.schema.js';
 export * from './contracts/asks.schema.js';
 export * from './contracts/comms.schema.js';
 export * from './contracts/environments.schema.js';
+export * from './contracts/flow.schema.js';
 export * from './contracts/found-workstreams.schema.js';
 export * from './contracts/inside-t3.schema.js';
 export * from './contracts/maintenance.schema.js';
@@ -517,6 +519,7 @@ export const dashboardSnapshotSchema = z.object({
   comms: z.array(commsItemSchema),
   people: z.array(commsPersonSchema).optional(),
   health: z.array(healthCheckSchema),
+  flow: flowStateSchema.optional(),
   t3: t3HealthSchema.optional(),
   unconnected: z.enum(['not_opened', 'not_installed']).optional(),
   tidyingFault: tidyingFaultSchema.optional(),

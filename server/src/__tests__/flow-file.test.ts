@@ -1,0 +1,157 @@
+import fs from 'node:fs';
+import { open } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { alertKind } from '@dusk/shared/alerts';
+import { isActionableHealthCheck } from '@dusk/shared/sorting';
+import { FlowFile } from '../adapters/flow.js';
+import { loadConfig } from '../config.js';
+
+const made = '2027-03-02T09:00:00.401-08:00';
+const file = (from = 'Northwind', when = made) => JSON.stringify({ version: 1, made: when, from });
+let dir: string;
+let name: string;
+let flow: FlowFile;
+const changed = vi.fn();
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-'));
+  name = path.join(dir, 'flow.json');
+  changed.mockClear();
+  flow = new FlowFile(name, changed);
+});
+
+afterEach(() => {
+  flow.close();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+it('expands only the configured path and has no default even beside a list', () => {
+  fs.writeFileSync(name, file());
+  const env = { COMMAND_INBOX_CONFIG: path.join(dir, 'settings.json') };
+  for (const flowFile of [undefined, null, '', '  ', 1, '~/flow.json', name]) {
+    fs.writeFileSync(env.COMMAND_INBOX_CONFIG, JSON.stringify({ flowFile }));
+    expect(loadConfig(dir, env).flowFile).toBe(flowFile === name || flowFile === '~/flow.json' ? name : undefined);
+  }
+});
+
+it('keeps the good list through a partial file, removal, folder, refusal and oversized file, then follows a link', async () => {
+  const warn = vi.spyOn(console, 'warn');
+  const error = vi.spyOn(console, 'error');
+  fs.writeFileSync(name, file());
+  await flow.start(false);
+  expect(flow.health?.summary).toContain('Mar 2027');
+  expect(alertKind({ ...flow.health!, state: 'degraded', summary: made })).toBeNull();
+  const kept = flow.body;
+  expect(kept).toContain('Northwind');
+  async function fails(reason: RegExp) {
+    await flow.start(false);
+    expect(flow.health?.summary).toMatch(reason);
+    expect(flow.health?.summary).toContain('still shows');
+    expect(flow.body).toBe(kept);
+    expect(alertKind(flow.health!)).toBeNull();
+    expect(isActionableHealthCheck(flow.health!)).toBe(false);
+  }
+  fs.writeFileSync(name, '{"secret words":');
+  await fails(/JSON/);
+  fs.unlinkSync(name);
+  await fails(/no file/);
+  fs.mkdirSync(name);
+  await fails(/folder/);
+  fs.rmdirSync(name);
+  fs.writeFileSync(name, file());
+  fs.chmodSync(name, 0);
+  if (process.getuid?.() !== 0) await fails(/permission/);
+  fs.chmodSync(name, 0o600);
+  fs.truncateSync(name, 21 * 1024 * 1024);
+  await fails(/20 MB/);
+  fs.unlinkSync(name);
+  fs.writeFileSync(name + '.new', file('Shop'));
+  fs.symlinkSync(name + '.new', name);
+  await flow.start(false);
+  expect(flow.list?.from).toBe('Shop');
+  expect(flow.health?.state).toBe('ok');
+  expect(warn).not.toHaveBeenCalled();
+  expect(error).not.toHaveBeenCalled();
+});
+
+it('reads a new file number with identical size and time, and accepts older dates and made alone', async () => {
+  function replace(from: string, when = made) {
+    fs.writeFileSync(name + '.new', file(from, when));
+    fs.utimesSync(name + '.new', 1000, 1000);
+    fs.renameSync(name + '.new', name);
+    return flow.start(false);
+  }
+  await replace('Shop');
+  const first = flow.state!;
+  await replace('Cart');
+  expect(flow.list?.from).toBe('Cart');
+  expect(flow.state?.rev).not.toBe(first.rev);
+  const body = flow.body;
+  const rev = flow.state?.rev;
+  const older = '2026-03-02T09:00:00-08:00';
+  await replace('Cart', older);
+  expect(flow.state).toEqual({ rev, made: older, answers: [] });
+  expect(flow.body).toBe(body);
+  await flow.start(false);
+  expect(changed).toHaveBeenCalledTimes(3);
+});
+
+it('checks once in 30 seconds despite a write every second and skips unchanged contents', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  const read = vi.fn();
+  const closed = Promise.withResolvers<void>();
+  const lookup = vi.fn(async () => {
+    const handle = await open(name);
+    const close = handle.close.bind(handle);
+    vi.spyOn(handle, 'close').mockImplementation(async () => {
+      await close();
+      if (lookup.mock.calls.length === 2) closed.resolve();
+    });
+    const original = handle.read.bind(handle);
+    vi.spyOn(handle, 'read').mockImplementation((...args: unknown[]) => {
+      read();
+      return Reflect.apply(original, handle, args);
+    });
+    return handle;
+  });
+  flow = new FlowFile(name, changed, lookup);
+  fs.writeFileSync(name, file());
+  await flow.start();
+  read.mockClear();
+  await vi.advanceTimersByTimeAsync(30_000);
+  await closed.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  expect(read).not.toHaveBeenCalled();
+  for (let i = 1; i < 30; i++) {
+    fs.writeFileSync(name, file(String(i)));
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+  expect(lookup).toHaveBeenCalledTimes(2);
+  const done = Promise.withResolvers<void>();
+  changed.mockImplementationOnce(() => done.resolve());
+  await vi.advanceTimersByTimeAsync(1000);
+  await done.promise;
+  expect(flow.list?.from).toBe('29');
+  expect(lookup).toHaveBeenCalledTimes(3);
+});
+
+it('shares a held open across checks and reports a late Mac refusal', async () => {
+  vi.useFakeTimers();
+  const pending = Promise.withResolvers<never>();
+  const lookup = vi.fn(() => pending.promise);
+  flow = new FlowFile(name, changed, lookup, 'darwin');
+  const first = flow.start();
+  await vi.advanceTimersByTimeAsync(1600);
+  await first;
+  expect(flow.health?.summary).toContain('macOS is asking');
+  await vi.advanceTimersByTimeAsync(61_000);
+  expect(lookup).toHaveBeenCalledTimes(1);
+  pending.reject({ code: 'EPERM' });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(flow.health?.summary).toContain('macOS did not let');
+  expect(flow.state).toBeUndefined();
+});

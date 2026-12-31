@@ -9,6 +9,7 @@ import type { AskItem, AskReading, OfferedAnswer } from './contracts/asks.js';
 import type { CommsPerson } from './contracts/comms.js';
 import type { ContextVisibilityState } from './contracts/contexts.js';
 import type { T3Health } from './contracts/environments.js';
+import type { FlowState } from './contracts/flow.js';
 import type { WorkstreamsFoundEvent } from './contracts/found-workstreams.js';
 import type { MaintenanceEvent } from './contracts/maintenance.js';
 import type { Needed } from './contracts/needed.js';
@@ -22,6 +23,7 @@ export * from './contracts/asks.js';
 export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
+export * from './contracts/flow.js';
 export * from './contracts/found-workstreams.js';
 export * from './contracts/inside-t3.js';
 export * from './contracts/maintenance.js';
@@ -716,6 +718,7 @@ export interface DashboardSnapshot {
    */
   people?: CommsPerson[];
   health: HealthCheck[];
+  flow?: FlowState;
   /** How T3 stands. Missing on servers older than this field. */
   t3?: T3Health;
   /** Set while neither a T3 nor a tool is connected, so nothing can come in: how far T3 is on this computer. */
