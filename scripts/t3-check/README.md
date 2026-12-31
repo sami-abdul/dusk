@@ -5,10 +5,12 @@ check uses Dusk for some minutes as a person does, restarts everything in every 
 away and brings it back, and says for each point whether it holds.
 
 ```sh
-node scripts/t3-check/run.mjs                       # the commit you are on, on GitHub's machines, in under ten minutes
+node scripts/t3-check/run.mjs                       # the commit you are on, on GitHub's machines
 node scripts/t3-check/run.mjs main                  # a branch or another commit
 node scripts/t3-check/run.mjs --with my-branch      # with the check as it is on that branch
 ```
+
+Allow about 25 minutes for the Flow job. It waits through outages and a full alert check after each expected alert.
 
 You need the [GitHub CLI](https://cli.github.com), signed in as someone who may write to the repository,
 and your commit pushed. The command waits and prints one line for each point, with the answer for both
@@ -41,6 +43,7 @@ watches for ten minutes instead of four.
 | `workstreams` | The person's work is found on both machines, and a repository that both have is one workstream. One of the linked machine is dismissed as out of date. It stays away while an agent works there, after a restart and while that machine is gone, and comes back with its name when the person writes in its thread there. |
 | `endings` | A stand-in plan spots a question without closing lines on the linked machine. An answer from the card reaches that thread once and the card closes. |
 | `looks` | On each machine an agent asks for a text to be sent that stands 3,000 messages earlier, in an order that has none of the words of the ask. A stand-in plan asks T3 for the places, and the card shows the lines. |
+| `flow` | A shop supplies a list. Its questions, alerts and answers are checked against both T3 servers through restarts, outages and changes to the file. |
 
 Each part is one file in `parts/`: a list of points, each with a title, what to do and what must be
 true. A point that fails stops no other. `lib/jobs.mjs` says which parts share a rig. `lib/scene.mjs` knows what Dusk has to show of every thread, and
@@ -54,7 +57,7 @@ export T3_RIG_PROGRAM=~/.t3/runtime/versions     # or: node scripts/t3-rig/rig.m
 pnpm build && node scripts/t3-check/check.mjs
 ```
 
-It needs what [the rig](../t3-rig/README.md) needs, and Chrome or Chromium for `open`, `drafts` and `stay`. Without a T3
+It needs what [the rig](../t3-rig/README.md) needs, and Chrome or Chromium for `open`, `drafts`, `stay` and `flow`. Without a T3
 program it says so in one line and passes. `node scripts/t3-check/check.mjs restarts --keep` does one part
 and leaves the rig up, so you can look at it. It goes down when nobody used it for 20 minutes. The part
 `update` has to be the first one named, as it begins with an older version.
