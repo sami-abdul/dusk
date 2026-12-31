@@ -136,7 +136,7 @@ export class FlowFile {
   private failure(error: unknown) {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR') this.report('There is no file at this location.');
-    else if (isRefusal(error)) this.report(this.platform === 'darwin'
+    else if (isRefusal(error)) this.report(this.platform === 'darwin' && code === 'EPERM'
       ? `macOS did not let ${BRAND.name} read this folder.` : 'Flow does not have permission to read this file.');
     else this.report('Flow could not read the file. Check the file and its permissions.');
   }

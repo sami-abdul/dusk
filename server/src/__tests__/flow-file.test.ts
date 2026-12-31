@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { alertKind } from '@dusk/shared/alerts';
+import { BRAND } from '@dusk/shared/brand';
 import { isActionableHealthCheck } from '@dusk/shared/sorting';
 import { FlowFile } from '../adapters/flow.js';
 import { loadConfig } from '../config.js';
@@ -138,6 +139,18 @@ it('checks once in 30 seconds despite a write every second and skips unchanged c
   await done.promise;
   expect(flow.list?.from).toBe('29');
   expect(lookup).toHaveBeenCalledTimes(3);
+});
+
+const noPermission = 'Flow does not have permission to read this file.';
+it.each<[NodeJS.Platform, string, string]>([
+  ['darwin', 'EPERM', `macOS did not let ${BRAND.name} read this folder.`],
+  ['darwin', 'EACCES', noPermission],
+  ['linux', 'EPERM', noPermission],
+  ['linux', 'EACCES', noPermission],
+])('explains a refusal on %s with %s', async (platform, code, summary) => {
+  flow = new FlowFile(name, changed, () => Promise.reject({ code }), platform);
+  await flow.start(false);
+  expect(flow.health).toMatchObject({ state: 'degraded', summary });
 });
 
 it('shares a held open across checks and reports a late Mac refusal', async () => {
