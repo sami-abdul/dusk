@@ -182,6 +182,9 @@ export function answerPlace(list: PlacedList, of: Pick<FlowAnswerRequest, 'ask' 
   };
 }
 
+/** A time of the list. A day alone begins at midnight where this runs, not in London, or it is the day before in California. */
+export const momentOf = (at: string): number => Date.parse(/^\d{4}-\d\d-\d\d$/.test(at) ? `${at}T00:00` : at);
+
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
@@ -189,21 +192,21 @@ export const inNumbers = (count: number): string => count.toLocaleString('en');
 
 /** For how long, as a row says it. */
 export function forWords(since: string, nowMs: number): string {
-  const ms = Math.max(0, nowMs - Date.parse(since));
+  const ms = Math.max(0, nowMs - momentOf(since));
   const [count, unit] = ms < DAY ? [Math.max(1, Math.floor(ms / HOUR)), 'hour'] : [Math.floor(ms / DAY), 'day'];
   return `${count} ${unit}${count === 1 ? '' : 's'}`;
 }
 
 /** How long ago the list was written. */
 export function madeWords(made: string, nowMs: number): string {
-  const minutes = Math.max(0, Math.floor((nowMs - Date.parse(made)) / 60_000));
+  const minutes = Math.max(0, Math.floor((nowMs - momentOf(made)) / 60_000));
   if (minutes === 0) return 'just now';
   if (minutes < 60) return minutes === 1 ? '1 minute ago' : `${minutes} minutes ago`;
   return `${forWords(made, nowMs)} ago`;
 }
 
 /** The day of a list, such as "December 29". */
-export const dayWords = (at: string): string => new Date(at).toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
+export const dayWords = (at: string): string => new Date(momentOf(at)).toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
 
 /** What a link leads to, by its address. */
 export function linkWords(link: string): string {
@@ -224,7 +227,7 @@ export function tally(points: readonly Point[]): { state: FlowPointState; points
 /** The time that a row shows and that gives it its turn: of a question when it was asked, else when the entry last moved. */
 export const sinceOf = ({ ask, since }: Entry): string | undefined => (ask ? ask.since : since);
 const byAge = (a: Entry, b: Entry) => {
-  const [first, second] = [a, b].map((one) => Date.parse(sinceOf(one) ?? '') || Infinity);
+  const [first, second] = [a, b].map((one) => momentOf(sinceOf(one) ?? '') || Infinity);
   return first === second ? 0 : first - second;
 };
 const byAskId = (a: Entry, b: Entry) => (a.ask && b.ask ? a.ask.id.localeCompare(b.ask.id, 'en', { numeric: true }) : 0);

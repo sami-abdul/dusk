@@ -22,3 +22,7 @@ The place of each entry of a Flow list, the question that stands there, who gets
 #### Scenario: List without a thread
 - **WHEN** the list names no thread
 - **THEN** every entry has its place and its question, and nobody who gets an answer
+
+#### Scenario: Time that is a day alone
+- **WHEN** the list gives a day without an hour, such as `2027-03-02`
+- **THEN** it is midnight of that day where the rule runs, so that a page in California names the same day

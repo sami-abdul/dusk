@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FLOW_ANSWER_STANDS_MS, FLOW_STATES, type FlowAnswer, type FlowList, type FlowPoint } from '../contracts/flow.js';
 import {
   answerKey, answerPlace, answersWords, answerStands, askedFirst, askedIn, dayWords, forWords, hasGivenUp, inTurn, isAnswered, isPoint, isWholeAsk, keyOf,
@@ -161,6 +161,21 @@ describe('counting and ordering', () => {
     expect(look(later)).toEqual(look(shop));
     expect(titleOf(asked('ask-31', later))).toBe('Go on with these points or leave them as they are?');
     expect(answerPlace(later, { ask: 'ask-31' })).toMatchObject({ ask: { id: 'ask-31' } });
+  });
+});
+
+describe('a day alone', () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it.each(['America/Los_Angeles', 'UTC', 'Asia/Karachi'])('begins at midnight in %s', (zone) => {
+    vi.stubEnv('TZ', zone);
+    const [midnight, noon] = [new Date(2027, 2, 2), new Date(2027, 2, 2, 12)];
+    expect(dayWords('2027-03-02')).toBe('March 2');
+    expect(forWords('2027-03-02', noon.getTime())).toBe('12 hours');
+    expect(madeWords('2027-03-02', noon.getTime())).toBe('12 hours ago');
+    // The day has begun an hour after the first and an hour before the last
+    const beside = [-3_600_000, 3_600_000].map((ms) => new Date(midnight.getTime() + ms).toISOString());
+    expect(inTurn(small([{ since: beside[1] }, { since: '2027-03-02' }, { since: beside[0] }]).points).map(({ id }) => id)).toEqual(['p-2', 'p-1', 'p-0']);
   });
 });
 
