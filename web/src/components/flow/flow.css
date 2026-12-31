@@ -1,0 +1,275 @@
+/* The six colors of the work. Told apart by their light and dark as well, and never alone: they keep one order, stand
+   apart by a gap, and each has its number. Checked for people who see no red or green, for neighbours in a bar. */
+:root {
+  --flow-proven: #2A7D3E; --flow-on-proven: #FFFFFF;
+  --flow-built: #86C796; --flow-on-built: #0F2E18;
+  --flow-being_built: #4E6FA8; --flow-on-being_built: #FFFFFF;
+  --flow-waiting: #E5A33B; --flow-on-waiting: #2B1B00;
+  --flow-stuck: #D93848; --flow-on-stuck: #FFFFFF;
+  --flow-not_started: #E3E5EB; --flow-on-not_started: #4A5266;
+  --flow-answered: #F6CDD1; --flow-on-answered: #A32634;
+  --flow-on-quiet: #333B50;
+  --flow-ground: var(--surface-subtle);
+}
+.dark {
+  --flow-proven: #5FC47A; --flow-on-proven: #0B2613;
+  --flow-built: #1F5C36; --flow-on-built: #D5F2DD;
+  --flow-being_built: #7FA6E0; --flow-on-being_built: #0F1B30;
+  --flow-waiting: #F0B04B; --flow-on-waiting: #2B1B00;
+  --flow-stuck: #EC5F70; --flow-on-stuck: #2A060B;
+  --flow-not_started: #50535B; --flow-on-not_started: #E2E4E8;
+  --flow-answered: #5A333A; --flow-on-answered: #FFB4BD;
+  --flow-on-quiet: #EDEFF2;
+}
+[data-state="proven"] { --fill: var(--flow-proven); --on: var(--flow-on-proven); }
+[data-state="built"] { --fill: var(--flow-built); --on: var(--flow-on-built); }
+[data-state="being_built"] { --fill: var(--flow-being_built); --on: var(--flow-on-being_built); }
+[data-state="waiting"] { --fill: var(--flow-waiting); --on: var(--flow-on-waiting); }
+[data-state="stuck"] { --fill: var(--flow-stuck); --on: var(--flow-on-stuck); }
+[data-state="not_started"] { --fill: var(--flow-not_started); --on: var(--flow-on-not_started); }
+
+.flow-scroll { container: flow / inline-size; min-width: 0; flex: 1; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 0 20px 48px; }
+
+/* What matters, and what the colors mean */
+.flow-top { padding: 16px 0 0; }
+.flow-says { color: var(--ink-secondary); font-size: 14px; line-height: 20px; }
+.flow-says b { color: var(--ink); font-variation-settings: "wght" 620; font-weight: inherit; }
+.flow-says b.flow-red { color: var(--u-urgent-ink); }
+.flow-left { margin-top: 4px; }
+.flow-go { display: inline; border-radius: 4px; font: inherit; text-align: start; color: var(--ink); text-decoration: underline; text-decoration-color: var(--hairline-strong); text-underline-offset: 3px; cursor: pointer; outline: none; }
+.flow-go:hover { text-decoration-color: currentColor; }
+.flow-go:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+/* As high as a finger needs, and no line of the sentence moves for it */
+@media (pointer: coarse) { .flow-go { margin-block: -12px; } }
+.flow-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; padding-top: 10px; color: var(--ink-secondary); font-size: 12px; line-height: 16px; }
+.flow-legend li { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.flow-legend i { width: 10px; height: 10px; border-radius: 3px; background: var(--fill); }
+.flow-legend b { color: var(--ink-tertiary); font-weight: inherit; font-variant-numeric: tabular-nums; }
+
+.flow-as-of { margin-left: 10px; color: var(--ink-tertiary); font-size: 12.5px; white-space: nowrap; }
+
+/* The questions about a product as a whole stand first, under its name */
+.flow-asks { display: flex; width: fit-content; align-items: center; gap: 7px; height: 32px; margin: 0 -8px; padding: 0 8px; border-radius: 8px; color: var(--ink); font-size: 13px; line-height: 20px; cursor: pointer; outline: none; }
+.flow-asks > span { color: var(--ink-tertiary); font-size: 12.5px; }
+.flow-asks > svg:last-child { color: var(--ink-tertiary); transition: rotate 0.16s; }
+.flow-asks[aria-expanded="true"] > svg:last-child { rotate: 180deg; }
+.flow-asks:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+@media (hover: hover) { .flow-asks:hover { background: var(--hover); } }
+
+/* A line: the name, the bar, how many are stuck, how many in all */
+.flow-product { padding-top: 14px; }
+/* Over its numbers stand the names of the two columns */
+.flow-product:has(small) { padding-top: 27px; }
+.flow-line { display: grid; grid-template-columns: 168px minmax(0, 1fr) 40px 44px; align-items: center; min-height: 32px; }
+.flow-line > h3 { display: flex; align-items: center; gap: 8px; min-width: 0; padding-right: 12px; color: var(--ink); font-size: 13px; line-height: 20px; }
+.flow-line > h3 > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* How many questions wait on the points of the line, whatever their color. A press lists them */
+.flow-line-asks { position: relative; display: inline-flex; flex-shrink: 0; align-items: center; gap: 3px; margin-left: auto; border-radius: 6px; padding: 0 4px; color: var(--brand-ink); font-size: 12px; font-variant-numeric: tabular-nums; font-variation-settings: "wght" 560; cursor: pointer; }
+.flow-line-asks::after { content: ""; position: absolute; inset: -6px -4px; }
+.flow-line-asks:hover, .flow-line-asks[aria-expanded="true"] { background-color: var(--brand-soft); }
+@media (pointer: coarse) { .flow-line-asks { margin-block: -12px; border-block: 10px solid transparent; border-radius: 6px / 16px; background-clip: padding-box; } }
+.flow-line-asks[data-none] { color: var(--ink-tertiary); }
+@container flow (min-width: 561px) { .flow-line { grid-template-columns: clamp(168px, 22cqw, 280px) minmax(0, 1fr) 40px 44px; } }
+.flow-head { min-height: 32px; }
+.flow-head > h2 { color: var(--ink); font-size: 13.5px; line-height: 20px; font-variation-settings: "wght" 640; }
+.flow-stuck, .flow-all-of { position: relative; font-size: 12.5px; line-height: 20px; font-variant-numeric: tabular-nums; text-align: right; }
+.flow-stuck { color: var(--u-urgent-ink); font-variation-settings: "wght" 600; }
+.flow-stuck[data-none] { color: var(--ink-muted); font-variation-settings: "wght" 400; }
+.flow-all-of { color: var(--ink-tertiary); }
+.flow-head > .flow-all-of { color: var(--ink); font-variation-settings: "wght" 600; }
+.flow-head small { position: absolute; right: 0; bottom: 100%; color: var(--ink-tertiary); font-size: 11px; line-height: 14px; font-variation-settings: "wght" 400; }
+
+.flow-bar { display: flex; align-self: stretch; min-width: 0; }
+.flow-piece { position: relative; display: flex; flex: var(--share) 1 0; gap: 2px; min-width: max(26px, calc(13px + var(--signs) * 7.2px)); min-height: 0; padding: 5px 1px; color: var(--on); font-size: 11.5px; line-height: 1; font-variant-numeric: tabular-nums; font-variation-settings: "wght" 560; cursor: pointer; outline: none; }
+.flow-fill { display: grid; flex: 1 1 0; place-items: center; min-width: 20px; border-radius: 3px; background: var(--fill); transition: background-color 0.2s; }
+/* The number and the tick both fit */
+.flow-piece:has(> .flow-fill + .flow-fill) { min-width: calc(37px + var(--signs) * 7.2px); }
+.flow-piece:first-child .flow-fill:first-child { border-start-start-radius: 7px; border-end-start-radius: 7px; }
+.flow-piece:last-child .flow-fill:last-child { border-start-end-radius: 7px; border-end-end-radius: 7px; }
+.flow-fill[data-answered] { background: var(--flow-answered); color: var(--flow-on-answered); }
+/* The color steps back, and its number stays readable: at least 4.5 to 1 */
+.flow-piece[data-quiet] { --back: 42%; color: var(--flow-on-quiet); font-variation-settings: "wght" 480; }
+.flow-piece[data-quiet] .flow-fill { background: color-mix(in srgb, var(--fill) var(--back), var(--surface)); }
+.flow-piece:focus-visible .flow-fill { outline: 2px solid var(--brand); outline-offset: 1px; }
+@media (hover: hover) { .flow-piece:hover .flow-fill { filter: brightness(0.94); } }
+
+/* The list that dropped down. Its mark points at the color it belongs to */
+.flow-under { position: relative; margin: 4px 0 12px; }
+.flow-list-head::before { content: ""; position: absolute; top: -5px; left: calc(var(--at, 50%) - 6px); width: 12px; height: 12px; border-radius: 3px 0 0; background: var(--flow-ground); rotate: 45deg; }
+/* While a list is open, its line and its reasons stay at the top */
+[data-flow-line][data-open] > :first-child { position: sticky; top: 0; z-index: 4; background: var(--surface); }
+.flow-list-head { position: sticky; top: calc(var(--head, 0px) + 4px); z-index: 5; margin: 0 -8px; padding: 8px 8px 0; border-radius: 12px 12px 0 0; background: var(--flow-ground); }
+.flow-list-head::after { content: ""; position: absolute; right: 0; bottom: 100%; left: 0; z-index: -2; height: 4px; background: var(--surface); }
+.flow-list { position: relative; padding: 0 8px 8px; border-radius: 12px; background: var(--flow-ground); }
+.flow-reasons { display: flex; align-items: center; gap: 2px; padding: 0 0 6px; }
+.flow-reasons[data-none] { padding: 0; }
+.flow-more { display: flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; border-radius: 8px; color: var(--ink-secondary); font-size: 12px; white-space: nowrap; cursor: pointer; }
+.flow-more:hover, .flow-more[data-state="open"] { background: var(--hover); color: var(--ink); }
+.flow-row { position: relative; z-index: 1; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 8px; align-items: start; width: 100%; min-height: 0; padding: 7px 10px 7px 8px; border-radius: 8px; text-align: left; cursor: pointer; outline: none; }
+.flow-row[aria-current] { background: var(--selected); }
+.flow-row:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.flow-row-mark { display: grid; place-items: center; width: 18px; height: 19px; }
+.flow-row-words { min-width: 0; }
+.flow-row-title, .flow-row-why { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-row-title { color: var(--ink); font-size: 13px; line-height: 19px; font-variation-settings: "wght" 520; }
+.flow-row-why { color: var(--ink-secondary); font-size: 12.5px; line-height: 17px; }
+.flow-row-why em { margin-right: 6px; color: var(--ink-tertiary); font-style: normal; }
+.flow-row-end { color: var(--ink-tertiary); font-size: 12px; line-height: 19px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.flow-row[data-answered] .flow-row-title { color: var(--ink-secondary); font-variation-settings: "wght" 420; }
+.flow-row[data-answered] .flow-row-why { color: var(--ink-tertiary); }
+.flow-stopped { color: var(--ink-secondary); }
+.flow-stopped:not(:last-child) { margin-right: 14px; }
+.flow-list:not([data-asks]) .flow-row { grid-template-columns: minmax(0, 1fr) auto; padding-left: 10px; }
+.flow-list:not([data-asks]) .flow-row-mark { display: none; }
+.flow-list:not([data-asks]) .flow-all { margin-left: -2px; }
+.flow-answered { color: var(--ok-ink); font-variation-settings: "wght" 560; }
+.flow-all { margin: 4px 0 0 22px; }
+
+/* From planned to live */
+.flow-way-head { display: flex; align-items: baseline; gap: 10px; }
+.flow-way-head > span { color: var(--ink-tertiary); font-size: 12.5px; line-height: 20px; }
+.flow-way-head > .flow-stuck { color: var(--u-urgent-ink); }
+.flow-way { display: grid; grid-template-columns: repeat(var(--ways), minmax(0, 1fr) 88px) minmax(0, 1fr); align-items: end; }
+/* More than five steps: less room between them, and a long name takes two lines */
+.flow-way[data-many] { grid-template-columns: repeat(var(--ways), minmax(0, 1fr) 50px) minmax(0, 1fr); }
+.flow-way[data-many] .flow-between { padding-inline: 5px; }
+.flow-step { min-width: 0; }
+.flow-step > p > span { display: block; min-width: 0; }
+.flow-step > p { display: flex; align-items: end; justify-content: space-between; gap: 6px; padding: 0 1px 3px; color: var(--ink-secondary); font-size: 12px; line-height: 16px; }
+.flow-step > p > b { color: var(--ink); font-weight: inherit; font-variation-settings: "wght" 600; font-variant-numeric: tabular-nums; }
+.flow-way .flow-bar, .flow-between { height: 40px; }
+.flow-way .flow-piece { min-width: max(22px, calc(8px + var(--signs) * 7.2px)); padding-block: 4px; }
+.flow-between { position: relative; display: grid; place-items: center; padding-inline: 5px; }
+.flow-between::before { content: ""; position: absolute; top: 50%; right: 5px; left: 5px; height: 2px; margin-top: -1px; border-radius: 2px; background: var(--hairline-strong); }
+.flow-between > span { position: relative; display: flex; height: 100%; }
+.flow-between .flow-piece { flex: 1; font-size: 13px; font-variation-settings: "wght" 640; }
+.flow-between > span::before { content: ""; position: absolute; inset: 4px -3px; background: var(--surface); }
+
+/* Where a name does not fit beside the others, the steps stand one under the other, and what is stuck between them */
+.flow-way[data-stacked] { grid-template-columns: fit-content(46%) minmax(0, 1fr); }
+.flow-way[data-stacked] .flow-step { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
+.flow-way[data-stacked] .flow-step > p { align-items: center; padding: 0 12px 0 0; font-size: 13px; }
+.flow-way[data-stacked] .flow-between { grid-column: 2; height: 36px; padding: 0; place-items: center start; }
+.flow-way[data-stacked] .flow-between[data-none] { height: 10px; }
+.flow-way[data-stacked] .flow-between::before { inset: 0 auto 0 14px; width: 2px; height: auto; margin: 0; }
+.flow-way[data-stacked] .flow-between > span::before { inset: 0; }
+[data-flow-line][data-open] > .flow-way[data-stacked] { position: static; }
+.flow-way[data-stacked] + .flow-under .flow-list-head::before { display: none; }
+
+/* A step where nothing stands */
+.flow-way .flow-bar[data-none] { margin-block: 4px; border: 1px dashed var(--hairline-strong); border-radius: 7px; height: 32px; }
+/* What stands at no step that Flow knows */
+.flow-unknown { padding-top: 6px; }
+.flow-unknown h3 { color: var(--ink-secondary); font-size: 12px; }
+.flow-unread { padding-top: 24px; color: var(--ink-tertiary); font-size: 12px; line-height: 17px; }
+.flow-unread ul { display: flex; flex-wrap: wrap; gap: 2px 10px; padding-top: 2px; }
+.flow-unread li { max-width: 100%; }
+.flow-unread button { max-width: 100%; overflow: hidden; border-radius: 4px; color: var(--ink-secondary); text-decoration: underline dotted; text-underline-offset: 3px; text-overflow: ellipsis; white-space: nowrap; outline: none; }
+.flow-unread button:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+/* The newest list did not come */
+.flow-failed { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-top: 12px; border-radius: 10px; padding: 8px 8px 8px 12px; background: var(--u-high-soft); color: var(--u-high-ink); font-size: 12.5px; line-height: 18px; }
+.flow-failed > p { flex: 1 1 220px; }
+.flow-failed b { font-weight: inherit; font-variation-settings: "wght" 580; }
+
+/* The open changes by what to do with them */
+.flow-groups { padding-top: 14px; }
+.flow-group { display: grid; grid-template-columns: minmax(0, 545px) 40px minmax(120px, 1fr); column-gap: 20px; align-items: center; width: 100%; min-height: 47px; padding: 4px 10px; border-radius: 10px; text-align: left; cursor: pointer; outline: none; }
+.flow-groups > section + section { border-top: 1px solid var(--hairline); }
+/* The plate of the open one ends the lines above and below it */
+.flow-groups > section[data-open], .flow-groups > section[data-open] + section { border-color: transparent; }
+.flow-groups .flow-under { margin-block: 0 8px; }
+.flow-groups .flow-list { border-start-start-radius: 0; border-start-end-radius: 0; }
+.flow-groups .flow-list-head { top: var(--head, 0px); border-radius: 0; }
+.flow-groups .flow-list-head::before, .flow-groups .flow-list-head::after { display: none; }
+.flow-groups > [data-open] > .flow-group { background: var(--flow-ground); }
+.flow-group:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+/* The open one is the head of its own plate */
+.flow-group[aria-expanded="true"] { border-radius: 12px 12px 0 0; background: var(--flow-ground); }
+@media (hover: hover) { .flow-group:not([aria-expanded="true"]):hover { background: var(--hover); } }
+.flow-group-words { min-width: 0; }
+.flow-group-words > * { display: block; overflow-wrap: anywhere; }
+.flow-group-words > b { color: var(--ink); font-size: 13.5px; line-height: 20px; font-weight: inherit; font-variation-settings: "wght" 560; }
+.flow-group-words > span { color: var(--ink-secondary); font-size: 12.5px; line-height: 17px; text-wrap: pretty; }
+.flow-group-bar { display: block; }
+.flow-group-bar > i { display: block; min-width: 4px; height: 12px; border-radius: 4px; background: color-mix(in srgb, var(--brand) 62%, var(--surface)); transition: width 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.flow-group-count { color: var(--ink); font-size: 14px; line-height: 20px; font-variant-numeric: tabular-nums; font-variation-settings: "wght" 600; text-align: right; }
+.flow-top[data-view="changes"] { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; }
+.flow-switch { display: flex; align-items: center; gap: 10px; color: var(--ink-secondary); font-size: 12.5px; line-height: 18px; cursor: pointer; }
+
+/* The card at the right */
+.flow-card-head { display: flex; align-items: flex-start; gap: 8px; min-height: 52px; padding: 9px 10px 9px 16px; border-bottom: 1px solid var(--hairline); }
+.flow-card-head h2 { outline: none; color: var(--ink); font-size: 14.5px; line-height: 20px; font-variation-settings: "wght" 620; text-wrap: pretty; }
+.flow-card-head h2[data-long] { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.flow-card-head p { display: flex; flex-wrap: wrap; column-gap: 10px; color: var(--ink-tertiary); font-size: 12px; line-height: 17px; }
+.flow-about { display: grid; gap: 16px; padding: 18px 4px 4px; }
+/* The question in its box, and what the person answered */
+.flow-question { border: 1px solid var(--hairline); border-radius: 12px; padding: 10px 12px 12px; }
+.flow-question h3 { color: var(--ink); font-size: 13.5px; line-height: 20px; font-variation-settings: "wght" 580; overflow-wrap: anywhere; }
+.flow-question p { margin-top: 2px; color: var(--ink-secondary); font-size: 12.5px; line-height: 18px; white-space: pre-line; overflow-wrap: anywhere; }
+.flow-question p + p { margin-top: 8px; }
+.flow-question[data-roomy] h3 { font-size: 15px; line-height: 21px; }
+.flow-question[data-roomy] p { font-size: 13.5px; line-height: 19px; }
+.flow-answer { padding: 18px 4px 0; }
+.flow-answer:first-child { padding-top: 0; }
+.flow-answer h3 { padding-bottom: 2px; color: var(--ink); font-size: 12px; line-height: 17px; font-variation-settings: "wght" 600; }
+.flow-answer p { color: var(--ink-tertiary); font-size: 12px; line-height: 17px; }
+.flow-answer .flow-given, .flow-notice .flow-given { color: var(--ink); font-size: 13px; line-height: 19px; font-variation-settings: "wght" 560; }
+.flow-answer .flow-given-words, .flow-notice .flow-given-words { color: var(--ink-secondary); font-size: 13px; line-height: 19px; white-space: pre-line; overflow-wrap: anywhere; }
+.flow-notice { margin-bottom: 12px; border-radius: 10px; padding: 8px 12px; background: var(--surface-subtle); color: var(--ink-secondary); font-size: 12.5px; line-height: 18px; }
+.flow-notice > b { color: var(--ink); font-weight: inherit; font-variation-settings: "wght" 580; }
+.flow-notice[data-bad] { background: var(--u-high-soft); color: var(--u-high-ink); }
+.flow-notice[data-bad] > b { color: inherit; }
+.flow-held { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.flow-held p { flex: 1 1 200px; }
+.flow-nowhere { border-top: 1px solid var(--hairline); padding: 12px 16px max(12px, env(safe-area-inset-bottom)); color: var(--ink-secondary); font-size: 12.5px; line-height: 18px; }
+/* No question stands above it */
+.flow-about[data-first] { padding-top: 0; }
+.flow-about h3 { padding-bottom: 2px; color: var(--ink); font-size: 12px; line-height: 17px; font-variation-settings: "wght" 600; }
+.flow-about p { color: var(--ink-secondary); font-size: 13px; line-height: 19px; }
+.flow-about .flow-full { overflow-wrap: anywhere; white-space: pre-line; }
+.flow-named { margin-inline: -8px; }
+.flow-named button { display: grid; width: 100%; grid-template-columns: 10px minmax(0, 1fr); column-gap: 9px; border-radius: 8px; padding: 5px 8px; text-align: left; cursor: pointer; }
+.flow-named button:hover { background: var(--hover); }
+.flow-named i { width: 10px; height: 10px; margin-top: 4px; border-radius: 3px; background: var(--fill); }
+.flow-named b { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--ink); font-size: 13px; line-height: 18px; font-variation-settings: "wght" 480; }
+.flow-named span { grid-column: 2; color: var(--ink-tertiary); font-size: 12px; line-height: 16px; }
+.flow-about a { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--brand-ink); font-size: 13px; line-height: 19px; text-underline-offset: 3px; }
+.flow-about a:hover { text-decoration: underline; }
+.flow-to { display: flex; align-items: center; gap: 6px; padding: 7px 2px 2px; color: var(--ink-tertiary); font-size: 12px; line-height: 16px; }
+
+/* The steps of its product, and in red the place where it is stuck */
+.flow-rail { display: grid; grid-template-columns: repeat(var(--steps), minmax(0, 1fr)); padding-top: 12px; }
+.flow-rail:not([data-many]) { grid-template-columns: repeat(calc(var(--steps) - 1), minmax(0, 1fr)) minmax(0, max-content); }
+.flow-rail li { position: relative; min-width: 0; color: var(--ink-tertiary); font-size: 11.5px; line-height: 15px; }
+.flow-rail span { display: block; padding-right: 6px; }
+.flow-rail i { display: block; width: 10px; height: 10px; margin-bottom: 6px; border-radius: 50%; border: 2px solid var(--hairline-strong); background: var(--surface); }
+.flow-rail li[data-passed] i { border-color: var(--ink-tertiary); background: var(--ink-tertiary); }
+.flow-rail li[data-passed] { color: var(--ink-secondary); }
+.flow-rail li:not(.last)::after { content: ""; position: absolute; top: 4px; right: 4px; left: 14px; height: 2px; border-radius: 2px; background: var(--hairline-strong); }
+.flow-rail li[data-passed]:not([data-here])::after { background: var(--ink-tertiary); }
+.flow-rail li[data-stuck]::after { top: 2px; height: 6px; background: var(--flow-stuck); }
+/* Under each other, where a name does not fit into its column */
+.flow-rail[data-stacked] { grid-template-columns: minmax(0, 1fr); }
+.flow-rail[data-stacked] li { display: grid; grid-template-columns: 10px minmax(0, 1fr); column-gap: 10px; align-items: start; min-height: 27px; font-size: 13px; line-height: 18px; }
+.flow-rail[data-stacked] li.last { min-height: 0; }
+.flow-rail[data-stacked] li[data-stuck] { min-height: 38px; }
+.flow-rail[data-stacked] i { margin: 4px 0 0; }
+.flow-rail[data-stacked] li:not(.last)::after { inset: 17px auto -1px 4px; width: 2px; height: auto; }
+.flow-rail[data-stacked] li[data-stuck]::after { left: 2px; width: 6px; }
+
+/* A phone, and a narrow window: the name stands over its bar */
+@container flow (max-width: 560px) {
+  .flow-line { grid-template-columns: minmax(0, 1fr) 40px 44px; column-gap: 0; padding-top: 6px; }
+  .flow-line > .flow-bar { grid-row: 2; grid-column: 1 / -1; height: 44px; }
+  .flow-line > .flow-bar[data-none] { display: none; }
+  .flow-line > h3 { font-size: 14px; }
+  .flow-line .flow-piece { min-width: max(30px, calc(14px + var(--signs) * 7.8px)); padding-block: 6px 12px; font-size: 12.5px; }
+  .flow-head > span:empty { display: none; }
+  .flow-stopped { display: none; }
+  .flow-line + .flow-under { margin-top: -3px; }
+  .flow-group { grid-template-columns: minmax(0, 1fr) auto; }
+  .flow-group-bar { grid-column: 1 / -1; padding-top: 6px; }
+  .flow-legend { display: grid; grid-template-columns: repeat(2, max-content); column-gap: 32px; }
+  .flow-row-title, .flow-row-why { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+}
+@media (max-width: 767px) { .flow-scroll { padding-inline: 14px; } }

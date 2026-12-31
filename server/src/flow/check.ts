@@ -8,7 +8,8 @@ import { isValidThreadId } from '../actions/t3-dispatch.js';
 type Row = Record<string, unknown>;
 const object = (value: unknown): value is Row => !!value && typeof value === 'object' && !Array.isArray(value);
 const rows = (value: unknown): Row[] => Array.isArray(value) ? value.map(row => object(row) ? row : {}) : [];
-const text = (value: unknown) => typeof value === 'string' ? value.trim() || undefined : undefined;
+/** A text that was cut in the middle of an emoji keeps no half of it. */
+const text = (value: unknown) => typeof value === 'string' ? value.toWellFormed().trim() || undefined : undefined;
 const idOf = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? String(value) : text(value);
 const stateOf = (value: unknown): FlowPointState | undefined => FLOW_STATES.find(state => value === state);
 

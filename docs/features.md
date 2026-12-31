@@ -1,6 +1,6 @@
 # What Dusk can do
 
-Dusk has four screens, **Needs you**, **Workstreams**, **Comms** and **Health**, and **Settings**. Every screen works in a browser, on a computer and on a phone. [Keyboard shortcuts](shortcuts.md) has all keys.
+Dusk has four screens, **Needs you**, **Workstreams**, **Comms** and **Health**, and **Settings**. **Flow** comes on top once a program of yours writes a list for it. Every screen works in a browser, on a computer and on a phone. [Keyboard shortcuts](shortcuts.md) has all keys.
 
 ## Needs you
 
@@ -41,6 +41,14 @@ Dusk closes a card by itself once it no longer needs you, such as a question tha
 You can put a card off until a time you pick, and it comes back by itself then. Tasks that are due stay away until then too, also when that is days ahead.
 
 You can hide a card. The notice that follows offers to hide every later card of its thread too, or of its sender when it has no thread. A new priority for a card holds for later ones by itself. **Settings** lists these rules in plain words, and there you can switch one off, delete it or add one.
+
+## Flow
+
+Flow shows what a program of yours plans to do, how far each point has come and where the work gets stuck. It is there once [your program writes a list](flow.md), and until then nothing of it shows.
+
+**Master documents** has a line for each part of a product, with a color for each state. **Planned to live** counts the points at each step, and what is stuck stands in red on the way to the next one. **Open changes** groups the changes by what to do with them. Press a color, a step or a group to see what is in it. Press a row to see where it stands, what is wrong and what an agent asks about it.
+
+Press an answer, or write your own. What you typed goes along, and the answer goes once to the thread that the list names. **Undo** takes it back for five seconds. If it doesn't get through, Dusk says so and puts your words back into the field. When the question is still in the list a day later, it opens again and shows what you answered.
 
 ## Comms
 

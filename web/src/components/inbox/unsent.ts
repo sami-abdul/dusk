@@ -23,7 +23,7 @@ import {
   type UploadState,
 } from '@/lib/draft-store';
 import { asOne, share } from '@/lib/every-window';
-import { isFinishedCard } from '@/lib/finished-card';
+import { isStandIn } from '@/lib/finished-card';
 import { groupByNow, readGroups } from '@/lib/groups';
 import { change, filesOf, isHeld, outgoing, putBack, subscribeOutgoing, take, underWay, type Outgoing } from '@/lib/outgoing';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
@@ -46,7 +46,7 @@ export interface Unsent {
 
 const draftOf = (cardId: string) => readCardDraft(draftStorageKey(cardId));
 /** The Inbox cards, open or not, that somebody wrote or attached something for. Finished workstream pieces manage their own. */
-const holding = () => new Set([...cardsWithInput(), ...outgoing().map(({ cardId }) => cardId)].filter((id) => !isFinishedCard(id)));
+const holding = () => new Set([...cardsWithInput(), ...outgoing().map(({ cardId }) => cardId)].filter((id) => !isStandIn(id)));
 
 /** The messages of a card that wait for the person. All others go out by themselves. */
 function waitingOn(cardId: string): Outgoing[] {
@@ -255,13 +255,13 @@ export function syncUnsentGroups(cards: readonly InboxCard[]): void {
   const byId = new Map(cards.map((card) => [card.id, card]));
   asOne(() => {
     for (const id of held) {
-      if (isFinishedCard(id)) continue;
+      if (isStandIn(id)) continue;
       const card = byId.get(id);
       if (!card) continue;
       syncCardGroupMetadata(id, groupOf(card));
     }
     for (const message of outgoing()) {
-      if (isFinishedCard(message.cardId)) continue;
+      if (isStandIn(message.cardId)) continue;
       const card = byId.get(message.cardId);
       if (!card) continue;
       const group = groupOf(card);
@@ -296,7 +296,7 @@ export function useClosedCards(snapshot: Filed | null, isConnected: boolean): vo
     if (!snapshot || !cards) return;
     const onPage = new Set(cards.map(({ id }) => id));
     // Files that a reload lost count too. They hold a new version back, and only their names are left.
-    const look = (again = false) => askForCards(new Set([...holding(), ...cardsWithDrafts('').filter((id) => !isFinishedCard(id))]), onPage, again);
+    const look = (again = false) => askForCards(new Set([...holding(), ...cardsWithDrafts('').filter((id) => !isStandIn(id))]), onPage, again);
     // Nothing on the page says that a card it does not have was filed anew. While a group is hidden that can matter, so the
     // page asks again with all that comes from the server. What only this page changed keeps the other cards as they are.
     const isNews = cards.some((card, index) => card !== before.current[index]);
@@ -381,7 +381,7 @@ export function useFollowAsks(cards: readonly InboxCard[], nowMs = Date.now(), s
     if (cards.length === 0 || hasHiddenGroups(scope)) return;
     // Choice-only drafts whose cards have already left the snapshot can never be undone and would otherwise stay forever.
     for (const id of cardsWithInput()) {
-      if (isFinishedCard(id) || known.has(id) || awaitsWords(id)) continue;
+      if (isStandIn(id) || known.has(id) || awaitsWords(id)) continue;
       if (storedGroupState(id, scope).hidden) continue;
       const draft = draftOf(id);
       if (draft !== null && !typedIn(draft).note.trim()) writeCardDraft(draftStorageKey(id), null);
