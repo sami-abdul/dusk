@@ -253,6 +253,7 @@ export async function run({ report, rig, scene, out }) {
         prepare(one);
         const request = { ...press(one), words: 'Use the darker shade.' };
         check((await post('/api/flow/answers', request)).taken, 'The press was refused.');
+        let waited = false;
         await scene.stop('laptop');
         try {
           check(!await rig.running('laptop', 't3'), 'T3 did not stop.');
@@ -260,10 +261,13 @@ export async function run({ report, rig, scene, out }) {
           check(pending?.id === request.id && ['waiting', 'going'].includes(pending.state),
             'The answer was no longer pending when T3 stopped.');
           await sleep(seconds * 1000);
+          waited = true;
         } finally {
           await scene.start('laptop');
+          if (!waited) await scene.online('laptop', 60);
         }
         // After 90 seconds the delivery deadline can fall on either side of automatic reconnection.
+        const started = Date.now();
         const [online, { s, at }] = await Promise.all([
           scene.online('laptop', 60),
           when('delivery or return after the outage', (s) => ['sent', 'back'].includes(answer(s, one)?.state), 60_000)
@@ -271,11 +275,17 @@ export async function run({ report, rig, scene, out }) {
         ]);
         const result = answer(s, one);
         const returned = result.state === 'back';
+        const elapsed = at - Date.parse(result.at);
         check(result.id === request.id && result.answer === request.answer && result.words === request.words,
           'The answer changed during the outage.');
         check(seconds === 90 || returned === (seconds === 135), `Unexpected ${result.state} after ${seconds} seconds offline.`);
         if (returned) {
           check(open(s, one) && result.why?.trim(), 'The answer came back without an open question and a reason.');
+          if (seconds === 90) {
+            const connected = started + online * 1000;
+            check(elapsed >= 120_000, `The answer came back after only ${elapsed / 1000} s. ${result.why}`);
+            check(at - connected < 15_000, `The link was back for ${(at - connected) / 1000} s before the return. ${result.why}`);
+          }
           await until('the alert', () => quiet([id]).length > before);
           await sleep(ROUND * 1000);
         } else {
@@ -285,9 +295,8 @@ export async function run({ report, rig, scene, out }) {
         await deliveries(rig, list.threads.design, received);
         const count = quiet([id]).length - before;
         check(count === Number(returned), `Got ${count} alerts for this question.`);
-        const elapsed = ((at - Date.parse(result.at)) / 1000).toFixed(1);
-        const outcome = returned ? 'Open again with the words, a reason and one alert. No copy in T3.' : 'Card closed. One copy in T3.';
-        return `${outcome} Observed ${elapsed} s after the press. The link took ${online} s after startup.`;
+        const outcome = returned ? `Open again with the words and one alert. No copy in T3. ${result.why}` : 'Card closed. One copy in T3.';
+        return `${outcome} Observed ${(elapsed / 1000).toFixed(1)} s after the press. The link took ${online} s after startup.`;
       });
     }
 
