@@ -56,7 +56,7 @@ export class FlowFile {
         this.failure(error);
         throw error;
       });
-      this.slow = setTimeout(() => this.report('The file is not answering. Flow is still waiting for it.'), 10_000);
+      this.slow = setTimeout(() => this.report('The file is not answering. Flow is still waiting for it.', 'waiting'), 10_000);
       this.reading = this.read(file).catch(error => this.failure(error)).finally(() => {
         clearTimeout(this.slow);
         this.reading = undefined;

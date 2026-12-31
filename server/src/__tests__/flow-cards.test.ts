@@ -1,4 +1,5 @@
 import { unlinkSync, writeFileSync } from 'node:fs';
+import { open, type FileHandle } from 'node:fs/promises';
 import { afterEach, expect, it, vi } from 'vitest';
 import { computeRailBadges } from '@dusk/shared/badges';
 import { takesRequest } from '@dusk/shared/card-requests';
@@ -6,7 +7,6 @@ import { inGroup } from '@dusk/shared/groups';
 import { dashboardSnapshotSchema } from '@dusk/shared/schemas';
 import { groupOpenCards, sortOpenCards } from '@dusk/shared/sorting';
 import type { FlowAnswer, InboxCard } from '@dusk/shared/types';
-import { FlowFile } from '../adapters/flow.js';
 import { cardsForView } from '../contexts/service.js';
 import { reconcileCards } from '../services/card-dedup.js';
 import { at, cleanUp, database, dusk, later, signUp } from './fixtures/linked-machine.js';
@@ -185,15 +185,17 @@ it('keeps cards and pending alerts still until the first reading ends', async ()
   await d.read(list());
   const { id } = d.card();
   await d.close();
-  vi.spyOn(FlowFile.prototype, 'start').mockResolvedValueOnce();
-  const again = await dusk(null, d.db, { flowFile: d.db + '.json' });
+  const flowFile = d.db + '.json';
+  const slow = Promise.withResolvers<FileHandle>();
+  const again = await dusk(null, d.db, { flowFile }, undefined, { flowOpen: () => slow.promise });
   await again.app.ready();
   await again.sync.syncNow();
   await later();
   expect(again.sync.flow?.health).toBeUndefined();
   expect(again.store.getCardById(id)?.status).toBe('open');
   expect(again.alerts).toEqual([]);
-  await again.sync.flow!.start(false);
+  slow.resolve(await open(flowFile));
+  await vi.waitFor(() => expect(again.sync.flow?.list).toBeDefined(), { timeout: 5000 });
   await again.sync.syncNow();
   await vi.waitFor(() => expect(again.alerts).toEqual([id]));
 });
@@ -242,21 +244,62 @@ it('leaves open cards alone while the folder never opens, even after a warning',
   const d = await boot(list());
   const { id } = d.card();
   await d.close();
-  vi.spyOn(FlowFile.prototype, 'start').mockResolvedValueOnce();
-  const again = await dusk(null, d.db, { flowFile: d.db + '.json' });
-  await again.app.ready();
-  const held = new FlowFile(d.db + '.json', () => again.sync.announce(), () => new Promise(() => {}));
-  again.sync.flow = held;
+  const flowFile = d.db + '.json';
+  const again = await dusk(null, d.db, { flowFile }, undefined, { flowOpen: () => new Promise(() => {}) });
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
-    const reading = held.start(false);
+    await again.app.ready();
     await vi.advanceTimersByTimeAsync(2000);
-    await reading;
-    expect(held.health?.state).toBe('degraded');
+    expect(again.sync.flow?.health?.state).toBe('degraded');
+    expect(again.store.getCardById(id)?.status).toBe('open');
+    expect(again.alerts).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});
+
+it('keeps a card open when the first file read never answers', async () => {
+  const d = await boot(list());
+  const { id } = d.card();
+  await d.close();
+  const flowFile = d.db + '.json';
+  const handle = await open(flowFile);
+  const began = Promise.withResolvers<void>();
+  vi.spyOn(handle, 'read').mockImplementation(() => { began.resolve(); return new Promise(() => {}); });
+  const again = await dusk(null, d.db, { flowFile }, undefined, { flowOpen: async () => handle });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await again.app.ready();
+    await began.promise;
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(again.sync.flow?.health?.summary).toContain('not answering');
     expect(again.store.getCardById(id)?.status).toBe('open');
     expect(again.alerts).toEqual([]);
   } finally {
     vi.useRealTimers();
-    held.close();
+    await handle.close();
   }
+});
+
+it('closes on a press in another window and reopens on Undo', async () => {
+  const d = await boot({ ...list(), threads: { lead: 'shop' } });
+  const { id } = d.card();
+  const answer = { id: 'press', ask: 'q1', answer: 'Green', words: 'For the cart.' };
+  expect((await d.call('POST', '/flow/answers', answer)).body).toEqual({ taken: true });
+  expect(d.card()).toMatchObject({ id, status: 'done', resolutionNote: 'Green\nFor the cart.' });
+  expect((await d.call('POST', '/cards/' + id + '/status', { status: 'open' })).status).toBe(409);
+  expect((await d.call('POST', '/flow/answers/undo', { id: answer.id })).body).toEqual({ fate: 'undone' });
+  expect(d.card()).toMatchObject({ id, status: 'open', resolutionNote: null });
+  expect(d.alerts).toEqual([]);
+});
+
+it('retries the same reading together if writing the second question fails', async () => {
+  const d = await boot(list(0));
+  d.store.db.exec(`CREATE TEMP TRIGGER interrupt_flow BEFORE INSERT ON cards WHEN NEW.fingerprint = 'flow:q2'
+    BEGIN SELECT RAISE(ABORT, 'busy'); END`);
+  await d.read(list(2));
+  expect(waiting(d.snapshot().cards)).toHaveLength(0);
+  expect(d.alerts).toEqual([]);
+  d.store.db.exec('DROP TRIGGER interrupt_flow');
+  d.sync.announce();
+  expect(waiting(d.snapshot().cards)).toHaveLength(2);
+  await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
 });
