@@ -1,7 +1,7 @@
 /**
  * Flow: a list that a program of the person's writes, with what is planned, how far each point is, and what waits for
- * an answer. The server reads the file, leaves out what it cannot read, and hands on the rest. `docs/flow.md` says how
- * the file itself looks.
+ * an answer. The server reads the file, leaves out what it cannot read, and hands on the rest. The page about Flow in the
+ * docs says how the file itself looks.
  */
 
 /** In the order of the bar on the page. */
