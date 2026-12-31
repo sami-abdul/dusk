@@ -900,7 +900,8 @@ export function InboxView({
         data-covers-phone={covering || undefined}
         onInputCapture={markChosen}
         onClickCapture={(event) => {
-          if (tooSoon.current()) {
+          // The way back to the list sends nothing
+          if (tooSoon.current() && !(event.target as Element | null)?.closest?.('[aria-label="Back to Needs you"]')) {
             event.preventDefault();
             event.stopPropagation();
             return;

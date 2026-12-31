@@ -40,6 +40,10 @@ When a card of Needs you goes after an answer, after "Not now" or by itself, and
 - **WHEN** the person presses an answer or "Not now" twice within a moment, and an ordinary card opens under the second press
 - **THEN** nothing of that card goes out
 
+#### Scenario: Back at once on a phone
+- **WHEN** the person answers on a phone and presses Back right after
+- **THEN** the list is there at once, because that press sends nothing
+
 #### Scenario: One card closed after the other
 - **WHEN** the person closes or hides cards one after the other
 - **THEN** each press counts at once, because it tells nobody anything and has Undo

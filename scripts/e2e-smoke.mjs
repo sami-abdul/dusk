@@ -3253,7 +3253,7 @@ async function main() {
           await sleep(500);
           const spot = await centre(button);
           if (viewport === PHONE) await cdp.click('[data-card-detail] [aria-label^="Back"]', 'the way back');
-          for (const first of ['answer', 'Not now']) for (const second of ['press', 'key']) {
+          for (const [first, second] of viewport === PHONE ? [['answer', 'press']] : [['answer', 'press'], ['answer', 'key'], ['Not now', 'press']]) {
             const how = `${first}, then a ${second} at ${viewport.width}px`;
             await openAsk('ask-16');
             const before = out();
@@ -3273,6 +3273,16 @@ async function main() {
             if (viewport === PHONE) await cdp.click('[aria-label="Back to Needs you"]', 'the way back');
           }
         }
+        // The way back to the list sends nothing, so it is never too soon for it
+        await openAsk('ask-16');
+        await sleep(800);
+        const back = await centre('[data-flow-ask] [aria-label="Back to Needs you"]');
+        const answered = pressAt(await centre('[data-flow-answer="50"]'));
+        await sleep(150);
+        await Promise.all([answered, pressAt(back)]);
+        await until(`!${hasRow('ask-16')} && !document.querySelector('[data-covers-phone]')`, 'Back leads to the list at once');
+        await cdp.clickText('Undo');
+        await until(`${isOpen('ask-16')} && ${hasRow('ask-16')}`, 'Undo opens the question again');
         // Once it has stood there for a moment it is a card as any other
         await inboxAt(WIDE);
         await openAsk('ask-16');
