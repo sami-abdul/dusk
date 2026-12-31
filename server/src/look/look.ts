@@ -33,7 +33,7 @@ export type LookEnd =
 
 /** The look cannot go on now. The same one goes on later from where it stood. */
 export class LookWaits extends Error {
-  constructor(readonly why: string, readonly againMs: number | null = null) { super(why); }
+  constructor(readonly why: string, readonly againMs: number | null = null, readonly failed: string | null = null) { super(why); }
 }
 
 export type AskStep = (prompt: string, signal: AbortSignal) => Promise<AtOnceAnswer<StepAnswer>>;
@@ -97,6 +97,7 @@ export class Look {
   private note: string | null = null;
   private dry = 0;
   private hasBegun = false;
+  private namedOpened = false;
   /** How often the plan was asked. */
   steps = 0;
 
@@ -133,7 +134,7 @@ export class Look {
       signal.throwIfAborted();
       if ('none' in said) {
         // Such an answer would most likely come again, so it counts as a step that brought nothing.
-        if (said.none !== 'unusable') throw new LookWaits(said.why);
+        if (said.none !== 'unusable') throw new LookWaits(said.why, null, 'The plan');
       }
       this.steps += 1;
       const answer: StepAnswer = 'data' in said ? said.data : { look: [], found: [], finished: false, state: 'looking' };
@@ -175,10 +176,13 @@ export class Look {
   private async begin(signal: AbortSignal): Promise<void> {
     const { ask, quote, to } = this.need;
     const words = [ask, quote, to].filter(Boolean).join(' ');
-    for (const place of this.places) {
-      const keys = [...new Set(place.named?.(words) ?? [])].slice(0, MOST.open);
-      const entries = keys.map((key) => this.entry(place, key));
-      if (entries.length) await this.open(entries, signal);
+    if (!this.namedOpened) {
+      for (const place of this.places) {
+        const keys = [...new Set(place.named?.(words) ?? [])].slice(0, MOST.open);
+        const entries = keys.map((key) => this.entry(place, key));
+        if (entries.length) await this.open(entries, signal);
+      }
+      this.namedOpened = true;
     }
     const thread = this.places.find(({ id }) => id === THREAD);
     if (thread && this.first.length) await this.open(this.first.slice(0, MOST.open).map((key) => this.entry(thread, key)), signal);
@@ -400,7 +404,7 @@ export class Look {
       signal.throwIfAborted();
       if (error instanceof NoLongerAgreed) throw error;
       const { why, againMs } = error instanceof PlaceUnread ? error : { why: `${place.name} could not be read.`, againMs: undefined };
-      if (place.id === THREAD) throw new LookWaits(why, againMs ?? null);
+      if (place.id === THREAD) throw new LookWaits(why, againMs ?? null, againMs === undefined ? place.name : null);
       const now = known ?? { place, tries: 0, againMs, isBroken: true, notBefore: 0, missed: new Map() };
       this.unread.set(place.id, Object.assign(now, { tries: now.tries + 1, againMs, isBroken: true, notBefore: Date.now() + (againMs ?? AGAIN_MS) }));
       now.missed.set(again.name, again.read);

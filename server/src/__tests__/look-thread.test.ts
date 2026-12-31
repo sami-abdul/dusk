@@ -5,7 +5,6 @@ import { linkedThread, type LinkedThread } from '../look/linked-thread.js';
 import { localThread } from '../look/local-thread.js';
 import { PlaceUnread, type LookPlace } from '../look/places.js';
 import { threadPlace } from '../look/thread.js';
-import { partLines } from '../t3-host/conversation.js';
 import { RpcClient } from '../t3-host/rpc-client.js';
 import { anotherMachine, cleanup, cleanUp, listed, ownHistory, said, type Said } from './fixtures/linked-machine.js';
 
@@ -40,8 +39,8 @@ async function linked(messages: Said[], canSearch = true) {
   client.start();
   await opened;
   const place = threadPlace(linkedThread({
-    newest: () => client.newest('thread'), part: (cursor, ms) => client.part('thread', cursor, ms), find: (query, at) => client.find('thread', query, at),
-    said: async (id) => partLines(await client.said('thread', id))[0] ?? null, marked: (lines) => lines,
+    allowed: async () => { if (!client.ready) throw new Error('Offline.'); },
+    newest: () => client.newest('thread'), part: (cursor, ms) => client.part('thread', cursor, ms), marked: (lines) => lines,
   }));
   return { t3, client, place };
 }
@@ -186,27 +185,24 @@ it('keeps a short reply on a linked computer to itself when it lacks a letter th
 
 /** A linked thread by what its T3 answers. */
 const answers = (over: Partial<LinkedThread>) => threadPlace(linkedThread({
-  newest: async () => ({}) as never, part: async () => ({ entries: [], cursor: null }), marked: (lines) => lines, said: async () => null,
-  find: async () => ({ totalMatches: 0, match: null, navigation: [] }), ...over,
+  newest: async () => ({}) as never, part: async () => ({ entries: [], cursor: null }), marked: (lines) => lines, ...over,
 }));
 
-it('takes a search that a linked T3 did not end, and a message that it does not give, for a thread that cannot be read', async () => {
-  await expect(answers({ find: async () => ({ complete: false, totalMatches: 0, match: null, navigation: [] }) }).search('zebra', never)).rejects.toThrow(PlaceUnread);
-  const one = (entryId: string) => async () => ({ totalMatches: 1, match: { entryId }, navigation: [{ entryId, startIndex: 0, count: 1 }] });
-  await expect(answers({ find: one('message') }).search('zebra', never)).rejects.toThrow(PlaceUnread);
-  // One that was taken back, and a step of the agent, are no messages.
-  expect((await answers({ find: one('message'), said: async () => 'gone' }).search('zebra', never)).hits).toEqual([]);
-  expect((await answers({ find: one('turn-item:command:1') }).search('zebra', never)).hits).toEqual([]);
+it('rejects a cursor that leads back to the same part', async () => {
+  const thread = answers({ part: async () => ({ entries: [], cursor: 'again' }) });
+  await expect(thread.search('zebra', never)).rejects.toThrow(PlaceUnread);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  await expect(thread.search('zebra', never)).rejects.toThrow('T3 did not give the earlier messages.');
 });
 
 it('asks before each read whether the person left the thread out', async () => {
   let isLeftOut = false;
-  const find = vi.fn(async () => ({ totalMatches: 0, match: null, navigation: [] }));
-  const thread = answers({ find, allowed: async () => { if (isLeftOut) throw new Error('Thread unavailable.'); } });
+  const part = vi.fn(async () => ({ entries: [], cursor: null }));
+  const thread = answers({ part, allowed: async () => { if (isLeftOut) throw new Error('Thread unavailable.'); } });
   await thread.search('zebra', never);
   isLeftOut = true;
   await expect(thread.search('garden', never)).rejects.toThrow();
-  expect(find).toHaveBeenCalledTimes(1);
+  expect(part).toHaveBeenCalledTimes(1);
 
   const local = ownHistory();
   local.hold(listed('thread', 'Hidden'), [said('one', 'assistant', 'The zebra is blue.', 0)]);
@@ -226,12 +222,15 @@ it('leaves out what looks like a secret in the words of a program when nobody ca
   expect((await thread.open('task', never)).at(-1)!.text).toContain('The zebra door opens with [redacted] now.');
 });
 
-it('asks a T3 without a search only once on a connection', async () => {
-  const { t3, client, place } = await linked(LONG, false);
+it.each([true, false])('never asks T3 to search even when it can: %s', async (canSearch) => {
+  // T3 would spend one of these failures on any request for an individual message.
+  const { t3, client, place } = await linked(LONG, canSearch);
+  t3.state.failEntries = 1;
   await place.search('Kim production', never);
   await place.search('WEB-63', never);
-  await expect(client.find('thread', 'Kim', { index: 0 })).rejects.toThrow();
-  expect(t3.state.finds).toHaveLength(1);
+  expect(t3.state.finds).toEqual([]);
+  expect(t3.state.failEntries).toBe(1);
+  expect(t3.state.talk).toEqual(['bounded']);
   expect(client.ready).toBe(true);
 });
 

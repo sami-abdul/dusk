@@ -30,7 +30,7 @@ export interface ThreadSource {
    * Messages that hold one of the words, the ones with most of the rare words first, and how many hold each. A word inside another one
    * counts too. `cut` are the words that more messages hold than are listed.
    */
-  find(words: readonly string[], signal: AbortSignal): Promise<{ ids: string[]; heldBy: Record<string, number>; cut?: readonly string[] }>;
+  find(words: readonly string[], signal: AbortSignal): Promise<{ ids: string[]; heldBy: Record<string, number>; cut?: readonly string[]; incomplete?: string }>;
   /** Those of these messages that are part of the conversation. */
   read(ids: readonly string[], signal: AbortSignal): Promise<ThreadMessageItem[]>;
   /** What the agent wrote before each of these, and the ID of the person's last real message before it. */
@@ -74,7 +74,7 @@ export function threadPlace(source: ThreadSource): LookPlace {
     async search(find, signal): Promise<LookHits> {
       const words = searchWords(find);
       if (!words.length) return { hits: [], heldBy: null, more: false };
-      const { ids, heldBy, cut = [] } = await source.find(words, signal);
+      const { ids, heldBy, cut = [], incomplete } = await source.find(words, signal);
       const lines: { line: ThreadMessageItem; held: string[] }[] = [];
       let done = 0;
       // T3 finds WEB-63 in WEB-630 too, so it goes on until each word itself was seen.
@@ -100,7 +100,7 @@ export function threadPlace(source: ThreadSource): LookPlace {
           const { by, who, at, title } = asMessage(line);
           return [{ key: id, by, who, at, title, around: wordsAround(line.text, held, by) }];
         }),
-        heldBy: counts, more: Math.max(...Object.values(counts)) > best.length, ...(isUnsure && { incomplete: 'all messages with words like these' }),
+        heldBy: counts, more: Math.max(...Object.values(counts)) > best.length, ...((incomplete || isUnsure) && { incomplete: incomplete ?? 'all messages with words like these' }),
       };
     },
     async open(key, signal) {
@@ -112,14 +112,14 @@ export function threadPlace(source: ThreadSource): LookPlace {
 }
 
 /** A thread whose messages are all here, in the order in which T3 has them. */
-export function readThread(lines: readonly ThreadMessageItem[]): ThreadSource {
+export function readThread(lines: readonly ThreadMessageItem[], missingStart = false): ThreadSource {
   const places = new Map(lines.map(({ id }, place) => [id, place]));
   return {
     async find(words) {
       const held = lines.map(({ id, text }) => ({ id, words: words.filter((word) => text.toLowerCase().includes(word)) })).filter((one) => one.words.length);
       const heldBy = Object.fromEntries(words.map((word) => [word, held.filter((one) => one.words.includes(word)).length]));
       const worth = (one: { words: string[] }) => one.words.reduce((sum, word) => sum + 1 / heldBy[word], 0);
-      return { ids: held.reverse().sort((a, b) => worth(b) - worth(a)).map(({ id }) => id), heldBy };
+      return { ...(missingStart && { incomplete: 'the older messages' }), ids: held.reverse().sort((a, b) => worth(b) - worth(a)).map(({ id }) => id), heldBy };
     },
     async read(ids) {
       return ids.flatMap((id) => lines[places.get(id) ?? -1] ?? []);
@@ -130,7 +130,7 @@ export function readThread(lines: readonly ThreadMessageItem[]): ThreadSource {
         if (place === undefined) return [];
         const earlier = lines.slice(0, place);
         return [[id, {
-          agents: knownBefore(agentsBefore(earlier)),
+          agents: knownBefore(agentsBefore(earlier), !missingStart || thirdBefore(earlier) !== -1),
           person: earlier.findLast((line) => writerOf(line) === 'person' && line.text.trim().length > REAL_ORDER)?.id ?? null,
         }]];
       }));

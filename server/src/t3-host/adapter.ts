@@ -15,7 +15,7 @@ import type { RuntimeConfig } from '../types.js';
 import { routeKindOf, usableTargets } from './address.js';
 import { approvalNow, isStepBefore, linkOfRawItem, matchesSibling } from './approvals.js';
 import { inOrder } from './asks.js';
-import { Conversation, partLines } from './conversation.js';
+import { Conversation } from './conversation.js';
 import { launchOf, pickedPlan, planFor, setupOf, whyNotStarted, type NewThread } from './new-thread.js';
 import { RouteManager } from './route-manager.js';
 import type { T3ProviderLimits } from './provider-limits.js';
@@ -894,6 +894,7 @@ export class T3HostAdapter {
       return this.client;
     };
     return {
+      connected: () => { client(); },
       newest: async () => {
         const live = await client().newest(id);
         const { thread } = live;
@@ -904,11 +905,6 @@ export class T3HostAdapter {
         return live;
       },
       part: async (cursor: string | null, ms?: number) => client().part(id, cursor, ms),
-      find: async (query: string, at: Parameters<RpcClient['find']>[2]) => client().find(id, query, at),
-      said: async (messageId: string) => {
-        const part = await client().said(id, messageId);
-        return partLines(part)[0] ?? (part.entries.length ? 'gone' as const : null);
-      },
     };
   }
 

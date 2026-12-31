@@ -17,6 +17,7 @@ import { checkLocalHistory, t3WrittenAt } from '../collectors/t3.js';
 import { readT3Approval } from '../collectors/t3-runtime-requests.js';
 import { eligibleThread, type LocalLinkSource } from '../collectors/t3-sign-in-links.js';
 import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.js';
+import { LinkedThreads } from '../look/linked-thread.js';
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
 import { clientName, computerName } from '../this-computer.js';
@@ -1360,6 +1361,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
 
   // Keep the existing receipt, stale-ask and duplicate protections for upgraded local cards.
   /** The machine of a thread and its ID there, by the name a page has for it: `@machine/thread`, or this device's by its own ID. */
+  const linkedThreads = new LinkedThreads();
   const placeOf = (name: string) => {
     const [, id = config.t3EnvironmentId, thread = name] = /^@([^/]+)\/(.+)$/.exec(name) ?? [];
     const adapter = hosts.get(id);
@@ -1428,8 +1430,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const reader = adapter.reader(thread);
       return {
         ...reader,
+        shared: { cache: linkedThreads, link: adapter, name },
         /** Fails for a thread that is none for this inbox, by the list that the connection keeps. Of one that is not in it, or is there with a name to leave out, T3 has the last word. */
         allowed: async () => {
+          reader.connected();
           const row = aggregate.lookup(adapter.host.id, thread)?.row;
           if (!row || row.deletedAt || !replyEligible(config, { ...row, handoff: null })) await reader.newest();
         },

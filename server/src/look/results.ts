@@ -15,6 +15,8 @@ export interface LookResult {
   at: string;
   /** Something came since that can hold it. The result shows until another look has ended. */
   isOld: boolean;
+  /** A restart can try a failed look again. */
+  failed?: boolean;
   /** The IDs of the messages that can. The next look begins with them. */
   news?: string[];
   end: LookEnd;
@@ -50,7 +52,9 @@ export class LookResults {
     )`);
     for (const row of db.prepare('SELECT thread_id, ask_message_id, quote, result_json FROM ask_looks').all() as Row[]) {
       const name = nameOf(row.thread_id, row.ask_message_id);
-      this.kept.set(name, [...this.kept.get(name) ?? [], JSON.parse(row.result_json) as LookResult]);
+      const result = JSON.parse(row.result_json) as LookResult;
+      if (result.failed) result.isOld = true;
+      this.kept.set(name, [...this.kept.get(name) ?? [], result]);
     }
   }
 
