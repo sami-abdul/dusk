@@ -122,4 +122,16 @@ describe('the question of an open card', () => {
     await show(placeList({ ...flowShop(NOW), threads: [{ name: 'night', id: 'two' }] }));
     expect(kept!.held).toBe('changed');
   });
+
+  it('is another one when a new list names somebody else, also after one that named nobody', async () => {
+    const to = (...names: string[]) => placeList({ ...flowShop(NOW), threads: names.map((name) => ({ name, id: name })) });
+    await show(to('lead'));
+    await type('ask:ask-12?', 'Send');
+    await show(to());
+    expect(kept!.held).toBeNull();
+    await show(to('night'));
+    expect(kept!.held).toBe('changed');
+    await act(async () => kept!.showNow());
+    expect(kept!.held).toBeNull();
+  });
 });

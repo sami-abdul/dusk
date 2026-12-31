@@ -1,4 +1,5 @@
 import { BRAND, getActionableHealthSummary, inGroup, isPhone, isPutAway, OFFERED_TOOLS, sortOpenCards, THREAD_STATES, type Grouped } from '@dusk/shared';
+import { isFlowCard } from '@dusk/shared/flow';
 import { plainWords } from '@dusk/shared/markdown';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -123,6 +124,8 @@ interface PaletteResult {
   id: string;
   group: string;
   label: string;
+  /** The label is shown as it was written, and no mark in it is read. */
+  exact?: boolean;
   sublabel: string;
   icon: typeof Inbox;
   urgency?: UrgencyLevel;
@@ -176,8 +179,8 @@ function ResultRow({
         )}
       </span>
       <div className="relative z-10 min-w-0 flex-1">
-        <div className="truncate font-medium text-[var(--ink)] max-sm:line-clamp-2 max-sm:whitespace-normal">
-          <InlineMarkdown plainLinks text={item.label} />
+        <div className="truncate font-medium text-[var(--ink)] max-sm:line-clamp-2 max-sm:whitespace-normal max-sm:wrap-anywhere">
+          <InlineMarkdown plainLinks exact={item.exact} text={item.label} />
         </div>
         <div className="truncate text-xs text-[var(--ink-tertiary)]">{item.sublabel}</div>
       </div>
@@ -403,6 +406,7 @@ export function CommandPalette({
             id: c.id,
             ...CARD_PLACE[c.status],
             label: cardHeadline(c),
+            exact: isFlowCard(c),
             sublabel: withGroup(c, issue ? `${issue.issueKey} · ${plainWords(issue.title)}` : cardSource(c)),
             urgency: c.status === 'open' ? getUrgencyLevel(c) : undefined,
             onSelect: pick(() => onSelectCard(c.id)),

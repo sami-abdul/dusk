@@ -32,6 +32,8 @@ it('the list leaves out the keys that do nothing on the open card', () => {
   expect(anywhere(true)).toEqual(['⌘K', '1 2 3 4 5', '6', 'T', '?', 'Esc']);
   expect(anywhere(false)).toEqual(['⌘K', '1 2 3 4 5', 'T', '?', 'Esc']);
   expect(keysOn({})).toEqual([queue, questions, reply]);
+  // A question of Flow is answered with its buttons, and never closed or ranked
+  expect(keysOn({ metadata: { flowAsk: 'ask-12' } })).toEqual(['Queue: J ↓, K ↑, Z', reply]);
   // Below a draft there is no question to decide.
   expect(keysOn({ kind: 'outbound_draft' })).toEqual([queue, reply]);
   // What T3 itself asks is answered in its form, with and without a link, or in T3.

@@ -19,7 +19,7 @@ import { cn } from '@/lib/utils';
 import { PANEL_COLUMN } from '@/lib/work-panel-width';
 import { FlowCard, LostCard, entryAt, useKept, type FlowCardOwn } from './FlowCard';
 import { Dropped, Legend, Piece, rowKey, useStacksSteps } from './FlowParts';
-import { useFlowList, type ShownList } from './useFlowList';
+import { useFlowList, type Newest, type ShownList } from './useFlowList';
 import './flow.css';
 import '@/components/workstreams/work.css';
 
@@ -115,7 +115,8 @@ export interface FlowPageProps {
 
 /** What is planned, how far each point is, and where the work gets stuck. */
 export function FlowPage(props: FlowPageProps) {
-  const { shown, failed, loading, again } = useFlowList(props.state.rev);
+  const { shown, ...newest } = useFlowList(props.state.rev);
+  const { failed, loading, again } = newest;
   const phone = useCommsLayout() === 'phone';
   const failure = failed !== null && (
     <div role="alert" className="flow-failed">
@@ -123,7 +124,7 @@ export function FlowPage(props: FlowPageProps) {
       <Button type="button" size="compact" variant="secondary" leadingIcon={RefreshCw} loading={loading} onClick={again}>Try again</Button>
     </div>
   );
-  if (shown) return <Shown {...props} reading={shown} failure={failure} />;
+  if (shown) return <Shown {...props} reading={shown} newest={newest} failure={failure} />;
   return (
     <div data-flow-page className="flex h-full min-h-0 flex-col">
       <header className={cn('flex shrink-0 items-center', phone ? 'h-13 px-4' : 'h-[52px] border-b border-[var(--hairline)] px-5')}><Title /></header>
@@ -134,7 +135,7 @@ export function FlowPage(props: FlowPageProps) {
 
 const Title = () => <h1 className="shrink-0 text-[17px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>Flow</h1>;
 
-function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPageProps & { reading: ShownList; failure: ReactNode }) {
+function Shown({ state, nowMs, own, onCover, wanted, reading, newest, failure }: FlowPageProps & { reading: ShownList; newest: Newest; failure: ReactNode }) {
   const layout = useCommsLayout();
   const phone = layout === 'phone';
   const wide = layout === 'wide';
@@ -474,7 +475,7 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
   };
 
   const panel = entry ? (
-    <FlowCard key={chosen} {...shown!} newest={list} onField={onField} answer={answerOf(entry)} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} takesFocus={takesFocus}
+    <FlowCard key={chosen} {...shown!} newest={list} reading={newest} onField={onField} answer={answerOf(entry)} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} takesFocus={takesFocus}
       onClose={close} onAnswered={() => goOn(entry)} />
   ) : lost && (
     <LostCard fields={lost} list={list} answers={answers} phone={phone} onClose={close}

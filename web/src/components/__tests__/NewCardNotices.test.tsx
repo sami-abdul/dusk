@@ -507,6 +507,9 @@ describe('the words for new cards', () => {
 
   it('say nothing twice, and nothing of a group where there is one only', () => {
     expect(newCardWords([card('a', { threadTitle: null, summary: 'Question' })], () => null)).toEqual({ title: 'Question', from: '' });
+    // What the list of Flow says stands there letter by letter
+    const odd = 'Put a <br> and `two` [three';
+    expect(newCardWords([card('a', { threadTitle: null, metadata: { flowAsk: 'q', flowTitle: odd, flowPlace: 'A `b`' } })], () => null)).toEqual({ title: odd, from: 'A `b`' });
   });
 
   it('name three sources and count the rest', () => {

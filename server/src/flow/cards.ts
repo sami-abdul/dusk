@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { askedFirst, answerStands, isFlowCard, isWholeAsk, placeList, wholeOf } from '@dusk/shared/flow';
+import { askedFirst, answerStands, isFlowCard, isWholeAsk, placeList, placeOf, titleOf, wholeOf } from '@dusk/shared/flow';
 import { FLOW_ANSWER_STANDS_MS, type FlowAnswer, type FlowList, type InboxCard } from '@dusk/shared/types';
 import type { Store } from '../db.js';
 import { pushKey } from '../services/push.js';
@@ -79,6 +79,7 @@ function align(store: Store, list: FlowList | undefined, answers: readonly FlowA
         appliedRuleIds: [],
         metadata: {
           flowAsk: ask.id, flowOrder,
+          flowPlace: isWholeAsk(entry) ? subject : placeOf(entry, placed), flowTitle: titleOf(entry), flowSince: ask.since,
           flowSentAt: expired ? answer.at : !answer ? old?.metadata.flowSentAt : undefined,
           flowSentNote: expired ? note : !answer ? old?.metadata.flowSentNote : undefined,
           flowNotice: notify ? 'flow:' + at : !closed ? old?.metadata.flowNotice : undefined,

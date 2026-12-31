@@ -62,6 +62,8 @@ import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useChosenInSight } from '@/hooks/useChosenInSight';
 import { useDayClock } from '@/hooks/useDayClock';
 import { useElementHeight } from '@/hooks/useElementHeight';
+import { isFlowCard } from '@dusk/shared/flow';
+import { useFlowCards } from '@/hooks/useFlowCards';
 import { useFlowState } from '@/hooks/useFlowState';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
@@ -117,6 +119,8 @@ import { followReplies, openConversationsWith } from '@/lib/comms-sending';
 import { noteMachines, noteStarted, startSending } from '@/lib/sending';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
+import { FLOW_CARDS, typedUnder } from '@/lib/finished-card';
+import { flowThere } from '@/lib/flow-there';
 import { useStillOpen } from '@/lib/still-open';
 import { THEME_KEY, themeWords } from '@/lib/theme';
 import { tidyNow, useTidying } from '@/lib/tidy-now';
@@ -127,9 +131,7 @@ import { cn } from '@/lib/utils';
 const WorkstreamsView = lazyPart(() =>
   import('@/components/WorkstreamsView').then((m) => ({ default: m.WorkstreamsView }))
 );
-/** Whether this Dusk has a list for Flow. Without one nobody loads its page. */
-let hasFlow = false;
-const FlowPage = lazyPart(() => import('@/components/flow/FlowPage').then((m) => ({ default: m.FlowPage })), () => hasFlow);
+const FlowPage = lazyPart(() => import('@/components/flow/FlowPage').then((m) => ({ default: m.FlowPage })), () => flowThere.is);
 const CommsView = lazyPart(() =>
   import('@/components/CommsView').then((m) => ({ default: m.CommsView }))
 );
@@ -443,7 +445,7 @@ export function App() {
   const isFlowThere = Boolean(flow);
   useEffect(() => {
     if (!loaded) return;
-    hasFlow = isFlowThere;
+    flowThere.is = isFlowThere;
     const timer = setTimeout(() => void loadAhead(), LOAD_AHEAD_MS);
     return () => clearTimeout(timer);
   }, [loaded, isFlowThere]);
@@ -476,6 +478,8 @@ export function App() {
   }, [snapshot?.cards]);
   // Here and not in Comms, because a reply goes out also while the person looks at something else.
   useEffect(() => (letIn && snapshot ? followReplies(snapshot.comms, setSnapshot) : undefined), [letIn, snapshot, setSnapshot]);
+  /** A question opens in Needs you while that is on the screen and has its card, and else on the page of Flow. */
+  const openQuestion = useRef<(fields: readonly string[]) => void>(() => undefined);
   // Also away from Flow somebody hears that an answer of theirs did not get through
   const [wantedQuestion, setWantedQuestion] = useState<{ fields: readonly string[] } | null>(null);
   useEffect(() => {
@@ -484,22 +488,18 @@ export function App() {
     let left = false;
     void import('@/lib/flow-sending').then(({ followAnswers, openQuestionsWith }) => {
       if (left) return;
-      openQuestionsWith((fields) => {
-        setWantedQuestion({ fields });
-        setView('flow');
-        uncover();
-      });
+      openQuestionsWith((fields) => openQuestion.current(fields));
       stop = followAnswers(flow);
     }, () => undefined);
     return () => {
       left = true;
       stop?.();
     };
-  }, [letIn, flow, uncover]);
+  }, [letIn, flow]);
   useEffect(() => { if (view !== 'flow') setWantedQuestion(null); }, [view]);
   useEffect(() => (letIn ? startSaying() : undefined), [letIn]);
   // The Inbox and the panel of a workstream keep a card that the person's own words closed for as long as they are at it.
-  const inboxSnapshot = useStillOpen(snapshot, setSnapshot);
+  const inboxSnapshot = useFlowCards(useStillOpen(snapshot, setSnapshot), flow);
   useClosedCards(letIn ? inboxSnapshot : null, !sseDisconnected);
   // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
   const alerts = useRenewedAlerts(letIn && !sseDisconnected && !inT3 ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
@@ -950,6 +950,16 @@ export function App() {
     // The place of a question is that on its own card.
     handleJumpToCard(next ?? cardId, next && next !== cardId ? undefined : question);
   }, [snapshot, handleJumpToCard]);
+
+  useEffect(() => {
+    openQuestion.current = (fields) => {
+      const card = view === 'inbox' && fields.length === 1 ? snapshot?.cards.find((card) => isFlowCard(card) && typedUnder(card) === FLOW_CARDS + fields[0]) : undefined;
+      if (card) return openFromNotice(card.id);
+      setWantedQuestion({ fields });
+      setView('flow');
+      uncover();
+    };
+  }, [view, snapshot, openFromNotice, uncover]);
 
   // Undo opens the card it brings back, but never at the cost of a selection, a file that waits to be
   // sent or another screen. The notice names the card, and a press on the name opens it from anywhere.
@@ -1450,6 +1460,7 @@ export function App() {
               <ChunkErrorBoundary key="inbox" label="Inbox" resetKey={`${selectedCardId} ${jumpRequest?.nonce}`}>
                 <InboxView
                   snapshot={inboxSnapshot ?? snapshot}
+                  flow={flow}
                   workspaceFilter={workspaceFilter}
                   selectedCardId={selectedCardId}
                   jumpRequest={jumpRequest}

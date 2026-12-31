@@ -3,7 +3,6 @@ import type { FlowPointState } from '@dusk/shared';
 import {
   LEGEND_WORDS, STATE_WORDS, forWords, hasGivenUp, inNumbers, isAnswered, isWholeAsk, reasonOf, reasonsOf, sinceOf, titleOf, type Entry,
 } from '@dusk/shared/flow';
-import { plainWords } from '@dusk/shared/markdown';
 import { Check, ChevronDown, MessageCircleQuestion } from 'lucide-react';
 import { TabsItem } from '@/components/comms/controls';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
@@ -13,7 +12,7 @@ import { DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { Tabs } from '@/components/ui/tabs';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
-import { fullMoment } from '@/lib/comms-words';
+import { fullMoment, startOf } from '@/lib/comms-words';
 import { cn } from '@/lib/utils';
 
 export type Answered = { has(key: string): boolean };
@@ -68,7 +67,8 @@ export function Legend({ counts }: { counts: { state: FlowPointState; count: num
 }
 
 /** How wide a tab with these words is, about. */
-const widthOf = (words: string) => words.length * 6.3 + 28;
+const widthOf = (words: string) => words.length * SIGN + AROUND;
+const SIGN = 6.3, AROUND = 28;
 
 /** The reasons with their numbers. A press shows only those. As many as fit stand in the row, the most frequent ones first, and a menu
     holds the others. One that was chosen there moves into the row. */
@@ -84,8 +84,10 @@ function Reasons({ entries, answered, chosen, onChoose }: { entries: readonly En
     seen.observe(own);
     return () => seen.disconnect();
   }, []);
-  const reasons = reasonsOf(entries, answered).map(({ reason, count }) => ({ reason, words: `${reason} ${inNumbers(count)}` }));
   const all = `All ${inNumbers(entries.length)}`;
+  // One alone fits beside "All" and the menu, with its number
+  const most = Math.max(8, Math.floor((room - widthOf(all) - 90 - AROUND) / SIGN) - 6);
+  const reasons = reasonsOf(entries, answered).map(({ reason, count }) => ({ reason, words: `${startOf(reason, most)} ${inNumbers(count)}` }));
   const fits = (many: number, more: number) => reasons.slice(0, many).reduce((sum, { words }) => sum + widthOf(words), widthOf(all) + more) <= room;
   let many = reasons.length;
   if (!fits(many, 0)) while (many > 1 && !fits(many, 90)) many -= 1;
@@ -127,8 +129,8 @@ const Row = memo(function Row({ entry, place, alike, open, answered, index, regi
         {answered ? <Check className="size-[15px] text-[var(--ok-ink)]" strokeWidth={2.4} aria-hidden /> : entry.ask ? <MessageCircleQuestion className="size-[15px] text-[var(--brand-ink)]" strokeWidth={1.9} role="img" aria-label="Waits for your answer" /> : null}
       </span>
       <span className="flow-row-words">
-        <span className="flow-row-title">{plainWords(titleOf(entry).slice(0, 400))}</span>
-        {(place || why) && <span className="flow-row-why">{place && <em>{place}</em>}{why?.slice(0, 400)}</span>}
+        <span className="flow-row-title">{startOf(titleOf(entry), 400)}</span>
+        {(place || why) && <span className="flow-row-why">{place && <em>{place}</em>}{why && startOf(why, 400)}</span>}
       </span>
       <span className="flow-row-end">
         {hasGivenUp(entry) && <span className="flow-stopped">Given up</span>}

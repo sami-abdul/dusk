@@ -244,6 +244,15 @@ describe('the command palette', () => {
     expect(onSelectCard).toHaveBeenLastCalledWith('Tax rounding');
   });
 
+  it('shows a question of Flow letter by letter', async () => {
+    const odd = 'Put a <br> and `two` [three';
+    await open([], [], { cards: [card('tax', 'open', { metadata: { flowAsk: 'ask-12', flowTitle: odd, flowPlace: 'A `b`' } }), card('Pay the `tax`', 'open')] });
+    await typeWords('tax');
+    const exactOf = (id: string) => (shown()[id] as { exact?: boolean }).exact;
+    expect(shown().tax).toMatchObject({ label: odd, sublabel: expect.stringContaining('A `b`') });
+    expect([exactOf('tax'), exactOf('Pay the `tax`')]).toEqual([true, false]);
+  });
+
   it('keeps room for a closed card, a thread and a message when many open cards match, those with the word in their name first', async () => {
     const cards = [
       ...Array.from({ length: 30 }, (_, i) => card(`Open ${i}`, 'open', { body: 'The invoice of January' })),
