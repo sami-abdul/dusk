@@ -894,15 +894,6 @@ export class T3HostAdapter {
       return this.client;
     };
     return {
-      news: () => {
-        const spoke = this.spoke;
-        const thread = this.held().get(id);
-        if (!spoke || thread?.news === undefined || thread.row.deletedAt ||
-            !replyEligible(this.config, { ...thread.row, handoff: null })) return null;
-        const active = Boolean(thread.row.activeRunId);
-        if (active && !this.follows(id)) return null;
-        return { key: `${spoke.connection}/${thread.news}`, active };
-      },
       newest: async () => {
         const live = await client().newest(id);
         const { thread } = live;
@@ -911,6 +902,15 @@ export class T3HostAdapter {
           throw new HostError('Thread unavailable.', 403);
         }
         return live;
+      },
+      news: () => {
+        const spoke = this.spoke;
+        const thread = this.held().get(id);
+        if (!spoke || thread?.news === undefined || thread.row.deletedAt ||
+            !replyEligible(this.config, { ...thread.row, handoff: null })) return null;
+        const active = Boolean(thread.row.activeRunId);
+        if (active && !this.follows(id)) return null;
+        return { key: `${spoke.connection}/${thread.news}`, active };
       },
       part: async (cursor: string | null, ms?: number) => client().part(id, cursor, ms),
       find: async (query: string, at: Parameters<RpcClient['find']>[2]) => client().find(id, query, at),
