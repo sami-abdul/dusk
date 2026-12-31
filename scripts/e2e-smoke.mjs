@@ -2533,6 +2533,31 @@ async function main() {
       equal(await js(`performance.getEntriesByType('resource').filter(({ name }) => /api.flow|assets.(flow-|Flow|point-results)/.test(name)).map(({ name }) => name)`), [], 'nothing of Flow is asked for');
     });
 
+    await section('Done twice closes both days of one card', async () => {
+      // Leave only these two rows, so the second one opens when the first goes.
+      const open = synthetic.store.listCards('open');
+      for (const other of open) synthetic.store.updateCardStatus(other.id, 'done', { resolutionNote: 'test_done' });
+      const items = ['Which colour?', 'Which size?'].map((ask, index) => ({
+        itemNumber: index + 1, ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null,
+        deadlineAt: new Date(Date.now() + (index ? 5 : -3) * 86_400_000).toISOString(),
+      }));
+      const { card } = synthetic.store.upsertCard({
+        ...open[0], id: undefined, fingerprint: 'e2e_boxes', kind: 'decision', workspace: 'ws-alpha', priority: 'urgent',
+        title: 'Boxes for the shop', summary: 'Which boxes?', body: 'Two orders for boxes', items, status: 'open', recommendedDefault: null,
+        threadId: 'thread-e2e-boxes', threadTitle: 'Choose boxes', askMessageId: 'message-boxes', sourceRef: null,
+        askCreatedAt: new Date().toISOString(), metadata: {},
+      });
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await browser.navigate(synthetic.baseUrl);
+      const rows = `document.querySelectorAll('[data-queue-row][data-card-id="${card.id}"]').length`;
+      await until(`${rows} === 2 && document.querySelector('[data-card-detail]')?.dataset.cardId === ${q(card.id)}`, 'both days in the list and the card open');
+      await cdp.press('e');
+      await until(`${rows} === 1`, 'the other day opens');
+      await cdp.press('e');
+      await until(`${rows} === 0`, 'the second Done works at once');
+      equal(synthetic.store.getCardById(card.id).status, 'done', 'both days closed');
+    });
+
     // A second made-up computer, whose Dusk reads the list of a made-up shop
     const { flowShop } = await import('../packages/shared/src/__tests__/fixtures/flow-shop.ts');
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'dusk-flow-'));
