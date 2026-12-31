@@ -294,7 +294,7 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
     showLost(wanted.fields);
   }, [wanted, reading.rev, state.rev]);
   const linked = wanted && 'point' in wanted && entry && isPoint(entry) ? entry.id : null;
-  useEffect(() => linked ? keepPointInAddress(linked) : undefined, [linked]);
+  useEffect(() => linked ? keepPointInAddress(linked) : undefined, [linked, phone]);
 
   /** The question after this one opens, also from the top of the list when it was the last. */
   const goOn = (entry: Entry) => {

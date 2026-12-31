@@ -2891,6 +2891,8 @@ async function main() {
         await cdp.setViewport({ width: 390, height: 844, mobile: true });
         await browser.navigate(href);
         await until(card, 'the address opens the same card on a phone');
+        await cdp.press('Escape');
+        await until(`!document.querySelector('[data-flow-card]') && history.state?.uiLayer === 1 && !${point}`, 'back to the list without the point in its address');
         await bring();
         await browser.navigate(href);
         await until(`document.body.innerText.includes('no longer in the list') && !!document.querySelector('[data-flow-line]')`, 'the list stays usable after the point goes');
