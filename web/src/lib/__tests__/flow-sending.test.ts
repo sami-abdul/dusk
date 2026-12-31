@@ -468,6 +468,21 @@ describe('an answer that did not get through', () => {
       expect(toast.dismiss).toHaveBeenLastCalledWith('flow:back');
       expect(toast.error).toHaveBeenLastCalledWith('Your answer did not get through', expect.objectContaining({ id: 'flow:gone-3' }));
     });
+
+    it('leaves the notice about several also after one more came back alone', async () => {
+      const page = await loadWindow();
+      const [first, second, third] = [1, 2, 3].map((at) => kept(`gone-${at}`, 'back', { ask: `ask-${at}` }));
+      page.hears(first, second);
+      page.hears(first, second, third);
+      expect(toast.error.mock.calls.map(([, { id }]) => id)).toEqual(['flow:back', 'flow:gone-3']);
+      toast.toasts.mockReturnValue([{ id: 'flow:back' }, { id: 'flow:gone-3' }]);
+      toast.dismiss.mockClear();
+      const box = newBox();
+      page.watchBox('gone-1', box);
+      sight.get(box)!(true);
+      expect(toast.dismiss.mock.calls).toEqual([['flow:gone-1'], ['flow:back']]);
+      expect(toast.error).toHaveBeenLastCalledWith('Your answer did not get through', expect.objectContaining({ id: 'flow:gone-2' }));
+    });
   });
 
   it('is not looked for when it went out and its question is over', async () => {

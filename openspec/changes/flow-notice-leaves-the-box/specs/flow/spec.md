@@ -7,7 +7,7 @@ While a window shows the box about an answer that did not get through, that wind
 #### Scenario: Somebody opens the question while the notice is up
 
 - **WHEN** the box about the answer comes in sight, by "Open" or in any other way
-- **THEN** the notice about that answer goes away, and one about several answers goes on about the others
+- **THEN** the notice about that answer goes away, and one about several answers goes on about the others, also when a notice about one more answer came after it
 
 #### Scenario: The question is open already
 
@@ -21,7 +21,7 @@ While a window shows the box about an answer that did not get through, that wind
 
 ### Requirement: The guide begins where a fresh install ends
 
-The guide to the list SHALL say that the folder of the settings file may not exist, and give the command that makes it before it shows the file.
+The guide to the list SHALL say that the folder of the settings file may not exist, and give the command that makes it before it shows the file. It SHALL say how to open the file, save it and leave, and that a file in the other settings folder stays the one to use.
 
 #### Scenario: Somebody has just installed the app
 

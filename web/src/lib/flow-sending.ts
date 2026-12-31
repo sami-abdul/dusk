@@ -153,7 +153,7 @@ const offered = new Set<string>();
 /** The boxes in this window about answers that came back, and whether each is in sight. Null until the browser has said so. */
 const boxes = new Map<string, boolean | null>();
 const isInBox = (id: string): boolean => boxes.get(id) ?? boxes.has(id);
-/** What the notice about several answers is about. */
+/** What the last notice about several answers is about. One about a single answer beside it changes nothing here. */
 let several: readonly FlowAnswer[] = [];
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const noteOf = (id: string) => ({ id: `flow:${id}`, description: undefined, action: undefined, duration: LONG_MS });
@@ -286,7 +286,7 @@ export function saysOf(back: readonly FlowAnswer[]): { says: string; more?: stri
 function tell(back: readonly FlowAnswer[]): void {
   const [first] = back;
   const { says, more } = saysOf(back);
-  several = back.length === 1 ? [] : back;
+  if (back.length > 1) several = back;
   const note = { ...noteOf(back.length === 1 ? first.id : 'back'), description: back.length === 1 ? first.why : more ?? 'Open them to see what you answered.', action: openAction(...back.map(fieldOf)) };
   if (back.every((one) => one.unsure)) toast.warning(says, note);
   else toast.error(says, note);
@@ -297,9 +297,9 @@ function hush(id: string): void {
   toast.dismiss(noteOf(id).id);
   const all = noteOf('back').id;
   if (!several.some((one) => one.id === id) || !toast.toasts().some((one) => one.id === all)) return;
-  const rest = several.filter((one) => !isInBox(one.id));
-  if (rest.length < 2) toast.dismiss(all);
-  if (rest.length > 0) tell(rest);
+  several = several.filter((one) => !isInBox(one.id));
+  if (several.length < 2) toast.dismiss(all);
+  if (several.length > 0) tell(several);
 }
 /** While the box about an answer that came back is in sight, this window has no notice about it. Returns how to stop. */
 export function watchBox(id: string, box: Element): () => void {

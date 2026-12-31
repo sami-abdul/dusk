@@ -6,3 +6,4 @@
 ## 2. The guide
 
 - [x] 2.1 Give both pages the command that makes the folder.
+- [x] 2.2 Say on both pages how to open, save and leave the file, and that one in the other folder stays in use.

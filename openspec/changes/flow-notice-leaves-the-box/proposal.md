@@ -8,7 +8,7 @@ After a fresh install the folder of the settings file is not there. The pages ab
 
 While the box about an answer is in sight, that window has no notice about the same answer. Each window decides for itself. Everywhere else the notice stays as it is, for 12 seconds and with "Open".
 
-`docs/flow.md` and `docs/settings.md` say that the folder may not be there, with the command that makes it.
+`docs/flow.md` and `docs/settings.md` say that the folder may not be there, with the command that makes it. They also say how to open the file, save it and leave, and that somebody whose file is in the other folder goes on with that one.
 
 ## Capabilities
 

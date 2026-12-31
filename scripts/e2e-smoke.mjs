@@ -2821,20 +2821,31 @@ async function main() {
         await sleep(600);
         check(!(await js(notice)), 'and no notice lies over it');
 
-        // Whoever has another page open gets the notice, until they open the question
-        await browser.navigate(`${shop.baseUrl}/api/health`);
-        await js(`fetch('/api/snapshot').then((r) => r.json()).then(({ flow }) => {
-          const told = JSON.parse(localStorage.getItem('ci.flow.told') ?? '{}');
-          delete told[flow.answers.find(({ ask }) => ask === 'ask-14').id];
-          localStorage.setItem('ci.flow.told', JSON.stringify(told));
-        })`);
-        await browser.navigate(`${shop.baseUrl}/?view=flow`);
-        await until(notice, 'the notice on the page of Flow');
-        const since = Date.now();
-        await openStuck('orders');
-        await cdp.click(row('orders-23'), 'the point with the box');
-        await until(`${box} && !(${notice})`, 'the notice goes away once the box is there');
-        check(Date.now() - since < 9000, 'and not only because its time was up');
+        // Whoever has another page open gets the notice, until they open the question. It stands for 12 seconds, so a
+        // machine that needs most of them to open the card shows nothing, and starts again
+        let boxAt = 0;
+        let stood = Infinity;
+        for (let tries = 0; tries < 3 && stood > 8000; tries += 1) {
+          await browser.navigate(`${shop.baseUrl}/api/health`);
+          const id = await js(`fetch('/api/snapshot').then((r) => r.json()).then(({ flow }) => {
+            const { id } = flow.answers.find(({ ask }) => ask === 'ask-14');
+            const told = JSON.parse(localStorage.getItem('ci.flow.told') ?? '{}');
+            delete told[id];
+            localStorage.setItem('ci.flow.told', JSON.stringify(told));
+            return id;
+          })`);
+          await browser.navigate(`${shop.baseUrl}/?view=flow`);
+          await until(notice, 'the notice on the page of Flow');
+          const toldAt = await js(`JSON.parse(localStorage.getItem('ci.flow.told'))[${q(id)}]`);
+          await openStuck('orders');
+          await cdp.click(row('orders-23'), 'the point with the box');
+          await until(box, 'the box');
+          boxAt = Date.now();
+          stood = boxAt - toldAt;
+        }
+        check(stood <= 8000, `the card opens while the notice has time left, after ${stood} ms`);
+        await until(`!(${notice})`, 'the notice goes away once the box is there');
+        check(Date.now() - boxAt < 4000, 'and not only because its time was up');
       });
 
       await section('words for a question of Flow that is gone have a line that leads to them', async () => {

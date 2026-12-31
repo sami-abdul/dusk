@@ -24,6 +24,8 @@ After a fresh install the folder and `workspaces.json` may not exist yet. This m
 mkdir -p ~/.config/command-inbox
 ```
 
+`nano ~/.config/command-inbox/workspaces.json` opens the file in the terminal, or a new one. `Ctrl+O` and then Enter saves it, and `Ctrl+X` leaves. If yours is in `~/.config/dusk/`, open that one instead, because a new file in `command-inbox` would hide it.
+
 `workspaces.json` is one JSON object, and each setting below is one entry in it. If you create the file, begin it with `{` and end it with `}`. After a change, start Dusk again:
 
 ```bash
