@@ -2696,6 +2696,24 @@ async function main() {
         check((await text('[data-flow-lost]')).includes('ask-14 is not in the list any more'), 'and says that the question is gone');
         await cdp.press('Escape');
         await until(`!document.querySelector('[data-flow-card]')`, 'Escape closes it');
+
+        // Nobody presses Undo, and the server finds that the question is gone. Its state brings the answer back
+        await bring();
+        await openStuck('accounts');
+        await cdp.click(row('accounts-3'), 'a point with a standard question');
+        await until(`Boolean(document.querySelector(${q(field)}))`, 'its field');
+        await focusOn(field);
+        await cdp.send('Input.insertText', { text: 'Keep the invoices of Northwind.' });
+        await answer('Leave it for now');
+        await bring(withPoint('accounts-3', () => null));
+        const openIt = `[...document.querySelectorAll('button')].some((one) => one.innerText.trim() === 'Open')`;
+        for (let i = 0; i < 200 && !(await js(openIt)); i += 1) await sleep(50);
+        check(await js(`document.body.innerText.includes('Your answer did not get through')`), 'a notice says that it did not get through');
+        await cdp.clickText('Open');
+        await until(`document.querySelector('[data-flow-lost="entry:accounts-3"]')?.innerText.includes('Keep the invoices of Northwind.')`, 'and leads to the words');
+        check((await text('[data-flow-lost]')).includes('Leave it for now'), 'with the answer');
+        equal(shop.sentMessages().filter(({ text }) => text.includes('Northwind')).length, 0, 'nothing went out');
+        await cdp.press('Escape');
       });
 
       await section('words for one question of Flow never go out with an answer to the next', async () => {
