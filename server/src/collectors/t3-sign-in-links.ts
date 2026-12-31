@@ -932,11 +932,23 @@ export function cleanMaskedCommsItem(item: CommsItem, wholeBody?: string | null)
 }
 
 /** Keep only what a page could show. A new message version, even under the same ID, starts over. */
-type LinkAnswer = { text: string; again: number; news?: string };
+type LinkAnswer = { text: string; again: number; news?: string; failed: boolean; expires: NodeJS.Timeout };
 const keptLinks = new WeakMap<RuntimeConfig, Map<string, LinkAnswer>>();
 
+function remember(kept: Map<string, LinkAnswer>, key: string, answer: Omit<LinkAnswer, 'expires'>) {
+  clearTimeout(kept.get(key)?.expires);
+  kept.delete(key);
+  if (kept.size >= 320) {
+    const oldest = kept.keys().next().value!;
+    clearTimeout(kept.get(oldest)?.expires);
+    kept.delete(oldest);
+  }
+  const expires = setTimeout(() => kept.delete(key), 10 * 60_000).unref();
+  kept.set(key, { ...answer, expires });
+}
+
 export async function restoreTimelineLinks(
-  config: RuntimeConfig, threadId: string, messages: ThreadMessageItem[], missing?: () => void, localLinks?: LocalLinkSource,
+  config: RuntimeConfig, threadId: string, messages: ThreadMessageItem[], missing?: (retryAt?: number) => void, localLinks?: LocalLinkSource,
   mode: 'page' | 'single' = 'page'
 ): Promise<ThreadMessageItem[]> {
   const merged = messages.map(({ runId: _runId, ...message }) => message);
@@ -948,7 +960,8 @@ export async function restoreTimelineLinks(
     const kept = (mode === 'page' && keptLinks.get(config)) || new Map<string, LinkAnswer>();
     if (mode === 'page') keptLinks.set(config, kept);
     // Check the history title above and the paired list below even for a hit. Never store raw answers from T3.
-    const restore = async (source: string, needs: (text: string) => boolean, read: (indices: number[]) => Promise<string[]>, news?: string) => {
+    const restore = async (source: string, needs: (text: string) => boolean,
+      read: (indices: number[], failed: () => void) => Promise<string[]>, news?: string) => {
       const began = performance.now();
       const due = new Map<number, string>();
       for (const i of targets) {
@@ -956,28 +969,35 @@ export async function restoreTimelineLinks(
         if (!needs(merged[i].text)) continue;
         const key = sha256Hex(JSON.stringify([config.t3EnvironmentId, threadId, title, id, runId, createdAt, finishedAt, text, source, merged[i].text]));
         const last = kept.get(key);
-        if (last && (began < last.again || (news && last.news === news))) merged[i].text = last.text;
-        else due.set(i, key);
+        if (last && (began < last.again || (news && last.news === news))) {
+          last.expires.refresh();
+          merged[i].text = last.text;
+          if (last.failed) missing?.(last.again);
+        } else due.set(i, key);
       }
       if (!due.size) return;
       const indices = [...due.keys()];
-      const results = await read(indices);
+      let failed = false;
+      const results = await read(indices, () => { failed = true; });
       const again = began + Math.max(30_000, 10 * (performance.now() - began));
       indices.forEach((i, j) => {
         const text = results[j];
         merged[i].text = text;
-        const key = due.get(i)!;
-        kept.delete(key);
-        kept.set(key, { text, news, again: needs(text) ? again : Infinity });
-        if (kept.size > 320) kept.delete(kept.keys().next().value!);
+        const unresolved = needs(text);
+        // Only a completed search can rule out a match until the thread changes.
+        if (failed && unresolved) missing?.(again);
+        if (mode === 'page') remember(kept, due.get(i)!, {
+          text, news: failed ? undefined : news, again: unresolved ? again : Infinity, failed: failed && unresolved,
+        });
       });
     };
-    await restore('command', maskedQuery, (indices) => restoreQueries(config, threadId,
-      indices.map((i) => messages[i].text), indices.map((i) => messages[i].runId)));
+    await restore('command', maskedQuery, (indices, failed) => restoreQueries(config, threadId,
+      indices.map((i) => messages[i].text), indices.map((i) => messages[i].runId), failed));
     const pairedTitle = localLinks?.threadTitle(threadId);
     if (localLinks && pairedTitle != null) {
-      await restore('paired/' + pairedTitle, maskedPath, async (indices) => {
-        const { texts } = await localLinks.messageTexts(threadId, indices.map((i) => messages[i].id), 3_000);
+      await restore('paired/' + pairedTitle, maskedPath, async (indices, failed) => {
+        const { texts, timedOut } = await localLinks.messageTexts(threadId, indices.map((i) => messages[i].id), 3_000);
+        if (timedOut) failed();
         return indices.map((i) => {
           const whole = texts.get(messages[i].id);
           return whole ? restoreSafeLinksFromText(merged[i].text, whole) : merged[i].text;

@@ -151,6 +151,7 @@ export class Conversation {
   /** When the last read of the newest messages began. */
   private readAt = -Infinity;
   private readMs = 0;
+  private lastReceipt?: string;
   /** The news before the last projection, and before the last one that established the end of the conversation. */
   private readNews?: string;
   private linesNews?: string;
@@ -166,10 +167,10 @@ export class Conversation {
   constructor(private readonly reader: ThreadReader) {}
 
   /** The newest messages, or the ones before a place. It is fewer than `limit` only at the beginning of the thread, or with `more`. */
-  page(limit: number, before?: Place, receipt?: string): Promise<ConversationPage> {
+  page(limit: number, before?: Place, receipt?: string, retry = false): Promise<ConversationPage> {
     return this.next(async (asked) => {
       // Further back only the parts tell more. T3 lists a long run in full each time, however little is asked for.
-      if (!before || !this.lines.length) await this.readNewest(asked, { receipt });
+      if (!before || !this.lines.length) await this.readNewest(asked, { receipt, retry });
       const there = () => {
         const [first] = this.lines;
         const known = [
@@ -185,6 +186,7 @@ export class Conversation {
       const walk = !before && this.cursor === undefined && !this.lines.length;
       const began = now();
       if (walk && this.failedWalk && began < this.failedWalk.until) throw this.failedWalk.error;
+      if (walk) this.failedWalk = undefined;
       try {
         await this.readBack(asked, () => there().length >= limit, () => !before && there().length > 0);
       } catch (error) {
@@ -319,18 +321,21 @@ export class Conversation {
   }
 
   /** Reads the newest messages, unless a read that began after `asked` has them already. */
-  private async readNewest(asked: number, page?: { receipt?: string }) {
+  private async readNewest(asked: number, page?: { receipt?: string; retry: boolean }) {
     const { everyMs, keepMs, silentMs, spacing } = CONVERSATION_BOUNDS;
     const news = page && keepMs > 0 ? this.reader.news?.() : null;
     const key = news ? `${news.key}/${page?.receipt ?? ''}` : undefined;
+    const sent = page?.receipt && page.receipt !== this.lastReceipt;
+    // A new connection, thread news or an explicit Retry supersedes a failed walk.
+    const restart = this.failedWalk && (page?.retry || key !== this.readNews);
     const age = now() - this.readAt;
     const again = Math.max(silentMs, page ? spacing * this.walkMs : 0);
-    if (news) {
+    if (news && !sent && !restart) {
       // A change during a read still counts. An empty window may have left a walk due before the next check.
       if (key === this.readNews && age < keepMs && (key === this.linesNews || now() - this.newestAt < again)) return;
       // An idle page may never poll again. In particular, do not miss the end of a run.
-      if (news.active && this.activeRun && age < Math.max(everyMs, spacing * this.readMs)) return;
-    } else {
+      if (news.active && this.activeRun && age < Math.min(keepMs, Math.max(everyMs, spacing * this.readMs))) return;
+    } else if (!news && !sent) {
       if (this.readAt > asked) return;
       if (age < everyMs) await delay(everyMs - age);
     }
@@ -339,7 +344,7 @@ export class Conversation {
     this.readMs = now() - began;
     for (const m of newest.messages) this.knownWritten.set(m.id, m.createdAt ?? m.updatedAt);
     const { said, waiting } = newestLines(newest);
-    if (said.length || ((!key || key !== this.linesNews) && began - this.newestAt >= again)) {
+    if (said.length || restart || ((!key || key !== this.linesNews) && began - this.newestAt >= again)) {
       const named = new Set(said.map((line) => line.id));
       const meets = this.lines.findIndex((line) => named.has(line.id));
       const before = this.lines.slice(0, Math.max(meets, 0));
@@ -360,6 +365,7 @@ export class Conversation {
     this.activeRun = workingRun(newest, this.activeRun);
     this.readAt = began;
     this.readNews = key;
+    if (page) this.lastReceipt = page.receipt;
   }
 
   /**

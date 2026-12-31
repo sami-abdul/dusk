@@ -13,6 +13,6 @@ Share reads between pages, check the thread's news before reading and space read
 
 ## Impact
 
-The server changes how often it reads a conversation for a page on either end of a link. The API stays the same.
+The server changes how often it reads a conversation for a page on either end of a link. The page marks an explicit Retry on the existing request.
 
 With a history reader, a missing link can also trigger a search through the same parts at each poll. Keep finished link text and space retries for missing text.

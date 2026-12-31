@@ -131,3 +131,42 @@ it('does not repeat a failed walk on each poll, but still shows new words', asyn
   clock.ms += 2_500;
   expect((await conversation.page(16)).messages).toHaveLength(16);
 });
+
+it('checks for words after 30 seconds even when the last read took 20 seconds', async () => {
+  const { clock, state, conversation, reads } = thread();
+  state.readMs = 20_000;
+  await conversation.page(16);
+  state.news++;
+  state.readMs = 0;
+  clock.ms = 29_999;
+  expect((await conversation.page(16)).messages[0].text).toContain('revision 0');
+  clock.ms++;
+  expect((await conversation.page(16)).messages[0].text).toContain('revision 1');
+  expect(reads.newest).toBe(2);
+});
+
+it('checks once immediately for each new receipt even during the wait after a slow read', async () => {
+  const { state, conversation, reads } = thread();
+  state.readMs = 20_000;
+  await conversation.page(16);
+  state.readMs = 0;
+  for (const receipt of ['first', 'second']) {
+    await conversation.page(16, undefined, receipt);
+    await conversation.page(16, undefined, receipt);
+  }
+  expect(reads.newest).toBe(3);
+});
+
+it.each(['connection', 'news', 'retry'] as const)('recovers a failed walk immediately on %s', async (reason) => {
+  const { clock, state, reader, conversation } = thread();
+  state.silent = true;
+  const part = reader.part;
+  reader.part = async () => { clock.ms += 15_000; throw Error('offline'); };
+  await expect(conversation.page(16)).rejects.toThrow('offline');
+  reader.part = part;
+  clock.ms = 18_000;
+  if (reason !== 'retry') state[reason]++;
+  const page = await conversation.page(16, undefined, undefined, reason === 'retry');
+  expect(page.messages).toHaveLength(16);
+  expect(clock.ms).toBe(18_000);
+});

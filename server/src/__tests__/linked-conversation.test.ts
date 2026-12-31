@@ -409,6 +409,20 @@ describe('The conversation of a thread on another machine', () => {
     expect(t3.state.talk.filter((kind) => kind === 'newest')).toHaveLength(2);
   });
 
+  it('lets Retry restart a failed walk while automatic polls still wait', async () => {
+    Object.assign(CONVERSATION_BOUNDS, usual);
+    const t3 = await anotherMachine();
+    const { messages } = hold(t3, 'silent', 1);
+    t3.state.work.set(messages.at(-1)!.id, 10);
+    Object.assign(t3.state, { window: 6, failParts: 1 });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+    const url = `/threads/${encodeURIComponent('@studio/silent')}/messages?limit=16`;
+    expect((await d.call('GET', url)).status).toBe(502);
+    expect((await d.call('GET', url)).status).toBe(502);
+    expect((await d.call('GET', url + '&retry=1')).body.messages).toHaveLength(messages.length);
+  });
+
   it('looks once for all pages of a long run that works', async () => {
     const t3 = await anotherMachine();
     const { messages, runs } = hold(t3, 'launch', 3, 19);

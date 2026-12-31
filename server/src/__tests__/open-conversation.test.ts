@@ -246,11 +246,7 @@ describe('An open conversation', () => {
 
     // The reader masked a link, and T3's command, which knows it, does not answer.
     writes('pages', 'Sign in at https://id.example.com/authorize?response_type=code&client_id=[masked:high-entropy]');
-    await later();
-    await d.sync.syncNow();
-    expect((await read())[1]).toBeGreaterThan(0);
-    // Only the link is missing. The history page itself is complete.
-    expect((await read())[1]).toBe(0);
+    await readsWhilePartial();
   });
 
   it.each([
@@ -294,8 +290,41 @@ describe('An open conversation', () => {
     const walks = writing && !found ? 10 : 1;
     expect(t3.state.talk.filter((kind) => kind === 'newest')).toHaveLength(walks);
     expect(t3.state.talk.filter((kind) => kind !== 'newest')).toHaveLength(20 * walks);
-    expect(history.starts() - starts).toBe(writing ? 240 : 20);
+    expect(history.starts() - starts).toBe(writing || result === 'failed' ? 240 : 20);
   }, 30_000);
+
+  it('tells a quiet page to retry a failed command once and forgets an unused link after ten minutes', async () => {
+    const { history, t3, events, read } = await here();
+    const whole = 'https://id.example/authorize?response_type=code&client_id=example';
+    const masked = whole.replace('client_id=example', 'client_id=[masked:high-entropy]');
+    history.hold(t3.rows.get('pages')!, [said('sign-in', 'assistant', masked, 1)]);
+    const command = vi.spyOn(dispatch, 'getT3ThreadMessages')
+      .mockResolvedValueOnce({ ok: false, data: null })
+      .mockResolvedValue({ ok: true, data: { thread: { threadId: 'pages', title: 'pages', archived: false },
+        messages: [{ role: 'assistant', text: whole }] } });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      expect((await read())[0]).toBe(masked);
+      events.length = 0;
+      vi.advanceTimersByTime(29_999);
+      expect((await read())[0]).toBe(masked);
+      expect(command).toHaveBeenCalledTimes(1);
+      expect(events).toHaveLength(0);
+      vi.advanceTimersByTime(1);
+      expect(events.map((event) => event.threadIds)).toEqual([['pages']]);
+      expect((await read())[0]).toBe(whole);
+      for (let i = 0; i < 2; i++) {
+        vi.advanceTimersByTime(9 * 60_000);
+        expect((await read())[0]).toBe(whole);
+        expect(command).toHaveBeenCalledTimes(2);
+      }
+      vi.advanceTimersByTime(10 * 60_000);
+      expect((await read())[0]).toBe(whole);
+      expect(command).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('checks the masked words and eligibility again and spaces searches that timed out', async () => {
     const history = ownHistory();
@@ -313,13 +342,17 @@ describe('An open conversation', () => {
         return { texts: new Map(), timedOut: true };
       });
     const link = { threadTitle: () => 'Pages', messageTexts, news: () => news };
-    const read = async () => (await restoreTimelineLinks(config, 'pages', [message], undefined, link))[0].text;
+    const missing = vi.fn();
+    const read = async () => (await restoreTimelineLinks(config, 'pages', [message], missing, link))[0].text;
     expect(await read()).toBe('Open guide.');
-    news = 'two';
+    expect(missing).toHaveBeenCalledWith(50_000);
     clock.mockReturnValue(49_999);
     expect(await read()).toBe('Open guide.');
+    expect(messageTexts).toHaveBeenCalledTimes(1);
+    expect(missing).toHaveBeenCalledTimes(2);
     clock.mockReturnValue(50_000);
     expect(await read()).toBe(whole);
+    expect(missing).toHaveBeenCalledTimes(2);
     news = 'three';
     clock.mockReturnValue(100_000);
     expect(await read()).toBe(whole);
