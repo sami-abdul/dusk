@@ -153,7 +153,8 @@ export interface ThreadTimelineControllerOptions {
     threadId: string,
     limit: number,
     before?: string,
-    beforeId?: string
+    beforeId?: string,
+    retry?: boolean
   ) => Promise<{
     messages: ThreadMessageItem[];
     held?: ThreadMessageItem[];
@@ -295,7 +296,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       // burst of new rows pushed it past our old count. Publish only on success.
       const oldest = written[0];
       const limit = Math.min(40, Math.max(pageSize, oldest ? written.length + ROOM_FOR_NEW : 0));
-      const res = await fetchPage(threadId, limit);
+      const res = opts?.force ? await fetchPage(threadId, limit, undefined, undefined, true) : await fetchPage(threadId, limit);
       if (disposed || gen !== readGeneration) return;
       // The newest messages came without the ones before them. What was read from further back stays.
       if (res.more && oldest && isEarlier(oldest, res.messages[0])) throw new Error('Messages are missing in between');

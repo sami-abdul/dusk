@@ -7,6 +7,8 @@ import { HostError, notGiven, textHash, type Projection, type ThreadPart } from 
 
 /** What T3 gives of one thread. */
 export interface ThreadReader {
+  /** Changes with the thread or connection. Null when the link cannot vouch for the thread. */
+  news?(): { key: string; active: boolean } | null;
   /** The newest messages, the ones of a run that works or waits however old they are, and the runs of the thread. */
   newest(): Promise<Projection>;
   /** The part before the place `cursor` names, or with `null` the newest part. It fails when it takes longer than `ms`. */
@@ -24,6 +26,10 @@ export interface ConversationPage {
 export const CONVERSATION_BOUNDS = {
   /** The newest messages are read this often at most, however many pages and events ask for them. */
   everyMs: 1_000,
+  /** Check even a quiet thread in case T3 missed an update. */
+  keepMs: 30_000,
+  /** Space repeated page reads by this many times their duration, measured from the start. */
+  spacing: 10,
   /** How long one answer reads on through earlier parts. The next one goes on from there. */
   readBackMs: 15_000,
   /** How long the newest messages wait for the ones before them, which the page can ask for by themselves. */
@@ -144,6 +150,14 @@ export class Conversation {
   private activeRun: ActiveRunInfo | null = null;
   /** When the last read of the newest messages began. */
   private readAt = -Infinity;
+  private readMs = 0;
+  private lastReceipt?: string;
+  private accepted = 0;
+  /** The news before the last projection, and before the last one that established the end of the conversation. */
+  private readNews?: string;
+  private linesNews?: string;
+  private walkMs = 0;
+  private failedWalk?: { until: number; error: unknown };
   /** When the last read began that showed the messages in `lines` to be the newest ones. */
   private newestAt = -Infinity;
   /** When T3 last let the newest messages wait in vain. */
@@ -153,11 +167,14 @@ export class Conversation {
 
   constructor(private readonly reader: ThreadReader) {}
 
+  /** A page can see the receipt before T3 takes the reply, even during a read. */
+  replyAccepted() { this.accepted++; }
+
   /** The newest messages, or the ones before a place. It is fewer than `limit` only at the beginning of the thread, or with `more`. */
-  page(limit: number, before?: Place): Promise<ConversationPage> {
+  page(limit: number, before?: Place, receipt?: string, retry = false): Promise<ConversationPage> {
     return this.next(async (asked) => {
       // Further back only the parts tell more. T3 lists a long run in full each time, however little is asked for.
-      if (!before || !this.lines.length) await this.readNewest(asked);
+      if (!before || !this.lines.length) await this.readNewest(asked, { receipt: receipt && `${receipt}/${this.accepted}`, retry });
       const there = () => {
         const [first] = this.lines;
         const known = [
@@ -170,12 +187,22 @@ export class Conversation {
         return before ? known.filter((line) => line.id !== before.id && inOrder(line, before) < 0) : known;
       };
       let more = false;
+      const walk = !before && this.cursor === undefined && !this.lines.length;
+      const began = now();
+      if (walk && this.failedWalk && began < this.failedWalk.until) throw this.failedWalk.error;
+      if (walk) this.failedWalk = undefined;
       try {
         await this.readBack(asked, () => there().length >= limit, () => !before && there().length > 0);
       } catch (error) {
         // The newest messages show without the ones before them, which the page can ask for again.
+        // A timed-out walk can continue from its cursor. A lost cursor would repeat the whole walk.
+        if (walk && this.cursor === undefined && !this.lines.length && this.readNews) {
+          this.failedWalk = { until: began + Math.max(CONVERSATION_BOUNDS.silentMs, CONVERSATION_BOUNDS.spacing * (now() - began)), error };
+        }
         if (before || !there().length) throw error;
         more = true;
+      } finally {
+        if (walk) this.walkMs = now() - began;
       }
       return {
         messages: there().slice(-limit).map((line) => {
@@ -298,15 +325,30 @@ export class Conversation {
   }
 
   /** Reads the newest messages, unless a read that began after `asked` has them already. */
-  private async readNewest(asked: number) {
-    if (this.readAt > asked) return;
-    const wait = this.readAt + CONVERSATION_BOUNDS.everyMs - now();
-    if (wait > 0) await delay(wait);
+  private async readNewest(asked: number, page?: { receipt?: string; retry: boolean }) {
+    const { everyMs, keepMs, silentMs, spacing } = CONVERSATION_BOUNDS;
+    const news = page && keepMs > 0 ? this.reader.news?.() : null;
+    const key = news ? `${news.key}/${page?.receipt ?? ''}` : undefined;
+    const sent = page?.receipt && page.receipt !== this.lastReceipt;
+    // A new connection, thread news or an explicit Retry supersedes a failed walk.
+    const restart = this.failedWalk && (page?.retry || key !== this.readNews);
+    const age = now() - this.readAt;
+    const again = Math.max(silentMs, page ? spacing * this.walkMs : 0);
+    if (news && !sent && !restart) {
+      // A change during a read still counts. An empty window may have left a walk due before the next check.
+      if (key === this.readNews && age < keepMs && (key === this.linesNews || now() - this.newestAt < again)) return;
+      // An idle page may never poll again. In particular, do not miss the end of a run.
+      if (news.active && this.activeRun && age < Math.min(keepMs, Math.max(everyMs, spacing * this.readMs))) return;
+    } else if (!news && !sent) {
+      if (this.readAt > asked) return;
+      if (age < everyMs) await delay(everyMs - age);
+    }
     const began = now();
     const newest = await this.reader.newest();
+    this.readMs = now() - began;
     for (const m of newest.messages) this.knownWritten.set(m.id, m.createdAt ?? m.updatedAt);
     const { said, waiting } = newestLines(newest);
-    if (said.length || began - this.newestAt >= CONVERSATION_BOUNDS.silentMs) {
+    if (said.length || restart || ((!key || key !== this.linesNews) && began - this.newestAt >= again)) {
       const named = new Set(said.map((line) => line.id));
       const meets = this.lines.findIndex((line) => named.has(line.id));
       const before = this.lines.slice(0, Math.max(meets, 0));
@@ -319,10 +361,15 @@ export class Conversation {
       this.lines = [...(startsOver ? [] : before), ...said].sort(inOrder);
       this.unfinished = new Set(newest.messages.filter((message) => message.streaming).map((message) => message.id));
       this.newestAt = began;
+      this.linesNews = key;
+      this.walkMs = 0;
+      this.failedWalk = undefined;
     }
     this.waiting = waiting;
     this.activeRun = workingRun(newest, this.activeRun);
     this.readAt = began;
+    this.readNews = key;
+    if (page) this.lastReceipt = page.receipt;
   }
 
   /**
