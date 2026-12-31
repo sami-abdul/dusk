@@ -16,25 +16,14 @@ When a request needs something that the reading of its card did not find, Dusk S
 - **WHEN** the person answers the question, the card closes or the plan is switched off
 - **THEN** the look stops
 
-### Requirement: Each Thing Is Looked For Once
-The result of a look SHALL stay with the item. Dusk SHALL look again only when a newer message holds a name of the item, when the item has changed, or when a place was added since. The new look SHALL begin with what was found before and with the newer messages, and its end SHALL replace the old one, also when it finds nothing. News about one item SHALL leave the results of the others alone. After four consecutive failures the card SHALL say what could not be read. A newer message that holds a name of the item, a new place or a restart SHALL start that look again. After a restart a look that had not ended SHALL begin anew. Looks SHALL NOT count among the readings of a thread. At most 60 SHALL begin in an hour and 400 in a day, two at a time, and what does not fit SHALL wait.
-
-#### Scenario: A text that was taken back
-- **WHEN** the card offers a text for Kim, and the person writes that nobody may send it to Kim
-- **THEN** Dusk looks again, and when it finds no other text, the card offers none
-
-#### Scenario: The card is read again
-- **WHEN** the plan reads the same card five more times
-- **THEN** no second look begins, and the card still shows what the first one found
-
-#### Scenario: Four reads fail in a row
-- **WHEN** a fourth attempt fails without a successful part or plan step in between
-- **THEN** the card says that the conversation could not be read and no hourly attempt follows
-
 ## ADDED Requirements
 
 ### Requirement: Dusk reads each linked conversation in parts
-Dusk SHALL search linked messages in its own memory. It SHALL limit the memory per thread and in total, check access before each read, and read only one part at a time per link with at most six seconds of requests per minute. A pause for this limit or an offline computer SHALL leave the look running without asking the plan or counting a failure.
+Dusk SHALL search linked messages in its own memory. It SHALL limit the memory per thread and in total, check access before each read, and read only one part at a time per link with up to twenty seconds per request. Dusk SHALL wait nine times the time each request took before asking for another part on that link. A pause for this limit or an offline computer SHALL leave the look running without asking the plan or counting a failure.
+
+#### Scenario: A long interruption
+- **WHEN** a part fails or the plan has no room for several hours
+- **THEN** the existing result stays on the card and the look resumes where it stopped
 
 #### Scenario: Another look
 - **WHEN** a new look needs a conversation still in memory

@@ -1,7 +1,7 @@
 import type { Store } from '../db.js';
 import type { AtOnceAnswer } from '../services/ask-at-once.js';
 import type { InboxCard } from '../types.js';
-import { Look, LookWaits, type LookEnd } from './look.js';
+import { Look, LookWaits } from './look.js';
 import { NoLongerAgreed, type LookPlace } from './places.js';
 import type { Need, StepAnswer } from './question.js';
 import type { LookResults } from './results.js';
@@ -32,14 +32,14 @@ const MOST = { hour: 60, day: 400 };
 const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
 /** How long a look waits that cannot go on: after the first time, the second one, and so on. */
-const AGAIN_MS = [2, 10, 30].map((minutes) => minutes * MINUTE_MS);
+const AGAIN_MS = [2, 10, 30, 60].map((minutes) => minutes * MINUTE_MS);
 const COUNT_KEY = 'plan_looks_begun';
 
 interface Entry {
   wanted: Wanted; stop: AbortController;
   /** Set once it has begun. It goes on from where it stood. */
   look?: Look; at?: string; places?: LookPlace[];
-  isGoing: boolean; notBefore: number; failures: number;
+  isGoing: boolean; notBefore: number; waits: number; steps: number;
   /** The messages that came since it began and can hold what it looks for. */
   news?: string[];
 }
@@ -80,7 +80,7 @@ export class Looker {
         known.stop.abort();
         known = undefined;
       }
-      const entry = known ?? { wanted, stop: new AbortController(), isGoing: false, notBefore: 0, failures: 0 };
+      const entry = known ?? { wanted, stop: new AbortController(), isGoing: false, notBefore: 0, waits: 0, steps: 0 };
       this.entries.set(name, Object.assign(entry, { wanted }));
     }
     this.next();
@@ -143,11 +143,15 @@ export class Looker {
 
   private async run(name: string, entry: Entry): Promise<void> {
     const { wanted: { card, need }, stop } = entry;
-    const progress = entry.look?.progress ?? 0;
-    let end: LookEnd;
     try {
       entry.look ??= this.begin(name, entry);
-      end = await entry.look.run(stop.signal);
+      const end = await entry.look.run(stop.signal);
+      if (stop.signal.aborted || !entry.wanted.stillWanted()) return;
+      // It began with what was found before and with what came since, so its end counts, also one without anything.
+      this.results.put({ threadId: card.threadId, askMessageId: card.askMessageId, need: { what: need.what, to: need.to, quote: need.quote },
+        places: entry.places!.map(({ id }) => id), at: entry.at!, isOld: Boolean(entry.news?.length), ...(entry.news?.length && { news: entry.news }), end }, need.besides);
+      this.entries.delete(name);
+      this.ended(card);
     } catch (error) {
       if (stop.signal.aborted) return;
       if (error instanceof NoLongerAgreed) {
@@ -156,25 +160,13 @@ export class Looker {
         return;
       }
       if (!(error instanceof LookWaits)) console.warn('[look] A look could not go on:', error instanceof Error ? error.message : error);
-      if ((entry.look?.progress ?? 0) > progress) entry.failures = 0;
-      if (error instanceof LookWaits && !error.failed) {
-        entry.notBefore = this.now + error.againMs!;
-        return;
-      }
-      if (++entry.failures < 4) {
-        const again = this.deps.againMs ?? AGAIN_MS;
-        entry.notBefore = this.now + ((error instanceof LookWaits ? error.againMs : null) ?? again[Math.min(entry.failures - 1, again.length - 1)]);
-        return;
-      }
-      const unread = error instanceof LookWaits ? error.failed! : 'This conversation';
-      end = { is: 'not there', unread: [unread], searched: [], incomplete: [] };
+      const { steps = 0 } = entry.look ?? {};
+      if (steps > entry.steps) entry.waits = 0;
+      entry.steps = steps;
+      const again = this.deps.againMs ?? AGAIN_MS;
+      entry.notBefore = this.now + ((error instanceof LookWaits ? error.againMs : null) ?? again[Math.min(entry.waits, again.length - 1)]);
+      if (!(error instanceof LookWaits && error.paused)) entry.waits += 1;
     }
-    if (stop.signal.aborted || !entry.wanted.stillWanted()) return;
-    this.results.put({ threadId: card.threadId, askMessageId: card.askMessageId, need: { what: need.what, to: need.to, quote: need.quote },
-      places: entry.places?.map(({ id }) => id) ?? [], at: entry.at ?? new Date(this.now).toISOString(), isOld: Boolean(entry.news?.length),
-      ...(entry.failures >= 4 && { failed: true }), ...(entry.news?.length && { news: entry.news }), end }, need.besides);
-    this.entries.delete(name);
-    this.ended(card);
   }
 
   private begin(name: string, entry: Entry): Look {

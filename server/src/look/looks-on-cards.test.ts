@@ -256,14 +256,14 @@ it('begins anew after a restart in the middle, and keeps nothing of the first on
 });
 
 it('waits while the computer is away, and says nothing of "not there"', async () => {
-  const box = inbox([KIM], BEFORE, { againMs: [100] });
+  const box = inbox();
   box.state.isAway = true;
   await box.look();
   await box.reads();
   await wait(60);
   expect([box.steps.length, box.reader.isLookedFor(box.now(), box.readings().quote)]).toEqual([0, true]);
   box.state.isAway = false;
-  await wait(100);
+  await wait(60);
   expect(box.steps).toHaveLength(1);
 });
 

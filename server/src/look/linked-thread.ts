@@ -1,6 +1,6 @@
 import { asWholeText } from '@dusk/shared/long-text';
 import { inOrder, partLines, type ThreadReader } from '../t3-host/conversation.js';
-import type { ThreadPart } from '../t3-host/types.js';
+import { HostError, type ThreadPart } from '../t3-host/types.js';
 import { withoutLongRuns } from '../long-texts.js';
 import type { ThreadMessageItem } from '../types.js';
 import { PlaceUnread, ThreadWaits } from './places.js';
@@ -21,29 +21,22 @@ const LETTERS = 32_000_000;
 const MESSAGES = 32_000;
 const MINUTE = 60_000;
 
-/** Even when the trip itself takes most of the time, count it all. The rolling minute also covers slow reads whose pause was capped. */
+/** A slow request gets the full twenty seconds, then the same ninefold pause as a fast one. */
 class Pace {
   private busy = false;
   private after = 0;
-  private recent: { end: number; ms: number }[] = [];
 
   async request<T>(read: (ms: number) => Promise<T>): Promise<T> {
     if (this.busy) throw new ThreadWaits(100);
-    const start = performance.now();
-    if (start < this.after) throw new ThreadWaits(this.after - start);
-    this.recent = this.recent.filter(({ end }) => end > start - MINUTE);
-    const left = Math.floor(6_000 - this.recent.reduce((sum, { ms }) => sum + ms, 0));
-    // Leave enough room for a part like the last one, even when the pause had to stop at five seconds.
-    if (left < Math.max(100, this.recent.at(-1)?.ms ?? 0)) throw new ThreadWaits(this.recent[0].end + MINUTE - start);
+    if (this.pause > 0) throw new ThreadWaits(this.pause);
     this.busy = true;
+    const start = performance.now();
     try {
-      return await read(Math.min(left, 5_000));
+      return await read(20_000);
     } finally {
       this.busy = false;
       const end = performance.now();
-      const ms = Math.max(1, end - start);
-      this.recent.push({ end, ms });
-      this.after = end + Math.min(5_000, 9 * ms);
+      this.after = end + 9 * (end - start);
     }
   }
 
@@ -130,8 +123,17 @@ export class LinkedThreads {
     this.byName.clear();
   }
 
+  async allowed(name: string, thread: LinkedThread) {
+    try {
+      return await thread.allowed?.();
+    } catch (error) {
+      this.byName.delete(name);
+      throw error;
+    }
+  }
+
   async read(name: string, link: object, thread: LinkedThread, signal: AbortSignal, look: { begun: boolean }) {
-    const listed = await thread.allowed?.();
+    const listed = await this.allowed(name, thread);
     if (thread.online?.() === false) throw new ThreadWaits(30_000);
     signal.throwIfAborted();
     let back = this.byName.get(name);
@@ -149,11 +151,11 @@ export class LinkedThreads {
     this.keep(name, back);
     if (back.cursor !== null) back.activeUntil = Date.now() + 65_000;
     try {
-      // For an unlisted thread, ask T3 itself at most once a minute. A refusal in the list always wins.
+      // Keep the permission for at least the pause itself. A refusal in the list always wins.
       if ((!thread.allowed || listed === 'unlisted') && back.checkedUntil <= Date.now()) {
         await pace.request((ms) => thread.newest(ms));
-        back.checkedUntil = Date.now() + 65_000;
-        await thread.allowed?.();
+        back.checkedUntil = Date.now() + Math.max(65_000, pace.pause + 5_000);
+        await this.allowed(name, thread);
         signal.throwIfAborted();
       }
       if (back.cursor !== null) {
@@ -169,21 +171,22 @@ export class LinkedThreads {
         }
         this.keep(name, back);
         // Other threads waiting for this same pause get the first chance at the next part.
-        if (back.cursor !== null) throw new ThreadWaits(pace.pause + 10, true);
+        if (back.cursor !== null) throw new ThreadWaits(pace.pause + 10);
         back.activeUntil = 0;
-        if (await thread.allowed?.() === 'unlisted' && back.checkedUntil <= Date.now()) throw new ThreadWaits(pace.pause, true);
+        if (await this.allowed(name, thread) === 'unlisted' && back.checkedUntil <= Date.now()) throw new ThreadWaits(pace.pause);
         if (thread.online?.() === false) throw new ThreadWaits(30_000);
       }
       return back;
     } catch (error) {
-      if (!(error instanceof ThreadWaits)) back.activeUntil = 0;
+      if (error instanceof HostError && error.status === 403) this.byName.delete(name);
+      back.activeUntil = error instanceof ThreadWaits && back.cursor !== null ? Date.now() + Math.max(65_000, pace.pause + 5_000) : 0;
       if (thread.online?.() === false) throw new ThreadWaits(30_000);
       throw error;
     }
   }
 
   private keep(name: string, back: Back) {
-    back.expires = Date.now() + 60 * MINUTE;
+    back.expires = Date.now() + (back.cursor === null ? 60 : 75) * MINUTE;
     this.byName.delete(name);
     this.byName.set(name, back);
     this.trim();
@@ -207,18 +210,37 @@ export function linkedThread(thread: LinkedThread): ThreadSource {
   const { cache, name, link } = thread.shared ?? { cache: new LinkedThreads(), name: '', link: thread };
   const views = new WeakMap<Back, ThreadSource>();
   const look = { begun: false };
-  const from = async <T>(signal: AbortSignal, read: (one: ThreadSource) => Promise<T>): Promise<T> => {
-    signal.throwIfAborted();
-    const back = await cache.read(name, link, thread, signal, look);
-    signal.throwIfAborted();
+  let active: Back | undefined;
+  const view = (back: Back) => {
     let source = views.get(back);
     if (!source) {
       source = readThread(thread.marked([...back.lines].sort(inOrder)), back.cut);
       views.set(back, source);
     }
-    return read(source);
+    return source;
+  };
+  const from = async <T>(signal: AbortSignal, read: (one: ThreadSource) => Promise<T>): Promise<T> => {
+    signal.throwIfAborted();
+    if (active) {
+      const listed = await cache.allowed(name, thread);
+      if (listed === 'unlisted' && !active.checkedUntil) throw new ThreadWaits(1);
+    }
+    const back = active ?? await cache.read(name, link, thread, signal, look);
+    signal.throwIfAborted();
+    return read(view(back));
   };
   return {
+    async prepare(signal) {
+      const back = await cache.read(name, link, thread, signal, look);
+      signal.throwIfAborted();
+      // Take the copy before a concurrent refresh can replace the old messages.
+      view(back);
+      active = back;
+      return (finished) => {
+        if (!finished) back.expires = Date.now() + 75 * MINUTE;
+        active = undefined;
+      };
+    },
     find: (words, signal) => from(signal, (one) => one.find(words, signal)),
     read: (ids, signal) => from(signal, (one) => one.read(ids, signal)),
     before: (ids, signal) => from(signal, (one) => one.before(ids, signal)),

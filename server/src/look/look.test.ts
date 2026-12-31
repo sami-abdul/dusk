@@ -379,20 +379,6 @@ describe('a look', () => {
     expect(agreedPlaces([() => [linear]], () => isAgreed)({} as InboxCard)).toEqual([]);
   });
 
-  it('keeps the step while a thread is away instead of asking the plan to repeat it', async () => {
-    const thread = placeOf(THREAD, 'This conversation', [says('order', 'person', ORDER)]);
-    let away = true;
-    const { run, prompts } = lookOf([{ ...thread, open: (...args) => {
-      if (away) throw new PlaceUnread('The computer is away.');
-      return thread.open(...args);
-    } }], holds('ask Kim what runs', false));
-    await expect(run()).rejects.toBeInstanceOf(LookWaits);
-    await expect(run()).rejects.toBeInstanceOf(LookWaits);
-    expect(prompts).toHaveLength(1);
-    away = false;
-    expect(await run()).toMatchObject({ is: 'found' });
-  });
-
   it('waits when the thread cannot be read, and goes on from there', async () => {
     const thread = placeOf(THREAD, 'This conversation', [says('order', 'person', ORDER)]);
     let isBroken = true;

@@ -27,6 +27,7 @@ const SHORT_REPLY = 200;
 
 /** One thread from its first message to its last, wherever T3 keeps it. Each part of it throws when T3 does not answer. */
 export interface ThreadSource {
+  prepare?: LookPlace['prepare'];
   /**
    * Messages that hold one of the words, the ones with most of the rare words first, and how many hold each. A word inside another one
    * counts too. `cut` are the words that more messages hold than are listed.
@@ -71,7 +72,7 @@ export function threadPlace(source: ThreadSource): LookPlace {
   };
   const asMessage = (line: ThreadMessageItem): LookMessage => ({ id: line.id, by: writerOf(line), who: null, at: line.writtenAt ?? line.createdAt, text: line.text, title: null, url: null, ...(isCut(line.text) && { incomplete: 'the middle of a very long message' }) });
   return {
-    id: THREAD, name: 'This conversation', holds: 'all messages of the person and the agent, back to the first one',
+    prepare: source.prepare, id: THREAD, name: 'This conversation', holds: 'all messages of the person and the agent, back to the first one',
     async search(find, signal): Promise<LookHits> {
       const words = searchWords(find);
       if (!words.length) return { hits: [], heldBy: null, more: false };
