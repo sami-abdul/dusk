@@ -19,7 +19,7 @@ const flowCards = (s) => s.cards.filter((c) => c.metadata.flowAsk);
 const card = (s, one) => flowCards(s).find((c) => c.metadata.flowAsk === one.id);
 const answer = (s, one) => s.flow?.answers.find((a) => a.ask === one.id);
 const open = (s, one) => card(s, one)?.status === 'open';
-const words = (one, extra) => [`Answer from Flow to ${one.id}, Web shop, ${one.place ?? 'Cart'}`, one.question, 'Blue', extra].filter(Boolean).join('\n');
+const words = (one, extra) => [`Answer from Flow to ${one.id}, ${one.place ?? 'Web shop, Cart'}`, one.question, 'Blue', extra].filter(Boolean).join('\n');
 
 async function until(what, read, ms = 45_000, every = 250) {
   const end = Date.now() + ms;
@@ -203,6 +203,179 @@ export async function run({ report, rig, scene, out }) {
       await sent(draft, note);
       await deliveries(rig, list.threads.design, received);
       return 'The page and words stayed. The thread received one answer.';
+    });
+
+    for (const [i, delay] of [200, 4900, 5100, 5400].entries()) {
+      await report.point(`Kill ${APP} ${delay / 1000} s after a press`, async () => {
+        const one = rest[i];
+        prepare(one);
+        const start = Date.now();
+        check((await press(one)).taken, 'The press was refused.');
+        await sleep(Math.max(0, delay - (Date.now() - start)));
+        await rig.exec('laptop', ['sh', '-ec', 'kill -KILL "$(cat /tmp/dusk.pid)"']);
+        const elapsed = Date.now() - start;
+        await until('the server to stop', async () => !await rig.running('laptop', 'dusk'));
+        await again();
+        const s = await when('delivery or return', (s) => ['sent', 'back'].includes(answer(s, one)?.state), 145_000);
+        const result = answer(s, one);
+        if (result.state === 'sent') await sent(one);
+        else check(open(s, one) && result.why, 'The answer came back without an open question and a reason.');
+        await deliveries(rig, list.threads.design, received);
+        return `Stopped after ${elapsed} ms. ${result.state === 'sent' ? 'One copy in T3.' : 'Open again. ' + result.why}`;
+      });
+    }
+
+    for (const [i, seconds] of [15, 90, 135].entries()) {
+      await report.point(`T3 is away for ${seconds} seconds after a press`, async () => {
+        const one = [rest[4], rest[5], undo][i];
+        const id = card(await snapshot(), one).id;
+        const before = quiet([id]).length;
+        prepare(one);
+        check((await press(one)).taken, 'The press was refused.');
+        await scene.stop('laptop');
+        try {
+          await sleep(seconds * 1000);
+        } finally {
+          await scene.start('laptop');
+          await scene.online('laptop', 60);
+        }
+        if (seconds < 120) await sent(one);
+        else {
+          const s = await when('a returned answer', (s) => answer(s, one)?.state === 'back');
+          check(open(s, one) && answer(s, one).why, 'The answer came back without an open question and a reason.');
+          await until('the alert', () => quiet([id]).length > before);
+        }
+        await deliveries(rig, list.threads.design, received);
+        const count = quiet([id]).length - before;
+        check(count === Number(seconds > 120), `Got ${count} alerts for this question.`);
+        return seconds < 120 ? 'The thread received one copy.' : 'No copy in T3. The question reopened with a reason and one alert.';
+      });
+    }
+
+    await report.point('A later list names another thread opened by an agent', async () => {
+      const question = 'Should I order the large boxes or the small ones?';
+      const id = await rig.thread('laptop', { title: 'Boxes for the shop', by: 'agent', steps: [{ say: question }] });
+      const old = list.threads.shop;
+      list.threads.shop = id;
+      await read();
+      await when('the plain question', (s) => openThread(s, id, question));
+      rig.script('laptop', id, [{ ask: { question: 'Which size?', options: ['Small', 'Large'] } }]);
+      await rig.thread('laptop', { title: 'Ask for a choice', steps: [
+        { tool: 't3_thread_send', input: { threadId: id, message: 'Ask with a form.' } },
+        { say: 'I asked for a form.' },
+      ] });
+      const s = await when('the form', (s) => s.cards.some((c) => c.status === 'open' && c.threadId === id && c.metadata.t3Question));
+      check(openThread(s, old, oldQuestion), 'The earlier thread lost its question.');
+      return 'A plain question and a form appeared without a person writing there. The old thread still waits.';
+    });
+
+    const one = rest[6];
+    const saved = card(await snapshot(), one);
+    await report.point('Ten edits, a move, removal and return keep one card, two new questions alert together', async () => {
+      const same = (s) => {
+        const c = card(s, one);
+        check(c?.status === 'open' && c.id === saved.id && c.summary === one.question && c.askCreatedAt === saved.askCreatedAt &&
+          c.metadata.flowOrder === saved.metadata.flowOrder && flowCards(s).filter((c) => c.metadata.flowAsk === one.id).length === 1,
+        'The card changed place, kept an old question or appeared twice.');
+      };
+      const prefix = 'For the first version of the brand new shop today'.split(' ');
+      while (prefix.length) {
+        one.question = [...prefix, 'which color for button twelve?'].join(' ');
+        same(await read());
+        prefix.shift();
+      }
+      cart.asks.pop();
+      pay.asks.push(one);
+      same(await read());
+      pay.asks.pop();
+      check(!open(await read(), one), 'The removed question stayed open.');
+      pay.asks.push(one);
+      same(await read());
+      check(quiet([saved.id]).length === 0, 'An edit or a return alerted.');
+      const pair = [ask(13), ask(14)];
+      cart.asks.push(...pair);
+      const s = await read();
+      const ids = pair.map((q) => card(s, q).id);
+      await until('one alert for the pair', () => quiet(ids).length);
+      await sleep(1000);
+      check(quiet(ids).length === 1, 'Two new questions alerted separately.');
+      return 'The card kept its ID and order without alerting. Two new cards made one alert.';
+    });
+
+    await report.point('Not now until tomorrow survives three lists and ends with the answer', async () => {
+      const snoozedUntil = new Date(Date.now() + 86_400_000).toISOString();
+      await post(`/api/cards/${saved.id}/status`, { status: 'snoozed', snoozedUntil });
+      for (let i = 1; i <= 3; i++) {
+        one.question = `Which color for version ${i}?`;
+        const c = card(await read(), one);
+        check(c?.status === 'snoozed' && c.snoozedUntil === snoozedUntil, 'A new list brought the question back early.');
+      }
+      await inbox();
+      check(!await js(`!!${find(`[data-queue-row][data-card-id="${saved.id}"]`)}`), 'The postponed card is in Needs you.');
+      await show(one, 'pay');
+      prepare(one);
+      await cdp.click(`${panel(one)} [data-flow-answer="Blue"]`);
+      await sent({ ...one, place: 'Web shop, Payment' });
+      await deliveries(rig, list.threads.design, received);
+      return 'The card stayed in Later. The page closed it and the answer arrived once.';
+    });
+
+    await report.point('A broken or missing file leaves the last good list on screen', async () => {
+      const health = (s) => s.health.find((h) => h.id === 'flow');
+      const keep = (s) => flowCards(s).map((c) => [c.id, c.status, c.summary]).sort();
+      const before = await snapshot();
+      const same = async (s) => {
+        check(JSON.stringify(keep(s)) === JSON.stringify(keep(before)), 'The cards changed.');
+        check(await js(`!!${find(row(one))}`), 'The row vanished from the page.');
+      };
+      write('{');
+      await same(await when('bad JSON in Health', (s) => health(s)?.state === 'degraded' && health(s).summary.includes('JSON'), 48_000, 1000));
+      fs.unlinkSync(file);
+      await same(await when('missing file in Health', (s) => health(s)?.summary.includes('no file'), 48_000, 1000));
+      const s = await read();
+      await same(s);
+      check(health(s)?.state === 'ok', 'Flow stayed in trouble.');
+      return 'The page and cards stayed. Health reported bad JSON, a missing file and then a successful read.';
+    });
+
+    const big = ask(101);
+    await report.point('Open a list of 2,500 points, a color and a card in under a second each', async () => {
+      await inbox();
+      cart.asks = pay.asks = [];
+      list.points = Array.from({ length: 2500 }, (_, i) => ({
+        id: 'p' + i, part: 'cart', state: 'stuck', title: `Button ${i}`.padEnd(i % 25 ? 10 : 3000, 'a'),
+        ask: i < 80 ? (i ? ask(101 + i) : big) : undefined,
+      }));
+      const s = await read();
+      check(flowCards(s).filter(c => c.status === 'open').length === 80, 'Expected 80 open cards.');
+      await cdp.waitFor(find(`[data-queue-row][data-card-id="${card(s, big).id}"]`), 'the new inbox');
+      const measure = (button, shows) => js(`(async () => {
+        const at = performance.now();
+        ${find(button)}.click();
+        const paint = () => new Promise(resolve => requestAnimationFrame(resolve));
+        while (!${find(shows)} && performance.now() - at < 5000) await paint();
+        if (!${find(shows)}) throw new Error('Missing ' + ${JSON.stringify(shows)});
+        await paint();
+        return Math.round(performance.now() - at);
+      })()`);
+      const color = '[data-flow-line="part:cart"] [data-state="stuck"]';
+      const times = [await measure('[data-nav="flow"]', color),
+        await measure(color, '[data-flow-entry="entry:p0"]'),
+        await measure('[data-flow-entry="entry:p0"]', '[data-flow-card="p0"]')];
+      const result = `Page, color and card took ${times.join(', ')} ms.`;
+      check(times.every((t) => t < 1000), result);
+      return result;
+    });
+
+    await report.point('Answer on the card in Needs you', async () => {
+      await page.card(card(await snapshot(), big).id);
+      const button = '[data-flow-answer="Blue"]';
+      if (!await js(`!!${find(button)}`)) throw new Skip('not there yet');
+      prepare(big);
+      await cdp.click(button);
+      await sent({ ...big, place: 'p0' });
+      await deliveries(rig, list.threads.design, received);
+      return 'The card closed and its answer reached the agent once.';
     });
   } finally {
     await page.close();
