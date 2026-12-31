@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it as test, type TestContext } from 'vitest';
 import { BRAND } from '@dusk/shared/brand';
 import { clientName } from '../this-computer.js';
@@ -231,6 +232,229 @@ describe('Moving', () => {
 });
 
 describe('Removing', () => {
+  function withInterface(product: SmallProduct, data = path.join(product.home, '.t3', 'userdata')) {
+    const inside = path.join(product.home, '.small-inside-t3');
+    const ready = path.join(inside, 'interface');
+    fs.mkdirSync(ready, { recursive: true });
+    fs.writeFileSync(path.join(inside, '.made-by-inside-t3'), '');
+    fs.writeFileSync(path.join(inside, 'made.json'), JSON.stringify({ files: ['index.html'] }));
+    fs.writeFileSync(path.join(ready, 'index.html'), 'the interface');
+    fs.mkdirSync(data, { recursive: true });
+    const settings = path.join(data, 'desktop-settings.json');
+    fs.writeFileSync(settings, '{}');
+    return { inside, ready, settings };
+  }
+
+  it('names the size before asking and takes away the unused interface only after yes', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    const { inside, settings } = withInterface(product);
+    const preview = await product.run(folder, 'remove');
+    expect(preview.code).toBe(2);
+    expect(preview.out).toMatch(/It deletes[^]*  ~\/\.small-inside-t3, 1 MB\n[^]*Nothing was changed/);
+    expect(files(inside)).toEqual(['.made-by-inside-t3', 'interface/index.html', 'made.json']);
+    const said = await product.works(folder, 'remove', '--yes');
+    expect(said).not.toContain('Restore Bundled Frontend');
+    expect(fs.existsSync(inside)).toBe(false);
+    expect(read(settings)).toBe('{}');
+  });
+
+  it('checks again when T3 chooses the interface during the backup', async (t) => {
+    const product = await begin(t);
+    const { inside, ready, settings } = withInterface(product);
+    fs.writeFileSync(path.join(product.home, 'choice'), JSON.stringify({ customFrontend: { directory: fs.realpathSync(ready) } }));
+    fs.writeFileSync(path.join(product.dir, 'bin/cp'), `#!/bin/sh
+/bin/cp "$HOME/choice" "$HOME/.t3/userdata/desktop-settings.json"
+exec /bin/cp "$@"
+`, { mode: 0o755 });
+    const said = await product.works(product.get('archive'), 'remove', '--yes');
+    expect(said).toContain('~/.small-inside-t3, 1 MB');
+    expect(said).toContain('Restore Bundled Frontend');
+    expect(read(settings)).toBe(read(product.home, 'choice'));
+    expect(files(inside)).toEqual(['.made-by-inside-t3', 'interface/index.html', 'made.json']);
+  });
+
+  it('takes only the files in the receipt and leaves a personal file in the folder', async (t) => {
+    const product = await begin(t);
+    const { inside } = withInterface(product);
+    fs.writeFileSync(path.join(inside, 'note'), 'mine');
+    const said = await product.works(product.get('archive'), 'remove', '--yes', '--keep-nothing');
+    expect(said).toContain('~/.small-inside-t3 has other files in it, and those stay.');
+    expect(files(inside)).toEqual(['note']);
+    expect(read(inside, 'note')).toBe('mine');
+  });
+
+  it('names a personal file inside the build and never tells the person to delete it', async (t) => {
+    const product = await begin(t);
+    const { ready } = withInterface(product);
+    const folder = product.get('archive');
+    fs.writeFileSync(path.join(ready, 'note.txt'), 'mine');
+    const said = await product.works(folder, 'remove', '--yes', '--keep-nothing');
+    expect(said).toContain('~/.small-inside-t3 stays because ~/.small-inside-t3/interface/note.txt did not come with Small.');
+    expect(said).not.toMatch(/Delete it yourself|then delete|--folder|Nothing was changed/);
+    expect(read(ready, 'note.txt')).toBe('mine');
+    expect(read(ready, 'index.html')).toBe('the interface');
+    expect(fs.existsSync(folder)).toBe(false);
+  });
+
+  it('checks the usual T3 even when a second profile uses its own interface', async (t) => {
+    const product = await begin(t);
+    const { inside, ready, settings } = withInterface(product);
+    product.terminal.T3CODE_HOME = '~/second';
+    const second = path.join(product.home, 'second', 'userdata');
+    fs.mkdirSync(second, { recursive: true });
+    fs.writeFileSync(path.join(second, 'desktop-settings.json'), '{}');
+    fs.writeFileSync(settings, JSON.stringify({ customFrontend: { directory: fs.realpathSync(ready) } }));
+    const remove = () => product.works(product.get('archive'), 'remove', '--yes', '--keep-nothing');
+    expect(await remove()).toContain('Restore Bundled Frontend');
+    expect(read(ready, 'index.html')).toBe('the interface');
+    fs.chmodSync(settings, 0);
+    try {
+      expect(await remove()).toContain('Restore Bundled Frontend');
+      expect(fs.existsSync(inside)).toBe(true);
+    } finally {
+      fs.chmodSync(settings, 0o600);
+    }
+    fs.unlinkSync(settings);
+    expect(await remove()).not.toContain('Restore Bundled Frontend');
+    expect(fs.existsSync(inside)).toBe(false);
+  });
+
+  it('keeps a different build in the same folder, including through a link, but a server needs no files', async (t) => {
+    const product = await begin(t);
+    const { inside, settings } = withInterface(product);
+    const next = path.join(inside, 'interface.new');
+    fs.mkdirSync(next);
+    const alias = path.join(product.home, 'alias');
+    fs.symlinkSync(next, alias);
+    const remove = () => product.works(product.get('archive'), 'remove', '--yes', '--keep-nothing');
+    for (const directory of [next, alias]) {
+      fs.writeFileSync(settings, JSON.stringify({ customFrontend: { directory } }));
+      expect(await remove()).toContain('Restore Bundled Frontend');
+      expect(fs.existsSync(next)).toBe(true);
+    }
+    fs.writeFileSync(settings, JSON.stringify({ customFrontend: { server: 'https://studio.example.test', publicKey: 'example' } }));
+    expect(await remove()).toContain('~/.small-inside-t3, 1 MB');
+    expect(fs.existsSync(inside)).toBe(false);
+  });
+
+  it('checks both the saved T3 folder and the terminal overrides before removing settings', async (t) => {
+    const product = await begin(t);
+    const { inside, ready, settings } = withInterface(product, path.join(product.home, 'T3 data'));
+    const chosen = JSON.stringify({ customFrontend: { directory: fs.realpathSync(ready) } });
+    fs.writeFileSync(settings, chosen);
+    const config = path.join(product.home, SETTINGS);
+    fs.mkdirSync(path.dirname(config), { recursive: true });
+    fs.writeFileSync(config, JSON.stringify({ t3DataDir: '~/T3 data' }));
+    product.terminal.T3CODE_HOME = '~/other';
+    const elsewhere = path.join(product.home, 'other', 'userdata');
+    product.terminal.T3_DATA_DIR = elsewhere;
+    fs.mkdirSync(elsewhere, { recursive: true });
+    fs.writeFileSync(path.join(elsewhere, 'desktop-settings.json'), JSON.stringify({ customFrontend: { directory: elsewhere } }));
+    const remove = () => product.works(product.get('archive'), 'remove', '--yes', '--keep-nothing');
+    const kept = await remove();
+    expect(kept).toContain('choose View > Restore Bundled Frontend, then delete ~/.small-inside-t3');
+    expect(kept).not.toContain('~/.small-inside-t3,');
+    expect(read(ready, 'index.html')).toBe('the interface');
+    expect(read(settings)).toBe(chosen);
+    expect(fs.existsSync(config)).toBe(false);
+
+    product.terminal.T3_DATA_DIR = '~/T3 data';
+    expect(await remove()).toContain('Restore Bundled Frontend');
+    expect(fs.existsSync(inside)).toBe(true);
+    delete product.terminal.T3_DATA_DIR;
+    expect(await remove()).not.toContain('Restore Bundled Frontend');
+    expect(fs.existsSync(inside)).toBe(false);
+  });
+
+  it('removes the unused build when T3 has never written desktop settings', async (t) => {
+    const product = await begin(t);
+    const { inside, settings } = withInterface(product);
+    fs.unlinkSync(settings);
+    const marker = path.join(path.dirname(settings), 'environment-id');
+    fs.writeFileSync(marker, 'studio');
+    const said = await product.works(product.get('archive'), 'remove', '--yes', '--keep-nothing');
+    expect(said).toContain('~/.small-inside-t3, 1 MB');
+    expect(fs.existsSync(inside)).toBe(false);
+    expect(fs.existsSync(settings)).toBe(false);
+    expect(read(marker)).toBe('studio');
+  });
+
+  it('keeps the build when a named folder has neither settings nor a T3 marker', async (t) => {
+    const product = await begin(t);
+    const { ready } = withInterface(product);
+    const named = path.join(product.home, 'other');
+    fs.mkdirSync(named);
+    product.terminal.T3_DATA_DIR = named;
+    const said = await product.works(product.get('archive'), 'remove', '--yes', '--keep-nothing');
+    expect(said).toContain('Restore Bundled Frontend');
+    expect(read(ready, 'index.html')).toBe('the interface');
+    expect(files(named)).toEqual([]);
+  });
+
+  it('keeps the folder when T3 gives no usable answer', async (t) => {
+    const product = await begin(t);
+    const { ready, settings } = withInterface(product);
+    fs.writeFileSync(path.join(path.dirname(settings), 'environment-id'), 'studio');
+    for (const text of ['{', '{"customFrontend":{}}']) {
+      fs.writeFileSync(settings, text);
+      const said = await product.works(product.get('archive'), 'remove', '--yes', '--keep-nothing');
+      expect(said).toContain('Restore Bundled Frontend');
+      expect(read(ready, 'index.html')).toBe('the interface');
+      expect(read(settings)).toBe(text);
+    }
+  });
+
+  it('ignores a link and an unmarked folder even when T3 uses neither', async (t) => {
+    const product = await begin(t);
+    const { inside } = withInterface(product);
+    const custom = path.join(product.home, 'custom');
+    fs.renameSync(inside, custom);
+    fs.symlinkSync(custom, inside);
+    const remove = () => product.works(product.get('archive'), 'remove', '--yes', '--keep-nothing');
+    expect(await remove()).not.toContain('.small-inside-t3');
+    expect(fs.lstatSync(inside).isSymbolicLink()).toBe(true);
+    fs.unlinkSync(inside);
+    fs.mkdirSync(inside);
+    fs.writeFileSync(path.join(inside, 'last-build.log'), 'mine');
+    expect(await remove()).not.toContain('.small-inside-t3');
+    expect(read(inside, 'last-build.log')).toBe('mine');
+    expect(read(custom, 'interface/index.html')).toBe('the interface');
+  });
+
+  it('leaves a build in progress alone and names the folder', async (t) => {
+    const product = await begin(t);
+    const { inside, ready } = withInterface(product);
+    const lock = new DatabaseSync(path.join(inside, '.running'));
+    try {
+      lock.exec('BEGIN EXCLUSIVE');
+      const before = files(inside);
+      const said = await product.works(product.get('archive'), 'remove', '--yes', '--keep-nothing');
+      expect(said).toContain('~/.small-inside-t3');
+      expect(said).not.toContain('~/.small-inside-t3,');
+      expect(files(inside)).toEqual(before);
+      expect(read(ready, 'index.html')).toBe('the interface');
+    } finally {
+      lock.close();
+    }
+  });
+
+  it('names a failed deletion in the interface and still removes the rest of the app', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    const { inside, ready } = withInterface(product);
+    fs.chmodSync(ready, 0o555);
+    try {
+      const result = await product.run(folder, 'remove', '--yes', '--keep-nothing');
+      expect(result.code).toBe(1);
+      expect(result.out).toContain(`Small is removed, but this could not be deleted:\n  ${inside}\nThe system says:`);
+      expect(fs.existsSync(folder)).toBe(false);
+      expect(read(ready, 'index.html')).toBe('the interface');
+    } finally {
+      fs.chmodSync(ready, 0o755);
+    }
+  });
+
   it('leaves the interface in T3 alone and names only its own folder', async (t) => {
     const product = await begin(t, 'Linux');
     const inside = path.join(product.home, '.small-inside-t3');
@@ -431,8 +655,11 @@ describe('Removing', () => {
     await product.works(other, 'keep-running', 'install', '--name', 'my-second');
     await until(() => product.answers(), () => 'the other copy did not start');
 
+    const { ready } = withInterface(product);
     const removed = await product.works(folder, 'remove', '--yes');
     expect(removed).toContain(`Your settings stay, because Small in ${other} uses them.`);
+    expect(removed).toContain(`~/.small-inside-t3 stays for Small in ${other}.`);
+    expect(read(ready, 'index.html')).toBe('the interface');
     const [, back, kept] = /in the same folder and run: (sh .* --with (.*))\n/.exec(removed)!.map((words) => words.replace('~', product.home));
     expect(back).toBe(`${line(folder, 'start-over.sh --with')} ${kept}`);
     expect(kept!.endsWith(`/backups/${old}`)).toBe(true);
