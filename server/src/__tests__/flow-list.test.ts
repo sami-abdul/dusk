@@ -113,7 +113,8 @@ describe('the list a program writes', () => {
 it('accepts the documented example without omissions', async () => {
   const { readFile } = await import('node:fs/promises');
   const page = await readFile(new URL('../../../docs/flow.md', import.meta.url), 'utf8');
-  const example = JSON.parse(page.split('```json')[1].split('```')[0]);
+  const [settings, example] = page.split('```json').slice(1).map(block => JSON.parse(block.split('```')[0]));
+  expect(settings).toEqual({ flowFile: '~/plans/flow.json' });
   const result = read(example);
   expect(result.unreadCount).toBe(0);
   expect(result.list.points).toHaveLength(3);

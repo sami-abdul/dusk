@@ -159,7 +159,7 @@ it('returns every word and the file problem at the original deadline', async () 
   await tick(124_999);
   expect(server.snapshot()[0].state).toBe('going');
   await tick(1);
-  expect(server.snapshot()[0]).toMatchObject({ ...press, state: 'back', why: 'Nothing went out. ' + missing });
+  expect(server.snapshot()[0]).toMatchObject({ ...press, state: 'back', why: 'Nothing went out, because the newest list could not be read. ' + missing });
   expect(deliver).not.toHaveBeenCalled();
 });
 
@@ -182,7 +182,8 @@ it.each(['claim', 'dispatch'])('bounds a last file check at %s by the remaining 
   server.take(seen());
   await tick(5000);
   await tick(120_000);
-  expect(server.snapshot()[0]).toMatchObject({ ...press, state: 'back', why: 'Nothing went out. The file is not answering. Flow is still waiting for it.' });
+  expect(server.snapshot()[0]).toMatchObject({ ...press, state: 'back',
+    why: 'Nothing went out, because the newest list could not be read. The file is not answering. Flow is still waiting for it.' });
   stalled.resolve(undefined);
   await tick(1);
   expect(server.snapshot()[0].state).toBe('back');
@@ -194,7 +195,7 @@ it('keeps the warning and record when the file disappears after a possible send'
   await tick(5000);
   refresh.mockResolvedValue(missing);
   await tick(120_000);
-  expect(deliver).toHaveBeenCalledTimes(1);
+  expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ uncertain: true, thread: 'thread-2' }));
   expect(server.snapshot()[0]).toMatchObject({ ...press, state: 'back', why: UNCERTAIN, unsure: true });
   expect(server.store.db.prepare('SELECT 1 FROM dispatched_replies').get()).toBeDefined();
 });

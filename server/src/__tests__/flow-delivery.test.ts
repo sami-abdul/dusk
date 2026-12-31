@@ -135,8 +135,26 @@ it('does not use the last good file while the replacement is broken', async () =
   await tick(125_000);
   const problem = server.sync.flow!.health!.summary.split(' Flow still shows')[0];
   expect(problem).toContain('JSON');
-  expect(outcome()).toMatchObject({ state: 'back', words: press.words, why: 'Nothing went out. ' + problem });
+  expect(outcome()).toMatchObject({ state: 'back', words: press.words, why: 'Nothing went out, because the newest list could not be read. ' + problem });
   expect(send).not.toHaveBeenCalled();
+});
+
+it('can confirm a lost reply but cannot send again while the file is missing', async () => {
+  const send = await start();
+  vi.spyOn(server.environments, 'namesReplies').mockReturnValue(true);
+  send.mockResolvedValueOnce(lost);
+  await post(press);
+  await tick(5000);
+  fs.unlinkSync(path.join(dir, 'flow.json'));
+  await tick(3000);
+  expect(server.sync.flow!.health?.state).toBe('degraded');
+  expect(outcome().state).toBe('going');
+  expect(send).toHaveBeenCalledTimes(1);
+  history.state = 'found';
+  await tick(3000);
+  expect(outcome().state).toBe('sent');
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(server.store.listRecentAudit().filter(entry => entry.action === 'flow_answer')).toHaveLength(1);
 });
 
 it('does not start a keeper or send without a setting', async () => {

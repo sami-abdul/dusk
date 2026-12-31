@@ -436,11 +436,18 @@ export async function run({ report, rig, scene, out }) {
       const one = list.points[1].ask;
       const previous = { to: list.threads.design, expected: [...received] };
       const next = await rig.thread('laptop', { title: 'Paint the new shop', steps: [{ say: 'The new palette is ready.' }] });
-      const s = await read();
-      await page.card(card(s, one).id);
       const button = `[data-flow-ask="${one.id}"] [data-flow-answer="Blue"]:enabled`;
-      await cdp.waitFor(find(button), 'the next Blue answer', 15_000);
-      await sleep(850);
+      // Leave room for Undo before the next 30-second poll, even on a busy machine.
+      let s;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        s = await read();
+        const readAt = Date.now();
+        await page.card(card(s, one).id);
+        await cdp.waitFor(find(button), 'the next Blue answer', 15_000);
+        await sleep(850);
+        if (Date.now() - readAt <= 15_000) break;
+        check(attempt < 3, 'The card took over 15 seconds to open after each of three reads.');
+      }
       list.threads.design = next;
       prepare(one);
       write();

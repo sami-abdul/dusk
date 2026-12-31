@@ -11,7 +11,8 @@ import { closeMissingQuestion } from './cards.js';
 const LATE = 30_000;
 const STALL = 1_500;
 const RETRY = 3_000;
-const FILE_TIMEOUT = 'Nothing went out. ' + FLOW_FILE_WAITING;
+const UNREADABLE = 'Nothing went out, because the newest list could not be read. ';
+const FILE_TIMEOUT = UNREADABLE + FLOW_FILE_WAITING;
 const GIVE_UP = 120_000;
 const CHANGED = 'This has changed since you answered. Look at it again.';
 const LATE_WORDS = 'The answer waited too long. Nothing went out. Answer again when you are ready.';
@@ -203,11 +204,11 @@ export function createFlowAnswers({ store, list, refresh, changed, deliver }: De
       }
     }
     const until = row.until ?? Math.min(started, now) + GIVE_UP;
-    if (fileProblem) {
-      const why = uncertain ? UNCERTAIN : fileProblem;
+    // T3 may still confirm a lost reply. Each transport checks the file again before it can send.
+    if (fileProblem && !uncertain) {
       const due = Math.min(now + RETRY, until);
       db.prepare("UPDATE flow_answers SET state = 'going', owner = NULL, until = ?, due = ?, why = ? WHERE id = ?")
-        .run(until, due, why, id);
+        .run(until, due, fileProblem, id);
       schedule(id, due - now, due);
       return 'queued' as const;
     }
@@ -256,7 +257,7 @@ export function createFlowAnswers({ store, list, refresh, changed, deliver }: De
       checking = true;
       const problem = await refresh();
       checking = false;
-      return problem && 'Nothing went out. ' + problem;
+      return problem && UNREADABLE + problem;
     }
     let problem: string | undefined;
     try {
