@@ -230,7 +230,7 @@ export class T3HostAdapter {
   constructor(readonly host: Environment, private readonly config: RuntimeConfig,
     private readonly store: EnvironmentStore, private readonly event: (event?: StreamEvent) => void,
     /** The threads of this machine the inbox holds, each with its last row. */
-    private readonly held: () => ReadonlyMap<string, { row: ShellThread }> = () => new Map()) {
+    private readonly held: () => ReadonlyMap<string, { row: ShellThread; news?: number }> = () => new Map()) {
     const look = async (route: Route, signal: AbortSignal) => {
       const info = await describe(this.address(route), signal, host.id);
       this.described(info);
@@ -894,6 +894,15 @@ export class T3HostAdapter {
       return this.client;
     };
     return {
+      news: () => {
+        const spoke = this.spoke;
+        const thread = this.held().get(id);
+        if (!spoke || thread?.news === undefined || thread.row.deletedAt ||
+            !replyEligible(this.config, { ...thread.row, handoff: null })) return null;
+        const active = Boolean(thread.row.activeRunId);
+        if (active && !this.follows(id)) return null;
+        return { key: `${spoke.connection}/${thread.news}`, active };
+      },
       newest: async () => {
         const live = await client().newest(id);
         const { thread } = live;

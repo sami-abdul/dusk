@@ -13,7 +13,7 @@ import {
 afterEach(cleanUp);
 const usual = { ...CONVERSATION_BOUNDS };
 // Each look reads, unless a test is about how often that may be.
-beforeEach(() => { Object.assign(CONVERSATION_BOUNDS, { everyMs: 0 }); });
+beforeEach(() => { Object.assign(CONVERSATION_BOUNDS, { everyMs: 0, keepMs: 0 }); });
 afterEach(() => { Object.assign(CONVERSATION_BOUNDS, usual); });
 
 type Dusk = Awaited<ReturnType<typeof dusk>>;
@@ -386,6 +386,27 @@ describe('The conversation of a thread on another machine', () => {
     expect(news.messages.at(-1)!.text).toBe('There is more.');
     expect(t3.state.talk).toEqual(['newest', 'newest']);
     expect(performance.now() - from).toBeGreaterThanOrEqual(400);
+  });
+
+  it.each([true, false])('shares page reads until the followed thread changes, local %s', async (local) => {
+    Object.assign(CONVERSATION_BOUNDS, usual, { everyMs: 0, spacing: 0 });
+    const t3 = await anotherMachine();
+    const running = { status: 'running', activeRunId: 'run:launch:1', latestRunCompletedAt: null };
+    const { messages, runs } = hold(t3, 'launch', 1, 1, running);
+    Object.assign(runs[0], { status: 'running', completedAt: null });
+    const d = await dusk(t3, undefined, local ? { t3EnvironmentId: 'studio' } : {});
+    await d.shows('Launch the site');
+    const page = () => read(d, local ? 'launch' : '@studio/launch');
+    expect((await page()).messages).toHaveLength(2);
+    t3.live('launch', 'turn-item.updated', { type: 'command_execution', status: 'completed' });
+    t3.send(t3.updated({ ...t3.rows.get('launch')!, updatedAt: at(3), itemCount: 5 }));
+    await later();
+    expect((await page()).messages).toHaveLength(2);
+    expect(t3.state.talk.filter((kind) => kind === 'newest')).toHaveLength(1);
+    messages.pop();
+    t3.live('launch', 'message.removed', { id: part(1, 1) });
+    await vi.waitFor(async () => expect((await page()).messages).toHaveLength(1));
+    expect(t3.state.talk.filter((kind) => kind === 'newest')).toHaveLength(2);
   });
 
   it('looks once for all pages of a long run that works', async () => {

@@ -5478,7 +5478,7 @@ export async function createApp(opts?: {
     reply.header('Cache-Control', 'private, no-store');
     if (conversation) return { ok: true, threadId, ...conversation };
     const { messages, ...page } = await environments.conversation(threadId)
-      .page(limit, beforeIso ? { createdAt: beforeIso, id: beforeId ?? '' } : undefined);
+      .page(limit, beforeIso ? { createdAt: beforeIso, id: beforeId ?? '' } : undefined, receipts.at(-1)?.id);
     return { ok: true, threadId, messages: markOperatorMessages(messages, receipts.filter((r) => r.messageId)), ...page };
   });
 
