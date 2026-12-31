@@ -21,7 +21,8 @@ function Words({ text, bold, italic, struck, code }: Phrase) {
  * A text in Markdown as one line, for the places a whole message does not fit: queue rows, decision
  * asks, results of Search. It is read as `MarkdownText` reads it, so neither shows a mark.
  */
-export const InlineMarkdown = memo(function InlineMarkdown({ text, plainLinks = false }: { text: string; plainLinks?: boolean }) {
+export const InlineMarkdown = memo(function InlineMarkdown({ text, plainLinks = false, exact }: { text: string; plainLinks?: boolean; exact?: boolean }) {
+  if (exact) return text;
   const phrases = phrasesOf(text);
   const line: ReactNode[] = [];
   for (let from = 0, to: number; from < phrases.length; from = to) {

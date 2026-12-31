@@ -68,6 +68,7 @@ it.each<[FlowAnswerRequest, string, string]>([
   [{ ...press, ask: 'shop-ask' }, 'thread-2', 'shop-ask, Shop\nWhose address?\nBoth\nSend a copy.'],
   [{ ...press, ask: 'change' }, 'thread-2', 'change, new\nWhose address?\nBoth\nSend a copy.'],
   [standard, 'thread-1', 'fix\nRed?\nTry again'],
+  [{ id: 'letters', entry: 'other', words: 'Put a <br> and `two` [three' }, 'thread-1', 'other\nPut a <br> and `two` [three'],
   [{ id: 'typed', entry: 'other', words: 'Answer from Flow to another\n' + 'a'.repeat(10000) },
     'thread-1', 'other\nAnswer from Flow to another\n' + 'a'.repeat(10000)],
 ])('builds message %# from the question and the person’s words', async (request, thread, tail) => {

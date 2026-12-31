@@ -13,8 +13,8 @@ import { rowsOfCard, type CardRow } from '@/lib/urgency';
 export const asking = (card: InboxCard) => card.request?.ask ?? card;
 
 const nameOf = (card: InboxCard) => {
-  const raw = cardToastRef(card).cardTitle;
-  return raw ? plainWords(raw) : cardSource(card);
+  const { cardTitle: raw, exact } = cardToastRef(card);
+  return raw ? (exact ? raw : plainWords(raw)) : cardSource(card);
 };
 
 /**

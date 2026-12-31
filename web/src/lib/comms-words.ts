@@ -111,12 +111,14 @@ export function plainLine(text: string): string {
   return !media ? text : `${sender}${media.label}${media.caption && `: ${media.caption}`}`;
 }
 
-/** The first words of a text, for a sentence that has to say which one it means. */
-export function excerptOf(text: string, max = 90): string {
-  const line = plainWords(text);
-  const chars = Array.from(line);
-  return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : line;
+/** The start of a text, letter by letter as it was written, and never half of an emoji. */
+export function startOf(text: string, max: number): string {
+  const chars = Array.from(text);
+  return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : text;
 }
+
+/** The first words of a text, for a sentence that has to say which one it means. */
+export const excerptOf = (text: string, max = 90): string => startOf(plainWords(text), max);
 
 /** The facts that say who someone is. The others, such as your own address, mean nothing without their label. */
 const WHO = new Set(['Email', 'Phone', 'Who writes here']);

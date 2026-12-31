@@ -1,3 +1,4 @@
+import { isFlowCard } from '@dusk/shared/flow';
 import { plainWords } from '@dusk/shared/markdown';
 import { capital } from '@/lib/comms-words';
 import type { InboxCard } from '@/lib/types';
@@ -108,8 +109,11 @@ export function closedReason(note: string | null): string | null {
 const ownWords = (note: string) => note.replace(/^(?:min|max) lane\n\n/, '').replace(/(?:^|\n\n)Attached files:\n[\s\S]*$/, '');
 
 /** How a card came to be in Closed, in a few words for its row. Null after a plain Done, as most of them are. */
-export function howClosed({ status, resolutionNote: note }: Pick<InboxCard, 'status' | 'resolutionNote'>): string | null {
+export function howClosed(card: Pick<InboxCard, 'status' | 'resolutionNote'> & Partial<Pick<InboxCard, 'metadata'>>): string | null {
+  const { status, resolutionNote: note } = card;
   if (status === 'hidden') return note === 'suppressed_by_rule' ? 'Hidden by a rule' : 'Hidden';
+  // An answer of the list, letter by letter
+  if (note && isFlowCard(card)) return `“${note}”`;
   const reason = closedReason(note);
   if (!note || !reason) return null;
   if (isCode(note) || note.startsWith('default: ') || note.startsWith(BY_AGENT)) return capital(reason);
