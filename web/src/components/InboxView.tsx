@@ -41,7 +41,7 @@ import { closedRowHere, isPutAway, moveCards } from '@/lib/card-moves';
 import { linkedCard } from '@/lib/card-request';
 import { cardHeadline } from '@/lib/card-kinds';
 import { cardText } from '@/lib/card-search';
-import { cardToastRef } from '@/lib/cardToast';
+import { aboutCard } from '@/components/maintenance/TellAgent';
 import {
   peekChunkReloadCardId,
   persistChunkReloadCardId,
@@ -740,8 +740,7 @@ export function InboxView({
   }, [cardOnScreenId]);
   useEffect(() => () => setActiveChunkRecoveryCardId(null), []);
   // What is written to the maintenance agent meanwhile is about this card.
-  const cardName = cardOnScreenId && activeCard ? cardToastRef(activeCard).cardTitle ?? activeCard.title : null;
-  useEffect(() => showsNow(cardOnScreenId && cardName ? { kind: 'card', id: cardOnScreenId, name: cardName } : null), [cardOnScreenId, cardName]);
+  useEffect(() => showsNow(cardOnScreenId && activeCard ? aboutCard(activeCard) : null), [cardOnScreenId, activeCard]);
   useEffect(() => () => showsNow(null), []);
 
   // An alert closes by itself, also while it is read. Another card then stands in its place, so a word says why.

@@ -69,7 +69,8 @@ export function ActivityDrawer({
 }) {
   const entries = snapshot.recentAudit;
   /** What stands in the list of Flow is shown letter by letter. */
-  const isOfFlow = ({ action, targetId }: AuditEntry) => action === 'flow_answer' || snapshot.cards.some((card) => card.id === targetId && isFlowCard(card));
+  const isOfFlow = ({ action, targetType, targetId }: AuditEntry) =>
+    action === 'flow_answer' || (targetType === 'card' && snapshot.cards.some((card) => card.id === targetId && isFlowCard(card)));
   const [undoingIds, setUndoingIds] = useState<ReadonlySet<string>>(() => new Set());
   /** What shows the target of an entry, or null when that is gone. An entry about several cards names the first alone. */
   const opens = ({ action, targetType, targetId }: AuditEntry) => {
@@ -165,6 +166,7 @@ export function ActivityDrawer({
                   {entries.map((entry) => {
                     const Icon = iconForAction(entry.action);
                     const more = moreAbout(entry);
+                    const exact = isOfFlow(entry);
                     const select = opens(entry);
                     const showUndo = canUndoEntry(entry);
                     const undoing = undoingIds.has(entry.targetId);
@@ -190,11 +192,11 @@ export function ActivityDrawer({
                           </span>
                           <span className="min-w-0 flex-1">
                             <span className="line-clamp-2 text-[13px] leading-[18px] font-medium break-words text-[var(--ink)]">
-                              <InlineMarkdown plainLinks exact={isOfFlow(entry)} text={entry.summary} />
+                              <InlineMarkdown plainLinks exact={exact} text={entry.summary} />
                             </span>
                             {more && (
                               <span className="mt-0.5 line-clamp-2 text-xs break-words text-[var(--ink-secondary)]">
-                                <InlineMarkdown plainLinks text={more} />
+                                <InlineMarkdown plainLinks exact={exact} text={more} />
                               </span>
                             )}
                             <span className="mt-1 block text-xs tabular-nums text-[var(--ink-tertiary)]">
@@ -209,7 +211,7 @@ export function ActivityDrawer({
                             variant="ghost"
                             size="compact"
                             leadingIcon={Undo2}
-                            aria-label={`Undo: ${plainWords(entry.summary)}`}
+                            aria-label={`Undo: ${exact ? entry.summary : plainWords(entry.summary)}`}
                             className="mt-2.5 mr-2.5 shrink-0"
                             onClick={() => {
                               onClose();

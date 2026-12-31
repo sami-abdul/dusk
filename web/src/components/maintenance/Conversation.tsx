@@ -49,7 +49,7 @@ function AboutTag({ about }: { about: MaintenanceAbout }) {
     <p data-maintenance-was-about={about.kind} className="mt-1.5 flex items-center gap-1.5 text-[11.5px] leading-[16px] text-[var(--ink-secondary)]">
       <Icon className="size-3 shrink-0" strokeWidth={1.8} aria-hidden />
       <span className="sr-only">{`About ${ABOUT_KIND[about.kind]} `}</span>
-      <span className="min-w-0 truncate"><InlineMarkdown plainLinks text={about.name} /></span>
+      <span className="min-w-0 truncate"><InlineMarkdown plainLinks exact={about.exact} text={about.name} /></span>
     </p>
   );
 }

@@ -7,7 +7,10 @@ import type { InboxCard, MaintenanceAbout } from '@/lib/types';
 import { TELL_AGENT } from './maintenance-words';
 
 /** A card as the chat calls it: under the name that notices give it. */
-export const aboutCard = (card: InboxCard): MaintenanceAbout => ({ kind: 'card', id: card.id, name: cardToastRef(card).cardTitle ?? card.title });
+export function aboutCard(card: InboxCard): MaintenanceAbout {
+  const { cardTitle, exact } = cardToastRef(card);
+  return { kind: 'card', id: card.id, name: cardTitle ?? card.title, ...(exact && { exact }) };
+}
 
 /** "Tell the maintenance agent" at the head of a card on a computer. It opens the chat with the card in its box. */
 export function TellAgent({ card }: { card: InboxCard }) {

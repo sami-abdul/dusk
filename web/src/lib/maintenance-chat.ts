@@ -170,7 +170,7 @@ export const toggleChat = (): void => (now().open ? closeChat() : openChat());
 /** The page says what is open on it, or null. */
 export function showsNow(about: MaintenanceAbout | null): void {
   const { shown } = now();
-  if (sameAbout(shown, about) && shown?.name === about?.name) return;
+  if (sameAbout(shown, about) && shown?.name === about?.name && shown?.exact === about?.exact) return;
   set({ shown: about, ...(!sameAbout(shown, about) && { dropped: null }) });
 }
 

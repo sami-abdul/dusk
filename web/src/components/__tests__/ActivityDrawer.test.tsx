@@ -23,7 +23,7 @@ const show = (
   onUndoComms: opts.onUndoComms,
   snapshot: {
     recentAudit,
-    cards: [{ id: 'card-1' }],
+    cards: [{ id: 'card-1', metadata: {} }, { id: 'flow-card', metadata: { flowAsk: 'parcel' } }],
     comms: opts.comms ?? [{ id: 'comms-1' }],
   } as DashboardSnapshot,
 }));
@@ -69,6 +69,13 @@ it('names a question of Flow letter by letter, and reads the marks in all other 
   const markup = (await show([entry('a', { action: 'flow_answer', targetType: 'thread', summary }), entry('b', { summary: 'Done: Take `two`' })])).markup();
   expect(markup).toContain('Answered in Flow: Put a &lt;br&gt; and `two`?');
   expect(markup).not.toContain('Take `two`');
+});
+
+it('keeps the marks on a Flow card in the detail and the Undo label too', async () => {
+  const drawer = await show([entry('a', { targetId: 'flow-card', summary: 'Put `two` <labels>', detail: 'Use `one`', closed: closed('flow-card') })]);
+  expect(drawer.markup()).toContain('Put `two` &lt;labels&gt;');
+  expect(drawer.markup()).toContain('Use `one`');
+  expect(buttons(drawer).map(({ props }) => props['aria-label'])).toContain('Undo: Put `two` <labels>');
 });
 
 it('takes back what closed by itself, and still opens the card', async () => {
