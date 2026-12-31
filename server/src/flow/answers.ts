@@ -257,7 +257,6 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
         clearInterval(renew);
         active.delete(id);
       });
-    if (stopped && outcome !== 'sent') return;
     store.transaction(() => {
       const row = get(id);
       if (row?.owner !== job.owner) return;
@@ -269,12 +268,13 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
         db.prepare("UPDATE flow_answers SET state = 'sent', owner = NULL WHERE id = ?").run(id);
         store.recordAudit({ action: 'flow_answer', targetType: 'thread', targetId: job.thread,
           summary: job.summary, detail: null });
-      } else if (result.retry && Date.now() < job.until) {
-        const due = Math.min(job.until, Date.now() + RETRY);
-        // Keep the dispatch identity, but a crash during the next check must not revive a failed send.
+      } else if (stopped || (result.retry && Date.now() < job.until)) {
+        // Keep the dispatch identity but clear a definite failure, even on the way out.
         if (result.why !== UNCERTAIN) {
           db.prepare('UPDATE dispatched_replies SET reply_id = NULL, message_id = NULL WHERE id = ?').run(job.record);
         }
+        if (stopped) return;
+        const due = Math.min(job.until, Date.now() + RETRY);
         db.prepare('UPDATE flow_answers SET due = ?, owner = NULL, why = ? WHERE id = ?').run(due, result.why, id);
         schedule(id, due - Date.now(), due);
       } else back(row, result.why);

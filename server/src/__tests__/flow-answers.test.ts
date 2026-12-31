@@ -582,3 +582,27 @@ it.each([false, true])('stops during a check and records only a confirmed send, 
   expect(restarted.snapshot()[0].state).toBe('sent');
   expect(deliver).toHaveBeenCalledTimes(sent ? 1 : 2);
 });
+
+it.each([false, true])('clears only definite failures during shutdown, first try uncertain %s', async uncertain => {
+  const first = Promise.withResolvers<Delivery>();
+  const sent: string[] = [];
+  deliver.mockImplementationOnce(job => {
+    server.store.repeatDispatchedReply(job.record, 'first', null);
+    return first.promise;
+  }).mockImplementation(async job => {
+    if (job.uncertain) return { why: UNCERTAIN, retry: true };
+    sent.push(job.words);
+    return 'sent';
+  });
+  server.take(press);
+  await tick(5000);
+  server.stop();
+  first.resolve({ why: uncertain ? UNCERTAIN : 'T3 was shutting down.', retry: true });
+  await server.settled();
+  expect(server.snapshot()[0].state).toBe('going');
+  const restarted = another();
+  await tick(6000);
+  expect(deliver.mock.calls[1][0].uncertain).toBe(uncertain);
+  expect(sent).toEqual(uncertain ? [] : ['Answer from Flow to address, one (3.2)\nWhose address?\nBoth\nSend a copy.']);
+  expect(restarted.snapshot()[0].state).toBe(uncertain ? 'going' : 'sent');
+});
