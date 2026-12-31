@@ -34,7 +34,11 @@ export class FlowThreads {
     return added;
   }
 
-  quiet(id: string, at: number): boolean { return at <= (this.named.get(id) ?? -Infinity); }
+  /** Only what would have stayed out without the list. A day still to come can alert on its day. */
+  quietPast(id: string, asked: number, otherwiseFrom: number) {
+    const until = this.named.get(id);
+    return until && asked <= until && asked < otherwiseFrom ? { flowQuietUntil: until } : undefined;
+  }
 
   get size(): number { return this.named.size; }
   ids(): Iterable<string> { return this.named.keys(); }

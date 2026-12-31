@@ -1,5 +1,6 @@
 import { unlinkSync, writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { pushKey } from '../services/push.js';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { anotherMachine, at, cleanUp, cleanup, database, dusk, later, listed, NEEDS, ownHistory, pair, said, signUp } from './fixtures/linked-machine.js';
 
@@ -284,4 +285,79 @@ it('picks up every thread in the first list and nothing from a broken replacemen
   await later();
   expect(open(d)).toEqual(['other', 'shop']);
   expect(d.alerts).toEqual([]);
+});
+
+describe.each(['history', 'link'])('first list alerts via %s', (way) => {
+  const setup = async () => {
+    const history = way === 'history' ? ownHistory() : null;
+    const link = way === 'link' ? await anotherMachine() : null;
+    const db = signUp(database());
+    const earlier = at(-6 * 1440);
+    if (link) pair(db, { local: link }, earlier);
+    const hold = (...args: Parameters<NonNullable<typeof history>['hold']>) => {
+      history?.hold(...args);
+      link?.hold(args[0], [...args[1]]);
+    };
+    const boot = async (night = false) => {
+      const d = await dusk(null, db, { ...history?.config, t3EnvironmentId: 'studio', flowFile: db + '.json',
+        quietHours: { enabled: night, start: '00:00', end: '24:00', timezone: 'UTC' } });
+      d.store.db.prepare('UPDATE push_subscriptions SET created_at = ?').run(earlier);
+      return d;
+    };
+    return { hold, boot, history, link };
+  };
+
+  it('keeps alerts for the person’s own questions and T3 requests through quiet hours', async () => {
+    const { hold, boot, history, link } = await setup();
+    hold(listed('mine', 'Mine'), [said('paint', 'assistant', NEEDS('Choose the paint'), 1)]);
+    for (const id of ['form', 'approval']) {
+      const { row, messages } = byAgent(id, 'I am working on it.');
+      hold(row, messages);
+      if (id === 'form') {
+        history?.ask(id, 'size', 'Which size?', ['Small']);
+        link?.asks(row, [{ id: 'size', header: 'Size', question: 'Which size?', options: [{ label: 'Small' }] }]);
+      } else {
+        history?.asksLeave(id, 'allow');
+        link?.asksLeave(row);
+      }
+    }
+    const d = await boot(true);
+    if (link) await d.shows('Mine');
+    await d.sync.syncNow();
+    await check(d, 'mine', 'approval', 'form');
+    name(d, 'mine', 'approval', 'form', 'offline');
+    await later();
+    expect(d.alerts).toEqual([]);
+    await d.close();
+    hold(listed('offline', 'Offline'), [said('table', 'assistant', NEEDS('Choose the table'), 2)]);
+    const again = await boot();
+    await again.sync.syncNow();
+    await check(again, 'mine', 'approval', 'form', 'offline');
+    await again.sync.syncNow();
+    await vi.waitFor(() => expect(again.store.listCards('open').every(card => again.store.hasPushBeenSent(pushKey(card)))).toBe(true));
+    expect(again.alerts.length).toBeGreaterThan(0);
+  });
+
+  it('keeps a missed day quiet and still alerts on a later day', async () => {
+    const { hold, boot } = await setup();
+    const day = (offset: number) => at(offset * 1440).slice(0, 10);
+    for (const [id, offset] of [['missed', -1], ['future', 2]] as const) {
+      const { row, messages } = byAgent(id, NEEDS('Choose the paint by ' + day(offset) + '.'), -4 * 1440);
+      hold({ ...row, latestRunStartedAt: at(-4 * 1440 - 1), latestRunCompletedAt: at(-4 * 1440) }, messages);
+    }
+    const seed = await boot();
+    seed.store.setMeta('alerts_on_its_day_since', at(-5 * 1440));
+    await seed.close();
+    const d = await boot();
+    name(d, 'missed', 'future');
+    await check(d, 'missed', 'future');
+    await d.sync.syncNow();
+    await later();
+    expect(d.alerts).toEqual([]);
+    cleanup.push(() => { vi.useRealTimers(); });
+    vi.setSystemTime(new Date(day(2) + 'T16:00:00Z'));
+    await d.sync.syncNow();
+    const future = d.store.listCards('open').find(c => c.threadId === 'future')!;
+    await vi.waitFor(() => expect(d.alerts).toEqual([future.id]));
+  });
 });

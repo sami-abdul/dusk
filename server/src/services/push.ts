@@ -453,7 +453,10 @@ export class PushService {
    * where it was seen to wait for it, so that none tells of its day that told of itself the same day.
    */
   private newsOf(card: InboxCard, nowDate: Date): News | null {
-    return this.newsOfCard(card, nowDate) ?? this.newsOfLaterDay(card, nowDate);
+    const news = this.newsOfCard(card, nowDate) ?? this.newsOfLaterDay(card, nowDate);
+    // Use the time of the alert, including that of a day missed while the inbox was away.
+    const until = card.metadata?.flowQuietUntil;
+    return news && typeof until === 'number' && Date.parse(news.askCreatedAt) <= until ? null : news;
   }
 
   /** A card that told of what it asks first can ask something else for a later day. That tells of itself on its day, by its own words. */
@@ -506,7 +509,6 @@ export class PushService {
       if (!day.isLate) return null;
     }
     if (isKnownSince(card, asked) || this.isFoundLate(card)) return null;
-    if (card.threadId && this.config.flowThreads?.quiet(card.threadId, asked)) return null;
     // One that tells of itself because its day would be too late says nothing more on that day.
     return asks.some(isTaken) ? null : { ...card, keys: day?.isLate ? [...asks, ...days] : asks };
   }

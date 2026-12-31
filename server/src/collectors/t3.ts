@@ -9382,6 +9382,8 @@ async function readT3History(
           activeModel,
           lane,
           closingState: entry.block.state,
+          ...(typeof th.own_since === 'string' && flow?.quietPast(th.thread_id, Date.parse(askMsg.created_at),
+            Math.min(Date.parse(th.own_since) || Infinity, Date.parse(answeredThreads.get(th.thread_id) ?? '') || Infinity))),
           // Tells a report that a run repeats from the same words of a later run.
           ...(entry.block.state === 'FAILED' && askMsg.run_id && { runId: askMsg.run_id }),
           openPrCount: openPrs.length,
