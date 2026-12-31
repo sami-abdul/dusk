@@ -19,4 +19,6 @@
 }
 /* Under the head of a conversation */
 .t3-notices-low { --notice-top: calc(var(--t3-row) + 158px); }
+/* On Flow they stand beside the panel, whose question they are about */
+.t3-notices-panel { --beside: clamp(420px, 30.5vw, 560px); width: 330px !important; }
 @media (min-width: 900px) { .t3-notices-beside { --beside: 400px; } }

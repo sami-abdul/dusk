@@ -4,7 +4,7 @@ import { approvalOf } from '@dusk/shared/t3-approvals';
 import type { ToastOptions } from '@ui-sdk/react/toast';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { cardHeadline } from './card-kinds';
-import { isFinishedCard } from './finished-card';
+import { isStandIn } from './finished-card';
 import type { InboxCard } from './types';
 
 /**
@@ -58,8 +58,8 @@ export function buildCardToastOptions(
   options: CardToastOptions
 ): ToastOptions<ReactNode> {
   const { cardId, cardTitle, data, ...rest } = options;
-  // Nothing opens under the ID of the card that stands for finished work
-  const trimmedId = isFinishedCard(cardId) ? '' : cardId.trim();
+  // Nothing opens under the ID of a card that stands for finished work or for a question of Flow
+  const trimmedId = isStandIn(cardId) ? '' : cardId.trim();
   const trimmedTitle = cardTitle?.trim() || undefined;
   return {
     ...rest,

@@ -453,6 +453,7 @@ export class PushService {
    * where it was seen to wait for it, so that none tells of its day that told of itself the same day.
    */
   private newsOf(card: InboxCard, nowDate: Date): News | null {
+    if (card.metadata?.flowAsk && !card.metadata.flowNotice) return null;
     const news = this.newsOfCard(card, nowDate);
     // Use the time of the alert, including that of a day missed while the inbox was away.
     const until = card.metadata?.flowQuietUntil;
@@ -591,7 +592,8 @@ export class PushService {
   toldWith(): (card: InboxCard) => string | null {
     const grouped = new Set(this.grouped());
     // By its ID, since two machines can have one name.
-    return (card) => (grouped.has(card.id) && linkedSource(card)?.environmentId) || null;
+    return (card) => typeof card.metadata?.flowNotice === 'string' ? card.metadata.flowNotice :
+      (grouped.has(card.id) && linkedSource(card)?.environmentId) || null;
   }
 
   /**
@@ -728,6 +730,7 @@ export class PushService {
     const words = alertWords(card);
     const [title, body] =
       cards.length > 1 && card.day ? [`${cards.length} cards need you ${neededTogether(cards, Date.now(), zone)}`.trimEnd(), [...names, ...(cards.length > NAMED ? [`and ${cards.length - NAMED} more`] : [])].join('\n')]
+      : cards.length > 1 && card.metadata.flowAsk ? [`${cards.length} questions in Flow`, lineOf(words.body, 180)]
       : cards.length > 1 ? [`${linkedSource(card)?.environmentName}: ${cards.length} cards need you`, lineOf(words.title, 180)]
       : [words.title, lineOf(card.day ? `${neededWords(card, Date.now(), zone)}. ${words.body}` : words.body, 180)];
     return JSON.stringify({

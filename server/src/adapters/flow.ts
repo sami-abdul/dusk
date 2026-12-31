@@ -38,6 +38,7 @@ export class FlowFile {
   private timer?: NodeJS.Timeout;
   private slow?: NodeJS.Timeout;
   private repeat = false;
+  private retryChange = false;
   private closed = false;
   private reading?: Promise<void>;
   private key?: string;
@@ -45,6 +46,8 @@ export class FlowFile {
   private made?: string;
   private readonly guarded;
   health?: HealthCheck;
+  /** A slow folder can have a health warning before the first reading has finished. */
+  hasRead = false;
 
   constructor(path: string, private readonly changed: () => void,
     openFile = () => open(path, constants.O_RDONLY | constants.O_NONBLOCK), private readonly platform = process.platform) {
@@ -54,7 +57,7 @@ export class FlowFile {
         this.failure(error);
         throw error;
       });
-      this.slow = setTimeout(() => this.report('The file is not answering. Flow is still waiting for it.'), 10_000);
+      this.slow = setTimeout(() => this.report('The file is not answering. Flow is still waiting for it.', 'waiting'), 10_000);
       this.reading = this.read(file).catch(error => this.failure(error)).finally(() => {
         clearTimeout(this.slow);
         this.reading = undefined;
@@ -81,9 +84,10 @@ export class FlowFile {
 
   private async poll() {
     if (this.reading) return;
+    if (this.retryChange) void this.notify();
     const result = await this.guarded();
     if (result === 'asking') this.report(this.platform === 'darwin'
-      ? `macOS is asking whether ${BRAND.name} may read this folder.` : 'Waiting for the folder to open.');
+      ? `macOS is asking whether ${BRAND.name} may read this folder.` : 'Waiting for the folder to open.', 'waiting');
     if (this.reading) await this.reading;
     else this.next();
   }
@@ -123,7 +127,7 @@ export class FlowFile {
         this.good = result;
         this.made = result.reading.list.made;
       } else this.made = result.made;
-      this.report(undefined, before?.rev !== this.state?.rev || before?.made !== this.made);
+      this.report(undefined, before?.rev !== this.state?.rev || before?.made !== this.made ? 'revised' : undefined);
     } finally {
       await file.close();
     }
@@ -137,18 +141,29 @@ export class FlowFile {
     else this.report('Flow could not read the file. Check the file and its permissions.');
   }
 
-  private report(problem?: string, revised = false) {
+  private report(problem?: string, change?: 'revised' | 'waiting') {
     if (this.closed) return;
+    if (change !== 'waiting') this.hasRead = true;
     if (problem) this.key = undefined;
     const summary = problem
       ? problem + (this.made ? ` Flow still shows the list written ${written(this.made)}.` : '')
       : `Read the list written ${written(this.made!)}.`;
-    if (!revised && this.health?.summary === summary) return;
+    if (change !== 'revised' && this.health?.summary === summary) return;
     const now = new Date().toISOString();
     this.health = {
       id: 'flow', category: 'host', name: 'Flow', state: problem ? 'degraded' : 'ok', summary,
       detail: null, repairHint: null, lastCheckedAt: now, lastSuccessAt: problem ? this.health?.lastSuccessAt ?? null : now,
     };
-    this.changed();
+    void this.notify();
+  }
+
+  // Saving the names can fail even when the file was fine. Retry without needing a new revision.
+  private async notify() {
+    this.retryChange = false;
+    try {
+      await this.changed();
+    } catch {
+      this.retryChange = true;
+    }
   }
 }

@@ -123,9 +123,13 @@ export interface PromptComposerHandle {
   focus: () => void;
 }
 
+/** What the field needs of a reply. */
+export type ComposerReply = Pick<CardReplyState, 'place' | 'note' | 'setNote' | 'hasNote' | 'open' | 'maxChars' | 'submit' | 'files' | 'uploads' | 'setFiles' | 'addFiles'
+  | 'retryUpload' | 'askChangedLine' | 'lane' | 'setLane' | 'history'>;
+
 export interface PromptComposerProps {
   card: CardRow;
-  reply: CardReplyState;
+  reply: ComposerReply;
   snapshot: DashboardSnapshot;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
   /** False while another surface owns the keyboard (batch select, the palette). */
@@ -133,6 +137,8 @@ export interface PromptComposerProps {
   placeholder?: string;
   /** What the field is called for somebody who cannot see it. */
   label?: string;
+  /** It takes no files. */
+  wordsOnly?: boolean;
   providerCatalog?: ProviderCatalogEntry[];
   onRefreshCatalog?: (force?: boolean) => void;
   onOpenHealth?: () => void;
@@ -156,6 +162,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     keysEnabled,
     placeholder,
     label = 'Reply',
+    wordsOnly = false,
     providerCatalog = [],
     onRefreshCatalog,
     onOpenHealth,
@@ -182,13 +189,15 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
   /** The name of the other computer that the answer goes to, or null. Files that are there already can still be taken out. */
   const elsewhere = start ? (reply.files.length ? null : start.elsewhere) : source && !source.thisDevice ? source.environmentName : null;
 
+  const noFiles = wordsOnly || elsewhere !== null;
   /** An agent is told where a file lies on its own computer, so only one on this computer can take files. */
   const refuseFiles = useCallback(
-    () => cardToast.info('Files stay on this computer', { ...toastLink, description: `Send your ${start ? 'words' : 'answer'} to ${elsewhere} without them.` }),
-    [elsewhere, toastLink, start]
+    () => (wordsOnly ? cardToast.info('An answer here takes no files', toastLink)
+      : cardToast.info('Files stay on this computer', { ...toastLink, description: `Send your ${start ? 'words' : 'answer'} to ${elsewhere} without them.` })),
+    [elsewhere, toastLink, start, wordsOnly]
   );
   // The browser opens a dropped file that nobody takes, in place of this page.
-  const refuseDrop = elsewhere && {
+  const refuseDrop = noFiles && {
     onDragOver: (event: DragEvent) => {
       if (event.dataTransfer.types.includes('Files')) event.preventDefault();
     },
@@ -365,7 +374,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
       );
       if (plainText && plainText.trim().length > 0 && allSyntheticImages) return;
       event.preventDefault();
-      if (elsewhere) return void refuseFiles();
+      if (noFiles) return void refuseFiles();
       const stamp = Date.now();
       reply.addFiles(
         pastedFiles.map((file, i) => {
@@ -381,7 +390,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         })
       );
     },
-    [reply, elsewhere, refuseFiles]
+    [reply, noFiles, refuseFiles]
   );
 
   // The plan and the lane of a paired machine's thread are set in its own T3.
@@ -584,8 +593,8 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         minRows={1}
         maxRows={6}
         sendLabel="Send reply"
-        files={elsewhere ? undefined : reply.files}
-        onFilesChange={elsewhere ? undefined : reply.setFiles}
+        files={noFiles ? undefined : reply.files}
+        onFilesChange={noFiles ? undefined : reply.setFiles}
         accept=""
         maxFiles={100}
         filePreviewSize={64}
@@ -601,7 +610,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
           <TooltipGroup>
             {/* A finger's buttons bring their own room, so the names in the pills get the rest. */}
             <span className="flex min-w-0 items-center gap-1 pointer-coarse:-ml-2 pointer-coarse:gap-0">
-              {!elsewhere && (
+              {!noFiles && (
                 <Tooltip content="Attach files">
                   <Button
                     type="button"

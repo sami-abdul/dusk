@@ -11,6 +11,10 @@ export const FINISHED_CARDS = 'finished:';
 /** It is named after the conversation, so that what was typed is still there when the agent finishes something newer in it. */
 export const finishedCardId = ({ threadId }: Pick<FinishedWork, 'threadId'>) => FINISHED_CARDS + threadId;
 export const isFinishedCard = (cardId: string) => cardId.startsWith(FINISHED_CARDS);
+/** How the ID begins under which the words for a question of Flow are kept. That one stands in no list either. */
+export const FLOW_CARDS = 'flow:';
+/** Whether a card of this ID stands for something else and opens nowhere as a card. */
+export const isStandIn = (cardId: string) => isFinishedCard(cardId) || cardId.startsWith(FLOW_CARDS);
 
 /** The name of what is finished in a sentence, which has a full stop of its own. */
 export const quoted = (what: string) => `“${what.trim().replace(/\.+$/, '')}”`;

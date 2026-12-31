@@ -14,6 +14,9 @@
  */
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { BRAND, brandPageTitle } from '../packages/shared/dist/brand.js';
 import { dashboardSnapshotSchema, healthResponseSchema } from '../packages/shared/dist/schemas.js';
 import { answersFor, questionsMark, readQuestions, toldAnswers } from '../packages/shared/dist/t3-asks.js';
@@ -2513,6 +2516,384 @@ async function main() {
         equal(visible, labels, `each answer fits at ${viewport.width}px`);
       }
     });
+
+    await section('without a list there is no Flow', async () => {
+      await cdp.setViewport({ width: 390, height: 844, mobile: true });
+      await browser.navigate(`${synthetic.baseUrl}/?view=flow`);
+      await until(`document.querySelectorAll('[data-queue-row]').length > 0`, 'the link leads to Needs you');
+      equal(await js(`[...document.querySelectorAll('[data-nav]')].filter((n) => n.getClientRects().length > 0).map((n) => n.dataset.nav).join()`),
+        'inbox,workstreams,comms,health,settings', 'the bar of a phone has its five places');
+      // The other pages are loaded ahead by then
+      await until(`performance.getEntriesByType('resource').some(({ name }) => /CommsView/.test(name))`, 'the other pages came ahead');
+      equal(await js(`performance.getEntriesByType('resource').filter(({ name }) => /api.flow|assets.(flow-|Flow)/.test(name)).map(({ name }) => name)`), [], 'nothing of Flow is asked for');
+    });
+
+    // A second made-up computer, whose Dusk reads the list of a made-up shop
+    const { flowShop } = await import('../packages/shared/src/__tests__/fixtures/flow-shop.ts');
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'dusk-flow-'));
+    const file = path.join(folder, 'flow.json');
+    /** The steps have the longest names that a list may bring. */
+    const writeList = (change = (list) => list) => fs.writeFileSync(file, JSON.stringify({ version: 1, ...change(flowShop(Date.now())), threads: { lead: 'thread-e2e-1', store: 'thread-e2e-2' } })
+      .replaceAll('"Live"', '"Live and seen to work"'));
+    writeList();
+    const shop = await bootSyntheticApp({ flowFile: file });
+    try {
+      const row = (id) => `[data-flow-entry="entry:${id}"]`;
+      const field = '[data-flow-dock] textarea';
+      const boxHas = (words) => `document.querySelector(${q(field)})?.value === ${q(words)}`;
+      const answers = () => requestsTo('/api/flow/answers').map(({ body }) => body);
+      /** A new list from the program. */
+      const bring = async (change) => {
+        writeList(change);
+        await shop.sync.flow.start(false);
+      };
+      /** One point of the list, changed or gone. */
+      const withPoint = (id, change) => (list) => ({ ...list, points: list.points.flatMap((point) => (point.id === id ? change(point) ?? [] : point)) });
+      const flowAt = async (viewport) => {
+        await cdp.setViewport(viewport);
+        await browser.navigate(`${shop.baseUrl}/?view=flow`);
+        await until(`Boolean(document.querySelector('[data-flow-scroll]'))`, 'the page of Flow');
+      };
+      const openStuck = async (part) => {
+        await cdp.click(`[data-flow-line="part:${part}"] [data-state="stuck"]`, `what is stuck in ${part}`);
+        await until(`document.querySelectorAll('[data-flow-line="part:${part}"] [data-flow-entry]').length > 0`, 'its rows');
+      };
+      const openAsked = async () => {
+        await openStuck('cart');
+        await cdp.click(row('cart-12'), 'the point with a question');
+        await until(`Boolean(document.querySelector('[data-flow-card="cart-12"] [data-flow-answer="Both"]'))`, 'its card with the answers');
+      };
+      /** What stands at the top for answers and words whose question is not asked any more. */
+      const line = '[data-flow-left]';
+      const lineInEachView = async (says) => {
+        for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844, mobile: true }]) {
+          await flowAt(viewport);
+          for (const view of ['Master documents', 'Planned to live', 'Open changes']) {
+            await cdp.selectTab(view, '[data-flow-page]');
+            await until(`document.querySelector('[data-flow-page] [role="tab"][aria-selected="true"]')?.textContent.includes(${q(view)}) && document.querySelector(${q(line)})?.innerText.startsWith(${q(says)})`, `the line in ${view} at ${viewport.width}px`);
+          }
+          await noOverflow(`the line at ${viewport.width}px`);
+        }
+      };
+      /** A card takes no press in its first moment, because that may be the second one of a double click. */
+      const answer = async (label) => {
+        await sleep(800);
+        await cdp.click(`[data-flow-answer="${label}"]`, `the answer ${label}`);
+      };
+
+      await section('Flow shows the list, and keeps what is open and typed when a new one comes', async () => {
+        await flowAt({ width: 1440, height: 900 });
+        check((await text('.flow-says')).startsWith('11 points are stuck.'), 'the page says what is stuck');
+        equal(await count(line), 0, 'and has no line for answers or words that are left over');
+        await openAsked();
+        await cdp.click(field, 'the field');
+        await focusOn(field);
+        await cdp.send('Input.insertText', { text: 'Send a copy.' });
+        await until(boxHas('Send a copy.'), 'the words are in the field');
+        await bring(withPoint('cart-17', (point) => ({ ...point, title: 'A cart is kept for a month' })));
+        await until(`document.querySelector(${q(row('cart-17'))})?.innerText.includes('for a month')`, 'the new list is on the page');
+        check(await js(`Boolean(document.querySelector('[data-flow-card="cart-12"]')) && ${boxHas('Send a copy.')}`), 'the card is open with the words');
+        equal(await js(`document.activeElement === document.querySelector(${q(field)})`), true, 'the keyboard is where it was');
+      });
+
+      await section('an answer from Flow goes out once, and Undo takes it back', async () => {
+        await answer('Both');
+        await until(`document.querySelector(${q(row('cart-12'))})?.innerText.includes('Answered')`, 'the row says so at once');
+        await cdp.clickText('Undo');
+        await until(`Boolean(document.querySelector('[data-flow-card="cart-12"] [data-flow-answer="Both"]')) && ${boxHas('Send a copy.')}`, 'Undo leads back to the question with the words');
+        equal(await js(`document.querySelector(${q(row('cart-12'))}).innerText.includes('Answered')`), false, 'the row waits again');
+        await answer('Both');
+        const sent = () => shop.sentMessages().filter(({ text }) => text.includes('Whose address is on the bill?'));
+        for (let i = 0; i < 200 && sent().length === 0; i += 1) await sleep(50);
+        equal(sent().map(({ threadId }) => threadId), ['thread-e2e-1'], 'it went to its thread once');
+        check(sent()[0].text.includes('Both') && sent()[0].text.includes('Send a copy.'), 'with the answer and the words');
+        equal(answers().map(({ ask, answer, words }) => [ask, answer, words]), [['ask-12', 'Both', 'Send a copy.'], ['ask-12', 'Both', 'Send a copy.']], 'one request for each press');
+        // Another page load shows the same
+        await flowAt({ width: 1440, height: 900 });
+        await openStuck('cart');
+        await until(`document.querySelector(${q(row('cart-12'))})?.innerText.includes('Answered')`, 'every window shows it');
+        equal(await js(`performance.getEntriesByType('resource').filter(({ name }) => /history|conversation|timeline/i.test(name) && name.includes('/api/')).map(({ name }) => name)`), [], 'nothing asks T3 for a conversation');
+      });
+
+      await section('a double click answers one question of Flow, and Undo goes away with the answer', async () => {
+        await flowAt({ width: 1440, height: 900 });
+        const before = answers().length;
+        // Two standard questions, one after the other, with the same buttons
+        await bring((list) => ({ ...list, points: list.points.map((point) => (['cart-14', 'cart-17'].includes(point.id) ? { ...point, why: { reason: 'Tests are red' } } : point)) }));
+        await openStuck('cart');
+        await cdp.click(row('cart-14'), 'the first of the two');
+        await until(`Boolean(document.querySelector('[data-flow-card="cart-14"] [data-flow-answer="Repair and test again"]'))`, 'its standard question');
+        await sleep(800);
+        const at = await js(`(() => { const r = document.querySelector('[data-flow-answer="Repair and test again"]').getBoundingClientRect(); return { x: r.left + 20, y: r.top + r.height / 2 }; })()`);
+        // By the clock of the person, also when the page is busy with the first one
+        const clicks = [];
+        for (const clickCount of [1, 2]) {
+          for (const type of ['mousePressed', 'mouseReleased']) clicks.push(cdp.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount }));
+          await sleep(100);
+        }
+        await Promise.all(clicks);
+        await until(`Boolean(document.querySelector('[data-flow-card="cart-17"] [data-flow-answer="Repair and test again"]'))`, 'the next question stands there');
+        const spot = await js(`Boolean(document.elementFromPoint(${at.x}, ${at.y})?.closest('[data-flow-answer="Repair and test again"]'))`);
+        check(spot, 'its button is under the pointer');
+        // The pointer rests on the notice, whose time stands still by that
+        const undo = `[...document.querySelectorAll('button')].find((one) => one.innerText.trim() === 'Undo')`;
+        await until(`Boolean(${undo})`, 'the notice offers Undo');
+        const over = await js(`(() => { const r = ${undo}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...over });
+        const sent = () => shop.sentMessages().filter(({ text }) => text.includes('Repair and test again'));
+        for (let i = 0; i < 200 && sent().length === 0; i += 1) await sleep(50);
+        await until(`!${undo}`, 'Undo went away with the answer');
+        equal(sent().length, 1, 'one message went out');
+        equal(answers().slice(before).map(({ entry, answer }) => [entry, answer]), [['cart-14', 'Repair and test again']], 'and one request');
+      });
+
+      await section('Flow keeps the question under the fingers of somebody who types', async () => {
+        await bring();
+        await flowAt({ width: 1440, height: 900 });
+        const before = answers().length;
+        const card = '[data-flow-card="pay-4"]';
+        const inField = `document.activeElement === document.querySelector(${q(field)})`;
+        const asked = async () => (await text(`${card} [data-flow-question] h3`)).trim();
+        const typing = async (words) => {
+          await openStuck('pay');
+          await cdp.click(row('pay-4'), 'a point with a question');
+          await until(`Boolean(document.querySelector(${q(field)}))`, 'its field');
+          await focusOn(field);
+          await cdp.send('Input.insertText', { text: words });
+          await until(boxHas(words), 'the first words');
+        };
+        const old = 'Up to which sum may a payment wait for the network?';
+        await typing('Ask Dana ');
+        await bring(withPoint('pay-4', (point) => ({ ...point, ask: { ...point.ask, id: 'ask-50', question: 'Who may let a payment wait?' } })));
+        await until(`Boolean(document.querySelector('[data-flow-held="changed"]'))`, 'a line says that it has changed');
+        await cdp.send('Input.insertText', { text: 'Reyes first.' });
+        check(await js(`${boxHas('Ask Dana Reyes first.')} && ${inField}`), 'the sentence goes on in its field');
+        equal(await asked(), old, 'under the question that they read');
+        await cdp.press('Enter');
+        await until(`!document.querySelector('[data-flow-held]') && ${boxHas('Ask Dana Reyes first.')} && ${inField}`, 'Enter shows it as it is now, with the words and the keyboard in its field');
+        equal(await asked(), 'Who may let a payment wait?', 'the new question');
+        await cdp.press('Enter');
+        equal(answers().length, before, 'nothing went out, also not with a second Enter');
+        await sleep(800);
+        await cdp.press('Enter');
+        await until(`document.querySelector(${q(row('pay-4'))})?.innerText.includes('Answered')`, 'a later one sends it');
+        await cdp.clickText('Undo');
+        await until(boxHas('Ask Dana Reyes first.'), 'Undo leads back');
+        equal(answers().slice(before).map(({ ask, words }) => [ask, words]), [['ask-50', 'Ask Dana Reyes first.']], 'to the new question');
+
+        // The whole point goes. A digit is a letter of the sentence, and opens no other page
+        await focusOn(field);
+        await bring(withPoint('pay-4', () => null));
+        await until(`Boolean(document.querySelector('[data-flow-held="gone"]'))`, 'a line says that it is gone');
+        await cdp.press('4');
+        await cdp.press('Enter');
+        equal(await js(`[document.querySelector(${q(field)})?.value.replace('4', ''), document.querySelector(${q(field)})?.value.length, ${inField}]`), ['Ask Dana Reyes first.', 22, true], 'the field stays with every letter');
+        await sleep(300);
+        equal(answers().length, before + 1, 'and sends nothing');
+        equal(await count(line), 0, 'no line for words that stand in an open card');
+        await cdp.click('[data-flow-card] [aria-label="Close"]', 'the card closes');
+        await cdp.clickText('See it', line);
+        await until(`document.querySelector('[data-flow-lost="ask:ask-50?"]')?.innerText.includes('Reyes first.')`, 'then the line leads to them');
+        await cdp.clickText('Delete', '[data-flow-lost]');
+        await until(`!document.querySelector(${q(line)})`, 'until they are deleted');
+      });
+
+      await section('an answer that came back leads to its words, also when its question is gone', async () => {
+        await bring();
+        await flowAt({ width: 1440, height: 900 });
+        await openStuck('orders');
+        await cdp.click(row('orders-23'), 'a point with a question');
+        await until(`Boolean(document.querySelector(${q(field)}))`, 'its field');
+        await focusOn(field);
+        await cdp.send('Input.insertText', { text: 'Harbour Lane pays its own.' });
+        await answer('The buyer');
+        await until(`[...document.querySelectorAll('button')].some((one) => one.innerText.trim() === 'Undo')`, 'the notice');
+        await bring(withPoint('orders-23', () => null));
+        await until(`!document.querySelector(${q(row('orders-23'))})`, 'the point is gone');
+        await cdp.clickText('Undo');
+        await until(`document.querySelector('[data-flow-lost="ask:ask-14?"]')?.innerText.includes('Harbour Lane pays its own.')`, 'a card shows the words');
+        check((await text('[data-flow-lost]')).includes('ask-14 is not in the list any more'), 'and says that the question is gone');
+        await cdp.press('Escape');
+        await until(`!document.querySelector('[data-flow-card]')`, 'Escape closes it');
+
+        // Nobody presses Undo, and the server finds that the question is gone. Its state brings the answer back
+        await bring();
+        await openStuck('stock');
+        await cdp.click(row('stock-8'), 'a point with a standard question');
+        await until(`Boolean(document.querySelector('[data-flow-card="stock-8"]'))`, 'its card');
+        await answer('Repair and test again');
+        await openStuck('accounts');
+        await cdp.click(row('accounts-3'), 'another one');
+        await until(`Boolean(document.querySelector(${q(field)}))`, 'its field');
+        await focusOn(field);
+        await cdp.send('Input.insertText', { text: 'Keep the invoices of Northwind.' });
+        await answer('Leave it for now');
+        await bring((list) => ({ ...list, points: list.points.filter(({ id }) => !['accounts-3', 'stock-8'].includes(id)) }));
+        const openIt = `[...document.querySelectorAll('button')].some((one) => one.innerText.trim() === 'Open')`;
+        for (let i = 0; i < 200 && !(await js(openIt)); i += 1) await sleep(50);
+        check(await js(`document.body.innerText.includes('Your answer did not get through')`), 'a notice says that it did not get through');
+        const came = async () => (await js(`fetch('/api/snapshot').then((r) => r.json()).then(({ flow }) => flow.answers.filter(({ state }) => state === 'back').length)`));
+        for (let i = 0; i < 200 && (await came()) < 2; i += 1) await sleep(50);
+        // Another browser that opens Dusk days later hears of both in one notice
+        await cdp.setViewport({ width: 390, height: 844, mobile: true });
+        await browser.navigate(`${shop.baseUrl}/api/health`);
+        await js(`localStorage.removeItem('ci.flow.told')`);
+        await browser.navigate(`${shop.baseUrl}/?view=flow`);
+        await until(`document.body.innerText.includes('2 of your answers did not get through')`, 'one notice for both');
+        await cdp.clickText('Open');
+        await until(`document.querySelector('[data-flow-lost^="entry:accounts-3?"]')?.innerText.includes('Keep the invoices of Northwind.')`, 'and leads to the words');
+        check((await text('[data-flow-lost^="entry:accounts-3?"]')).includes('Leave it for now'), 'with the answer');
+        equal(shop.sentMessages().filter(({ text }) => text.includes('Northwind')).length, 0, 'nothing went out');
+        await bring();
+        await cdp.clickText('Open the question', '[data-flow-lost^="entry:accounts-3?"]');
+        await until(`document.querySelector('[data-flow-card="accounts-3"]') && ${boxHas('Keep the invoices of Northwind.')}`, 'it has the words in its field');
+        await js(`(history.back(), true)`);
+        await until(`Boolean(document.querySelector('[data-flow-lost^="entry:accounts-3?"]'))`, 'Back leads to the answers that came back');
+        await js(`(history.back(), true)`);
+        await until(`!document.querySelector('[data-flow-card]') && Boolean(document.querySelector('[data-flow-page]'))`, 'and then to the page');
+        equal(await count(line), 0, 'no line while both are asked');
+
+        // Days later no notice tells of them, and the questions are gone
+        await bring((list) => ({ ...list, points: list.points.filter(({ id }) => !['accounts-3', 'stock-8'].includes(id)) }));
+        await lineInEachView('2 of your answers did not get through.');
+        check(!(await js(openIt)), 'without a notice');
+        await cdp.clickText('See them', line);
+        const lost = (id) => `[data-flow-lost^="entry:${id}?"]`;
+        await until(`document.querySelector(${q(lost('accounts-3'))})?.innerText.includes('Keep the invoices of Northwind.')`, 'it leads to the words');
+        for (const id of ['accounts-3', 'stock-8']) {
+          await cdp.clickText('Delete', lost(id));
+          await until(`!document.querySelector(${q(lost(id))})`, 'Delete takes one away');
+        }
+        await until(`!document.querySelector(${q(line)}) && !document.querySelector('[data-flow-card]')`, 'and then the line');
+        await flowAt({ width: 1440, height: 900 });
+        equal(await came(), 2, 'the server still shows them');
+        equal(await count(line), 0, 'this browser does not, also after it loads again');
+      });
+
+      await section('words for a question of Flow that is gone have a line that leads to them', async () => {
+        await bring();
+        await flowAt({ width: 1440, height: 900 });
+        await cdp.click('[data-flow-line="part:orders"] .flow-line-asks', 'what is asked about the part');
+        await cdp.click('[data-flow-entry="ask:ask-31"]', 'the question about all of it');
+        await until(`Boolean(document.querySelector(${q(field)}))`, 'its field');
+        await focusOn(field);
+        await cdp.send('Input.insertText', { text: 'Leave the ones for Harbour Lane.' });
+        await cdp.click('[data-flow-card] [aria-label="Close"]', 'the card closes');
+        equal(await count(line), 0, 'no line while it is asked');
+        await bring((list) => ({ ...list, products: list.products.map((product) => ({ ...product, parts: product.parts.map(({ asks: _, ...part }) => part) })) }));
+        await lineInEachView('You wrote something for a question that is not in the list any more.');
+        await cdp.clickText('See it', line);
+        await until(`document.querySelector('[data-flow-lost="ask:ask-31?"]')?.innerText.includes('Leave the ones for Harbour Lane.')`, 'it leads to the words');
+        await cdp.clickText('Delete', '[data-flow-lost]');
+        await until(`!document.querySelector(${q(line)}) && !document.querySelector('[data-flow-card]')`, 'Delete takes them and the line away');
+        await flowAt({ width: 1440, height: 900 });
+        equal(await count(line), 0, 'also after the page loads again');
+      });
+
+      await section('words for one question of Flow never go out with an answer to the next', async () => {
+        const red = (reason) => withPoint('cart-17', (point) => ({ ...point, why: { reason } }));
+        await bring((list) => ({ ...red('Tests are red')(list), questions: [...list.questions, { reason: 'Nobody has looked', question: 'Shall somebody look at it today?', answers: [{ label: 'Yes, today' }] }] }));
+        await flowAt({ width: 1440, height: 900 });
+        const before = answers().length;
+        await openStuck('cart');
+        await cdp.click(row('cart-17'), 'a point with a standard question');
+        await until(`Boolean(document.querySelector(${q(field)}))`, 'its field');
+        await focusOn(field);
+        await cdp.send('Input.insertText', { text: 'Leave the old test out.' });
+        await cdp.click('[data-flow-card] [aria-label="Close"]', 'the card closes');
+        await bring((list) => ({ ...red('Nobody has looked')(list), questions: [...list.questions, { reason: 'Nobody has looked', question: 'Shall somebody look at it today?', answers: [{ label: 'Yes, today' }] }] }));
+        await until(`document.querySelector('[data-flow-line="part:cart"]').innerText.includes('Nobody has looked')`, 'the new reason');
+        await cdp.click(row('cart-17'), 'the point again');
+        await until(`document.querySelector('[data-flow-card="cart-17"]')?.innerText.includes('Leave the old test out.')`, 'the words stand beside the new question');
+        check(await js(boxHas('')), 'and not in its field');
+        await answer('Yes, today');
+        for (let i = 0; i < 100 && answers().length === before; i += 1) await sleep(50);
+        equal(answers().slice(before).map(({ entry, reason, answer, words }) => [entry, reason, answer, words]), [['cart-17', 'Nobody has looked', 'Yes, today', undefined]], 'the answer goes out without them');
+      });
+
+      await section('nothing that a new list has no more goes on to hide rows of Flow', async () => {
+        await bring();
+        await flowAt({ width: 1440, height: 900 });
+        const rows = `document.querySelectorAll('[data-flow-line="part:cart"] [data-flow-entry]').length`;
+        await openStuck('cart');
+        equal(await js(rows), 3, 'all three');
+        await cdp.selectTab('Waits for another change 1', '[data-flow-page]');
+        await until(`${rows} === 1`, 'only that reason');
+        await bring(withPoint('cart-14', (point) => ({ ...point, why: { reason: 'Tests are red' } })));
+        await until(`${rows} === 3`, 'all of them again');
+
+        await cdp.selectTab('Open changes', '[data-flow-page]');
+        await cdp.click('.flow-switch [role="switch"]', 'only those it gave up on');
+        await until(`document.querySelector('[data-flow-line="group:small"] .flow-group-count').innerText.trim() === '2'`, 'two of three');
+        await bring((list) => ({ ...list, changes: list.changes.map(({ gaveUp: _, ...change }) => change) }));
+        await until(`!document.querySelector('.flow-switch') && document.querySelector('[data-flow-line="group:small"] .flow-group-count').innerText.trim() === '3'`, 'all three without the switch');
+      });
+
+      await section('Back on a phone closes the point that a question of Flow names, and then the question', async () => {
+        await bring(withPoint('cart-12', (point) => ({ ...point, ask: { ...point.ask, id: 'ask-60', question: 'Whose address is on the bill? It is for cart-14.' } })));
+        await flowAt({ width: 390, height: 844, mobile: true });
+        await openStuck('cart');
+        await cdp.click(row('cart-12'), 'the point with a question');
+        await cdp.click('[data-flow-card="cart-12"] .flow-named button', 'the point it names');
+        await until(`Boolean(document.querySelector('[data-flow-card="cart-14"]'))`, 'its card lies on top');
+        await js(`(history.back(), true)`);
+        await until(`!document.querySelector('[data-flow-card="cart-14"]')`, 'Back closes it');
+        check(await js(`Boolean(document.querySelector('[data-flow-card="cart-12"]'))`), 'the question is still open');
+        await js(`(history.back(), true)`);
+        await until(`!document.querySelector('[data-flow-card]') && Boolean(document.querySelector('[data-flow-page]'))`, 'and then the question');
+        await bring();
+      });
+
+      await section('Flow works with the keyboard alone', async () => {
+        await flowAt({ width: 1100, height: 760 });
+        await focusOn('[data-flow-line="part:pay"] [data-state="stuck"]');
+        await cdp.press('Enter');
+        await until(`Boolean(document.querySelector(${q(row('pay-4'))}))`, 'the color opened');
+        await focusOn(row('pay-4'));
+        await cdp.press('Enter');
+        await until(`Boolean(document.activeElement?.closest('[data-flow-card="pay-4"]'))`, 'the card has the keyboard');
+        await cdp.press('Escape');
+        await until(`document.activeElement === document.querySelector(${q(row('pay-4'))})`, 'Escape leads back to the row');
+        await cdp.press('4');
+        await until(`!document.querySelector('[data-flow-page]')`, 'another page');
+        await cdp.press('6');
+        await until(`Boolean(document.querySelector('[data-flow-page]'))`, 'key 6 leads back to Flow');
+      });
+
+      await section('seven steps with long names fit everywhere', async () => {
+        /** The names that are cut, or whose words are broken. */
+        const broken = `[...document.querySelectorAll('[data-step-name]')].filter((name) => {
+          const words = document.createRange();
+          const node = name.firstChild;
+          let at = 0;
+          return name.scrollWidth > name.clientWidth + 1 || name.textContent.split(' ').some((word) => {
+            words.setStart(node, at);
+            words.setEnd(node, at += word.length);
+            at += 1;
+            return words.getClientRects().length > 1;
+          });
+        }).map((name) => name.textContent)`;
+        for (const viewport of [{ width: 1440, height: 900 }, { width: 1100, height: 760 }, { width: 390, height: 844, mobile: true }]) {
+          await flowAt(viewport);
+          await noOverflow(`Flow at ${viewport.width}px`);
+          await openStuck('cart');
+          await cdp.click(row('cart-14'), 'a stuck point');
+          await until(`document.querySelectorAll('[data-flow-card="cart-14"] [data-step-name]').length === 7`, 'its seven steps');
+          equal(await js(broken), [], `the steps of the card at ${viewport.width}px`);
+          check((await text('[data-flow-card="cart-14"]')).includes('on the way to “In the test version”'), 'where it is stuck');
+          await cdp.press('Escape');
+          await until(`!document.querySelector('[data-flow-card]')`, 'the card closed');
+          await cdp.selectTab('Planned to live', '[data-flow-page]');
+          await until(`document.querySelectorAll('[data-step-name]').length > 7`, 'the steps of each product');
+          equal(await js(broken), [], `the steps of the page at ${viewport.width}px`);
+          if (viewport.mobile) equal(await js(`[...document.querySelectorAll('[data-nav]')].filter((n) => n.getClientRects().length > 0).length`), 6, 'the bar of a phone has six places');
+        }
+      });
+    } finally {
+      await browser.navigate('about:blank');
+      await shop.stop();
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');
     equal(browser.pageErrors, [], 'no uncaught page errors');

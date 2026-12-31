@@ -50,6 +50,12 @@ describe('the list a program writes', () => {
       expect(result.list.changes).toHaveLength(1);
     });
 
+  it('reads a text that was cut in the middle of an emoji', () => {
+    const { points } = read({ products: [product], points: [{ ...point, title: 'Postage \ud83d', why: { reason: 'Red \ud83d' } }] }).list;
+    expect(points[0]).toMatchObject({ title: 'Postage \ufffd', why: { reason: 'Red \ufffd' } });
+    expect(() => encodeURIComponent(points[0].why!.reason!)).not.toThrow();
+  });
+
   it('uses the part first and the product second, keeps all six states and checks the step at the right place', () => {
     const result = read({ products: [product, { id: 7 }], points: FLOW_STATES.map((state, id) => ({
       ...point, id, part: id ? 'a' : 'absent', product: 7, at: 'Live', state, number: 3.2,

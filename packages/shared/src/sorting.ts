@@ -147,7 +147,9 @@ export function sortOpenCards(cards: CardRow[], nowMs = Date.now(), timeZone?: s
       ask: Number.isFinite(ask) ? ask : Infinity,
     };
   }).sort((a, b) =>
-    compareCardWhen(a.when, b.when) || a.priority - b.priority || a.ask - b.ask ||
+    compareCardWhen(a.when, b.when) ||
+    (a.when.bucket === 'flow' ? Number(a.card.metadata.flowOrder) - Number(b.card.metadata.flowOrder) : 0) ||
+    a.priority - b.priority || a.ask - b.ask ||
     a.card.id.localeCompare(b.card.id)
   ).map(({ card }) => card);
 }

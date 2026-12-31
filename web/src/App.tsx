@@ -14,6 +14,7 @@ import { plainWords } from '@dusk/shared/markdown';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
+  ChartNoAxesGantt,
   History,
   Inbox,
   Keyboard,
@@ -61,6 +62,7 @@ import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useChosenInSight } from '@/hooks/useChosenInSight';
 import { useDayClock } from '@/hooks/useDayClock';
 import { useElementHeight } from '@/hooks/useElementHeight';
+import { useFlowState } from '@/hooks/useFlowState';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useFinger, useMediaQuery } from '@/hooks/useMediaQuery';
@@ -125,6 +127,9 @@ import { cn } from '@/lib/utils';
 const WorkstreamsView = lazyPart(() =>
   import('@/components/WorkstreamsView').then((m) => ({ default: m.WorkstreamsView }))
 );
+/** Whether this Dusk has a list for Flow. Without one nobody loads its page. */
+let hasFlow = false;
+const FlowPage = lazyPart(() => import('@/components/flow/FlowPage').then((m) => ({ default: m.FlowPage })), () => hasFlow);
 const CommsView = lazyPart(() =>
   import('@/components/CommsView').then((m) => ({ default: m.CommsView }))
 );
@@ -196,6 +201,7 @@ function NavItem({
   tone,
   dot,
   stale,
+  tight,
   icon: Icon,
   registerItem,
   onClick,
@@ -212,6 +218,8 @@ function NavItem({
   /** What a green dot stands for there. Left out while there is none. */
   dot?: string;
   stale: boolean;
+  /** Six of them share the bar of a phone, so the count takes less room. */
+  tight: boolean;
   icon: typeof Inbox;
   registerItem: (index: number, el: HTMLElement | null) => void;
   onClick: () => void;
@@ -232,17 +240,17 @@ function NavItem({
           data-badge-count={badge}
           aria-label={badgeTip ?? `${badge} waiting`}
           className={`z-10 inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full font-mono text-[10.5px] leading-none tabular-nums ${
-            row ? 'relative' : 'absolute top-1 left-1/2 ml-2.5'
+            row ? 'relative' : tight ? 'absolute top-1 left-1/2 ml-2' : 'absolute top-1 left-1/2 ml-2.5'
           } ${BADGE_TONE_CLASS[tone]}`}
         >
           {badgeTip ? (
             <Tooltip content={badgeTip} side={row ? 'right' : 'top'}>
-              <span className="inline-flex h-full w-full items-center justify-center px-1.5">
+              <span className={`inline-flex h-full w-full items-center justify-center ${tight ? 'px-1' : 'px-1.5'}`}>
                 <GlassCounter value={badge} follow />
               </span>
             </Tooltip>
           ) : (
-            <span className="inline-flex h-full w-full items-center justify-center px-1.5">
+            <span className={`inline-flex h-full w-full items-center justify-center ${tight ? 'px-1' : 'px-1.5'}`}>
               <GlassCounter value={badge} follow />
             </span>
           )}
@@ -294,7 +302,7 @@ function NavItem({
           <FluidLabel active={active}>{label}</FluidLabel>
         </span>
       ) : (
-        <span className="relative z-10">
+        <span className="relative z-10 whitespace-nowrap">
           <FluidLabel active={active}>{shortLabel}</FluidLabel>
         </span>
       )}
@@ -335,7 +343,14 @@ export function App() {
   const { refused: authRequired, leaving, waits, carryOn } = useRefusal(() => hasSnapshotRef.current);
   const lock = useLock(authRequired && !leaving);
   const [authNonce, setAuthNonce] = useState(0);
-  const [view, setView] = useState<ViewId>(() => viewFromLocation(window.location.search));
+  const [chosenView, setView] = useState<ViewId>(() => viewFromLocation(window.location.search));
+  const [opensOnFlow] = useState(chosenView === 'flow');
+  const { flow, isAwaited: awaitsFlow } = useFlowState(snapshot, opensOnFlow && chosenView === 'flow');
+  // Without a list Flow is not there, also for a link that leads to it
+  const isWithoutFlow = chosenView === 'flow' && snapshot !== null && !flow && !awaitsFlow;
+  const view = isWithoutFlow ? 'inbox' : chosenView;
+  // A list that comes later than that leads nobody away from where they are by then
+  useEffect(() => { if (isWithoutFlow) setView('inbox'); }, [isWithoutFlow]);
   // Settings opens on its first tab unless a link, such as a connector suggestion, names a section.
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(() =>
     viewFromLocation(window.location.search) === 'settings' ? sectionFromLocation(window.location.search) ?? 'general' : 'general'
@@ -425,11 +440,13 @@ export function App() {
   const away = useAway();
   useRememberDusk(snapshot?.hostName, snapshot?.serverBootId);
   const loaded = Boolean(snapshot);
+  const isFlowThere = Boolean(flow);
   useEffect(() => {
     if (!loaded) return;
+    hasFlow = isFlowThere;
     const timer = setTimeout(() => void loadAhead(), LOAD_AHEAD_MS);
     return () => clearTimeout(timer);
-  }, [loaded]);
+  }, [loaded, isFlowThere]);
   useAgainWhenBack(true, () => void (loaded && loadAhead()));
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
@@ -459,6 +476,27 @@ export function App() {
   }, [snapshot?.cards]);
   // Here and not in Comms, because a reply goes out also while the person looks at something else.
   useEffect(() => (letIn && snapshot ? followReplies(snapshot.comms, setSnapshot) : undefined), [letIn, snapshot, setSnapshot]);
+  // Also away from Flow somebody hears that an answer of theirs did not get through
+  const [wantedQuestion, setWantedQuestion] = useState<{ fields: readonly string[] } | null>(null);
+  useEffect(() => {
+    if (!letIn || !flow) return;
+    let stop: (() => void) | null = null;
+    let left = false;
+    void import('@/lib/flow-sending').then(({ followAnswers, openQuestionsWith }) => {
+      if (left) return;
+      openQuestionsWith((fields) => {
+        setWantedQuestion({ fields });
+        setView('flow');
+        uncover();
+      });
+      stop = followAnswers(flow);
+    }, () => undefined);
+    return () => {
+      left = true;
+      stop?.();
+    };
+  }, [letIn, flow, uncover]);
+  useEffect(() => { if (view !== 'flow') setWantedQuestion(null); }, [view]);
   useEffect(() => (letIn ? startSaying() : undefined), [letIn]);
   // The Inbox and the panel of a workstream keep a card that the person's own words closed for as long as they are at it.
   const inboxSnapshot = useStillOpen(snapshot, setSnapshot);
@@ -785,7 +823,7 @@ export function App() {
     return () => navigator.serviceWorker.removeEventListener('message', onMessage);
   }, [uncover]);
 
-  // Global shortcuts outside inputs: Cmd+K palette, ? shortcuts guide, Z undo, T chat, and 1-5 view switching
+  // Global shortcuts outside inputs: Cmd+K palette, ? shortcuts guide, Z undo, T chat, and 1-6 view switching
   useEffect(() => {
     ensureShortcutGuardInstalled();
     const onKey = (e: KeyboardEvent) => {
@@ -850,6 +888,10 @@ export function App() {
       } else if (e.key === '5') {
         e.preventDefault();
         setView('settings');
+      } else if (e.key === '6' && isFlowThere) {
+        // The last one, so that no other key changes its meaning when a list comes or goes
+        e.preventDefault();
+        setView('flow');
       }
     };
     window.addEventListener('keydown', onKey);
@@ -857,6 +899,7 @@ export function App() {
   }, [
     authRequired,
     snapshot,
+    isFlowThere,
     view,
     inboxBusy,
     commsBusy,
@@ -1048,6 +1091,7 @@ export function App() {
     badge?: keyof typeof railBadges;
   }[] = [
     { id: 'inbox', label: 'Needs you', shortLabel: 'Needs you', icon: Inbox, badge: 'inbox' },
+    ...(flow ? [{ id: 'flow' as const, label: 'Flow', shortLabel: 'Flow', icon: ChartNoAxesGantt }] : []),
     { id: 'workstreams', label: 'Workstreams', shortLabel: 'Streams', icon: Activity },
     { id: 'comms', label: 'Comms', shortLabel: 'Comms', icon: MessageSquare, badge: 'comms' },
     { id: 'health', label: 'Health', shortLabel: 'Health', icon: Server, badge: 'health' },
@@ -1071,6 +1115,7 @@ export function App() {
           tone={item.badge ? railBadges[item.badge].tone : 'cobalt'}
           dot={item.id === 'workstreams' && snapshot?.workDone ? 'Something is done' : undefined}
           stale={badgesStale}
+          tight={layout === 'tab' && NAV_ITEMS.length > 5}
           icon={item.icon}
           registerItem={navHover.registerItem}
           onClick={() => setView(item.id)}
@@ -1178,7 +1223,7 @@ export function App() {
             // A turned device moves them from the top to the bottom. Without `top-auto` the browser's
             // own rule for a popover would hold them at the top. The sidebar is as wide with a larger
             // font, so they are too.
-            className={phone ? undefined : inT3 ? cn('t3-notices', view === 'comms' && 't3-notices-low', chatOpen && 't3-notices-beside') : 'top-auto! start-[10px]! w-[216px]!'}
+            className={phone ? undefined : inT3 ? cn('t3-notices', view === 'comms' && 't3-notices-low', view === 'flow' && 't3-notices-panel', chatOpen && 't3-notices-beside') : 'top-auto! start-[10px]! w-[216px]!'}
             maxVisible={noticesAtOnce}
             frontRef={notice}
             onJumpToCard={openFromNotice}
@@ -1324,7 +1369,8 @@ export function App() {
                 {utilities}
               </span>
             </div>
-            {!authRequired && groupTabs.length > 0 && (
+            {/* Flow has everything of its list, whatever the group */}
+            {!authRequired && groupTabs.length > 0 && view !== 'flow' && (
               <div ref={groupRow} className="scrollbar-hide -mx-2.5 mt-1.5 overflow-x-auto px-2.5 motion-safe:scroll-smooth">
                 <GlassTabs
                   aria-label="Groups"
@@ -1424,6 +1470,20 @@ export function App() {
                   onCover={setBarsCovered}
                   onCardShown={setCardShown}
                 />
+              </ChunkErrorBoundary>
+            ) : view === 'flow' && !flow ? (
+              <p role="status" className="px-5 pt-5 text-[13px] text-[var(--ink-tertiary)]">Looking for the list</p>
+            ) : view === 'flow' && flow ? (
+              <ChunkErrorBoundary key="flow" label="Flow">
+                <Suspense fallback={null}>
+                  <FlowPage
+                    state={flow}
+                    nowMs={clockMs}
+                    wanted={wantedQuestion}
+                    onCover={setBarsCovered}
+                    own={{ snapshot, onSnapshot: setSnapshot, keysEnabled: !(paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen) }}
+                  />
+                </Suspense>
               </ChunkErrorBoundary>
             ) : view === 'workstreams' ? (
               <ChunkErrorBoundary key="workstreams" label="Workstreams">
@@ -1531,7 +1591,7 @@ export function App() {
             inert={barsCovered || undefined}
             className="shrink-0 px-2 pt-1.5 pb-[max(6px,env(safe-area-inset-bottom))]"
           >
-            <div ref={navRef} {...navHover.handlers} className="relative grid grid-cols-5 gap-1">
+            <div ref={navRef} {...navHover.handlers} className={cn('relative grid', flow ? 'grid-cols-6 gap-0' : 'grid-cols-5 gap-1')}>
               <FluidHoverHighlight hover={navHover} className="rounded-xl" />
               {navItems('tab')}
             </div>
@@ -1573,6 +1633,7 @@ export function App() {
                     onClose={() => setPaletteOpen(false)}
                     snapshot={snapshot}
                     workspaceFilter={workspaceFilter}
+                    hasFlow={isFlowThere}
                     onNavigate={setView}
                     onSelectCard={handleJumpToCard}
                     onSelectWorkstream={handleJumpToThread}
@@ -1689,6 +1750,7 @@ export function App() {
                 >
                   <ShortcutsModal
                     open={shortcutsOpen}
+                    hasFlow={isFlowThere}
                     card={view === 'inbox' ? snapshot.cards.find(({ id }) => id === selectedCardId) : null}
                     onClose={() => setShortcutsOpen(false)}
                   />

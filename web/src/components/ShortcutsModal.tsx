@@ -14,8 +14,8 @@ import { keysHere } from '@/lib/keys';
 import { spring } from '@/lib/springs';
 import type { InboxCard } from '@/lib/types';
 
-/** What a card has to offer for a key to do something on it. */
-type Offer = 'done' | 'rank' | 'decide' | 'reply' | 'compose';
+/** What a card has to offer for a key to do something on it. `flow` is a list for that page. */
+type Offer = 'done' | 'rank' | 'decide' | 'reply' | 'compose' | 'flow';
 
 interface ShortcutGroup {
   title: string;
@@ -29,6 +29,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { keys: ['⌘K'], label: 'Search, and go to any place' },
       { keys: ['1', '2', '3', '4', '5'], label: 'Needs you, Workstreams, Comms, Health, Settings' },
+      { keys: ['6'], label: 'Flow, while there is a list for it', needs: 'flow' },
       { keys: ['T'], label: 'Talk to the maintenance agent' },
       { keys: ['?'], label: 'Show or hide this list' },
       { keys: ['Esc'], label: 'Close a dialog, or leave Select mode' },
@@ -114,11 +115,10 @@ function offersOf(shown: InboxCard): Offer[] {
   return ['done', 'rank', 'reply', 'compose', ...(listsDecisions(card) ? ['decide' as const] : [])];
 }
 
-/** The list without the keys that do nothing on the open card. */
-export function shortcutsFor(card: InboxCard | null | undefined): ShortcutGroup[] {
-  if (!card) return SHORTCUT_GROUPS;
-  const offers = offersOf(card);
-  return SHORTCUT_GROUPS.map((group) => ({ ...group, items: group.items.filter(({ needs }) => !needs || offers.includes(needs)) }))
+/** The list without the keys that do nothing on the open card, and without the one for Flow where that has no list. */
+export function shortcutsFor(card: InboxCard | null | undefined, hasFlow = false): ShortcutGroup[] {
+  const offers = card && offersOf(card);
+  return SHORTCUT_GROUPS.map((group) => ({ ...group, items: group.items.filter(({ needs }) => !needs || (needs === 'flow' ? hasFlow : !offers || offers.includes(needs))) }))
     .filter((group) => group.items.length > 0);
 }
 
@@ -133,8 +133,10 @@ export function inTwoStacks(groups: ShortcutGroup[]): [left: ShortcutGroup[], ri
   return [left, groups.slice(left.length)];
 }
 
-export function ShortcutsModal({ open, card, onClose }: {
+export function ShortcutsModal({ open, hasFlow, card, onClose }: {
   open: boolean;
+  /** Whether there is a list for Flow. */
+  hasFlow?: boolean;
   /** The open card, in the Inbox. */
   card?: InboxCard | null;
   onClose: () => void;
@@ -200,7 +202,7 @@ export function ShortcutsModal({ open, card, onClose }: {
             {/* Two stacks side by side, and one below the other where there is no room. The body
                 scrolls down when it is taller than the window, never sideways. */}
             <div className="grid max-h-[72vh] grid-cols-1 gap-5 overflow-y-auto p-5 sm:grid-cols-2">
-              {inTwoStacks(shortcutsFor(card)).map((stack, side) => (
+              {inTwoStacks(shortcutsFor(card, hasFlow)).map((stack, side) => (
                 <div key={side} className="flex flex-col gap-5">
                   {stack.map((group) => (
                     <div key={group.title}>
