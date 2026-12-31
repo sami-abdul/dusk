@@ -3153,7 +3153,7 @@ async function main() {
       const LONG = 'Harbourlane'.repeat(19).slice(0, 200);
       const withLong = (list) => {
         const asked = (ask, id) => ({ ...ask, id, question: `${LONG}? It is about cart-14: ${LONG} <br> \`one\` [two`, advice: LONG, to: LONG, answers: [{ label: LONG, recommended: true }, { label: 'Both' }] });
-        const point = (one) => (one.id === 'cart-12' || one.id === 'orders-23' ? { ...one, title: `${LONG} <br> \`one\` [two`, number: LONG.slice(0, 40), why: { reason: LONG, text: LONG }, ask: asked(one.ask, one.ask.id) }
+        const point = (one) => (one.id === 'cart-12' || one.id === 'orders-23' ? { ...one, title: `${LONG} <br> \`one\` [two`, number: LONG.slice(0, 40), why: { reason: LONG, text: LONG }, ask: asked(one.ask, one.id === 'cart-12' ? 'long-1' : 'long-2') }
           : one.id === 'cart-14' ? { ...one, title: LONG } : one);
         const [shop, ...others] = list.products;
         return {
@@ -3173,7 +3173,7 @@ async function main() {
 
       await section('a word of 200 letters breaks in every text of a list, and each letter of the list is shown', async () => {
         await writeLong();
-        for (const [viewport, ask] of [[WIDE, 'ask-12'], [PHONE, 'ask-14']]) {
+        for (const [viewport, ask] of [[WIDE, 'long-1'], [PHONE, 'long-2']]) {
           const at = ` at ${viewport.width}px`;
           await inboxAt(viewport);
           await until(hasRow(ask), 'its row');
@@ -3203,7 +3203,7 @@ async function main() {
           check(desk.sentMessages().some(({ text }) => text.includes(`${LONG}? It is about cart-14: ${TITLE}\n${LONG}`)), 'its thread gets every letter too');
 
           await browser.navigate(`${desk.baseUrl}/?view=flow`);
-          for (const [view, line] of [['Master documents', `part:${ask === 'ask-12' ? 'cart' : 'orders'}`], ['Planned to live', null], ['Open changes', 'group:small']]) {
+          for (const [view, line] of [['Master documents', `part:${ask === 'long-1' ? 'cart' : 'orders'}`], ['Planned to live', null], ['Open changes', 'group:small']]) {
             await until(`Boolean(document.querySelector('[data-flow-scroll]'))`, 'the page');
             await cdp.selectTab(view, '[data-flow-page]');
             await sleep(300);
@@ -3226,9 +3226,9 @@ async function main() {
         for (const viewport of [PHONE, WIDE]) {
           await inboxAt(viewport);
           await cdp.selectTab('Closed', '[data-inbox-queue]');
-          await pressRow('ask-12');
-          await until(`Boolean(document.querySelector('[data-flow-ask="ask-12"] [data-flow-stored] [data-flow-answered]'))`, 'what the server keeps');
-          equal(await beside('[data-flow-ask="ask-12"]'), [], `the kept card at ${viewport.width}px`);
+          await pressRow('long-1');
+          await until(`Boolean(document.querySelector('[data-flow-ask="long-1"] [data-flow-stored] [data-flow-answered]'))`, 'what the server keeps');
+          equal(await beside('[data-flow-ask="long-1"]'), [], `the kept card at ${viewport.width}px`);
           equal(await js(`[...document.querySelectorAll('[data-flow-ask] h2, [data-flow-ask] .flow-full')].map((one) => one.textContent)`), [TITLE, TITLE], 'with every letter of its title');
           if (viewport === PHONE) await cdp.click('[aria-label="Back to Needs you"]', 'the way back');
         }
@@ -3291,12 +3291,14 @@ async function main() {
             window.realFetch = window.fetch;
             window.fetch = async (...request) => {
               if (/^\\/api\\/flow(\\?|$)/.test(String(request[0]))) {
+                window.listAsked = true;
                 if (window.listFails) throw new TypeError('Failed to fetch');
                 await window.listHeld;
               }
               return window.realFetch(...request);
             };
           }
+          window.listAsked = false;
           window.listHeld = new Promise((done) => { window.letListIn = done; });
           return true;
         })()`);
@@ -3323,6 +3325,7 @@ async function main() {
           await waits();
           let before = posts();
           await bring(change('One more try.'));
+          await until('window.listAsked', 'the page hears of a newer list');
           await sleep(800);
           equal(await js(`[...document.querySelectorAll('[data-flow-answer]')].some((one) => one.disabled)`), false, `the buttons stay as they are in ${place}`);
           await cdp.click(choice, 'an answer on the list before');
@@ -3338,6 +3341,7 @@ async function main() {
           await waits();
           before = posts();
           await bring(change('New words.'));
+          await until('window.listAsked', 'the page hears of a newer list');
           await sleep(800);
           await cdp.click(choice, 'an answer to the words before');
           await until(`document.querySelector(${q(choice)})?.getAttribute('aria-busy') === 'true'`, 'the press waits');
@@ -3360,20 +3364,20 @@ async function main() {
 
       await section('Undo of an answer that was given in Later leads back to its question in Later', async () => {
         await bring();
-        desk.store.updateCardStatus(cardOf('ask-20').id, 'snoozed', { snoozedUntil: new Date(Date.now() + 3 * 86_400_000).toISOString() });
-        desk.store.updateCardStatus(cardOf('ask-31').id, 'snoozed', { snoozedUntil: new Date(Date.now() + 4 * 86_400_000).toISOString() });
+        desk.store.updateCardStatus(cardOf('till-20').id, 'snoozed', { snoozedUntil: new Date(Date.now() + 3 * 86_400_000).toISOString() });
+        desk.store.updateCardStatus(cardOf('till-21').id, 'snoozed', { snoozedUntil: new Date(Date.now() + 4 * 86_400_000).toISOString() });
         desk.sync.announce();
         await inboxAt(WIDE);
         await cdp.selectTab('Later', '[data-inbox-queue]');
-        await openAsk('ask-20');
-        await answer('Try again');
-        await until(`!${hasRow('ask-20')}`, 'it leaves Later');
+        await openAsk('till-20');
+        await answer('Say it');
+        await until(`!${hasRow('till-20')}`, 'it leaves Later');
         await cdp.clickText('Undo');
-        const back = `${isOpen('ask-20')} && ${hasRow('ask-20')} && Boolean(document.querySelector('[data-flow-put-off]')) && document.querySelector('[data-inbox-queue] [role="tab"][aria-selected="true"]')?.innerText.includes('Later')`;
+        const back = `${isOpen('till-20')} && ${hasRow('till-20')} && Boolean(document.querySelector('[data-flow-put-off]')) && document.querySelector('[data-inbox-queue] [role="tab"][aria-selected="true"]')?.innerText.includes('Later')`;
         await until(back, 'Undo opens it again in Later');
         await sleep(1_500);
         check(await js(back), 'and it stays there');
-        equal(cardOf('ask-20').status, 'snoozed', 'as the server has it');
+        equal(cardOf('till-20').status, 'snoozed', 'as the server has it');
       });
     } finally {
       await second?.close();
