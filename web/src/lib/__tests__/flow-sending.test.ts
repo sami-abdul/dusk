@@ -15,7 +15,7 @@ const silent = () => Promise.reject(new TypeError('Failed to fetch'));
 const answersSent = () => calls.filter(({ url }) => url === '/api/flow/answers');
 const undone = () => calls.filter(({ url }) => url === '/api/flow/answers/undo');
 let toast: Record<'success' | 'error' | 'warning' | 'dismiss', ReturnType<typeof vi.fn>>;
-let opened: string[];
+let opened: (readonly string[])[];
 
 /** A page load, or another window: what it knows is only what the browser keeps. */
 async function loadWindow() {
@@ -23,7 +23,7 @@ async function loadWindow() {
   vi.doMock('@/components/liquid-glass/glass-toast', () => ({ toast }));
   const sending = await import('../flow-sending');
   const { readCardDraft } = await import('../draft-store');
-  sending.openQuestionsWith((key) => opened.push(key));
+  sending.openQuestionsWith((keys) => opened.push(keys));
   const state = (...answers: FlowAnswer[]): FlowState => ({ made: '2027-03-02T09:00:00Z', rev: 'r', answers });
   return {
     ...sending,
@@ -125,7 +125,7 @@ describe('an answer from Flow', () => {
     await later(60_000);
     expect(calls).toHaveLength(1);
     toast.error.mock.calls[0][1].action.onAction();
-    expect(opened).toEqual([KEY]);
+    expect(opened).toEqual([[KEY]]);
   });
 
   it('does not say that nothing was sent when it is signed out after a try that may have arrived', async () => {
@@ -166,10 +166,47 @@ describe('Undo', () => {
     await later(100);
     expect(undone().map(({ body }) => body)).toEqual([{ id: answersSent()[0].body.id }]);
     expect(page.box()).toBe(`${press.words}\n\nAnd one more thing.`);
-    expect(opened).toEqual([KEY]);
+    expect(opened).toEqual([[KEY]]);
     expect(toast.dismiss).toHaveBeenCalled();
     // The state of the server may still show it for a moment
     expect(page.now(kept(answersSent()[0].body.id, 'waiting'))).toBeUndefined();
+  });
+
+  it.each([
+    ['somebody does something else by then', async () => { document.dispatchEvent(new Event('pointerdown')); }],
+    ['the server takes long', async () => { onUndo = silent; await later(4000); onUndo = says(200, { fate: 'undone' }); }],
+  ])('leads nobody away when %s', async (_, meanwhile) => {
+    const page = await loadWindow();
+    page.hears();
+    page.writeNote(KEY, press.words);
+    page.sendAnswer(press);
+    await later(100);
+    let undo = () => undefined as void;
+    onUndo = () => new Promise((done) => { undo = () => void says(200, { fate: 'undone' })().then(done); });
+    toast.success.mock.calls[0][1].action.onAction();
+    await meanwhile();
+    undo();
+    await later(8000);
+    expect(opened).toEqual([]);
+    expect(page.box()).toBe(press.words);
+    expect(toast.success).toHaveBeenLastCalledWith('Taken back', expect.objectContaining({ description: 'Nothing was sent.', action: expect.objectContaining({ label: 'Open' }) }));
+    toast.success.mock.lastCall![1].action.onAction();
+    expect(opened).toEqual([[KEY]]);
+  });
+
+  it('that the page finds when it loads again leads nobody away', async () => {
+    onUndo = () => new Promise(() => undefined);
+    const closed = await loadWindow();
+    closed.sendAnswer(press);
+    await later(100);
+    void closed.takeBack(answersSent()[0].body.id);
+    vi.clearAllTimers();
+    onUndo = says(200, { fate: 'undone' });
+    const page = await loadWindow();
+    page.hears();
+    await later(35_000);
+    expect(opened).toEqual([]);
+    expect(toast.success).toHaveBeenLastCalledWith('Taken back', expect.anything());
   });
 
   it('says so when it comes too late', async () => {
@@ -252,21 +289,29 @@ describe('an answer that did not get through', () => {
     expect(toast.error).toHaveBeenCalledOnce();
   });
 
-  // The server shows no answer to a question that has changed since
-  it('brings its words back also when its question changed before it went out', async () => {
+  it('is not called lost when nobody knows whether it arrived', async () => {
     const page = await loadWindow();
-    page.writeNote(KEY, press.words);
-    page.sendAnswer(press);
-    await later(100);
-    page.hears(kept(answersSent()[0].body.id, 'waiting'));
-    onUndo = says(200, { fate: 'back' });
-    page.hears();
-    await later(35_000);
-    expect(toast.error).toHaveBeenCalledExactlyOnceWith('Your answer did not get through', expect.objectContaining({ description: 'This has changed since. Look at it again.' }));
+    page.hears(kept('gone', 'back', { unsure: true, why: 'T3 did not say whether it has your answer.' }));
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith('Not sure it arrived', expect.objectContaining({ description: 'T3 did not say whether it has your answer.', action: expect.objectContaining({ label: 'Open' }) }));
+    expect(toast.error).not.toHaveBeenCalled();
     expect(page.box()).toBe(press.words);
-    expect(page.now()).toBeUndefined();
+  });
+
+  it('comes back once also with many others, which make one notice', async () => {
+    const page = await loadWindow();
+    const many = Array.from({ length: 60 }, (_, at) => kept(`gone-${at}`, 'back', { ask: `ask-${at}`, ...(at < 2 && { unsure: true as const }) }));
+    page.hears(...many);
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('58 of your answers did not get through', expect.objectContaining({ description: 'Nobody knows whether 2 more arrived.' }));
+    toast.error.mock.calls[0][1].action.onAction();
+    expect(opened).toEqual([many.map(({ ask }) => `ask:${ask}`)]);
+    page.writeNote(KEY, '');
+    // Nearly as long as they stay
+    vi.setSystemTime(Date.now() + 6 * 24 * 3_600_000);
+    page.hears(...many, kept('newer', 'back', { ask: 'ask-99' }));
     await later(60_000);
-    expect(undone()).toHaveLength(1);
+    expect(page.box()).toBe('');
+    expect(toast.error).toHaveBeenCalledTimes(2);
+    expect(toast.warning).not.toHaveBeenCalled();
   });
 
   it('is not looked for when it went out and its question is over', async () => {

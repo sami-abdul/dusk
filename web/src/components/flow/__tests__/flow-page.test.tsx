@@ -6,7 +6,7 @@ import { flowShop } from '../../../../../packages/shared/src/__tests__/fixtures/
 import { installSessionStorage } from '@/components/composer/__tests__/card-harness';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { writeNote } from '@/lib/flow-sending';
-import { daysAgo, FlowCard } from '../FlowCard';
+import { daysAgo, FlowCard, LostCard } from '../FlowCard';
 import { FlowPage } from '../FlowPage';
 import { useFlowList } from '../useFlowList';
 
@@ -76,7 +76,7 @@ describe('the page', () => {
 describe('the card', () => {
   const list = placeList({ ...flowShop(NOW), threads: [{ name: 'lead', id: 'one' }] });
   const card = (entry: Entry, answer?: FlowAnswer, more: Partial<Parameters<typeof FlowCard>[0]> = {}) =>
-    render(<FlowCard entry={entry} list={list} answer={answer} nowMs={NOW} own={own} phone={false} onClose={none} onAnswered={none} answerOf={none} {...more} />);
+    render(<FlowCard entry={entry} list={list} newest={list} held={null} answer={answer} nowMs={NOW} own={own} phone={false} onClose={none} onAnswered={none} answerOf={none} {...more} />);
   const asked = list.entries.get('cart-12')!;
   const answers = (html: string) => [...html.matchAll(/data-flow-answer="([^"]+)"/g)].map(([, label]) => label.replaceAll('&#x27;', "'"));
   const given: FlowAnswer = { id: 'one', ask: 'ask-12', answer: 'Both', words: 'Send a copy.', at: ago(1), state: 'sent' };
@@ -124,12 +124,38 @@ describe('the card', () => {
     expect(html).not.toContain('<textarea');
   });
 
-  it('keeps what somebody types for an entry that has left the list', () => {
+  it.each([
+    ['gone', 'This is not in the list any more, so nothing can be sent. Your words stay here.', true],
+    ['changed', 'This has changed in the list since you began to write. Show it as it is now', false],
+  ] as const)('keeps the question and the field of somebody who types, and says what the list did: %s', (held, says, off) => {
     writeNote('ask:ask-12', 'Send a copy.');
-    const html = card(asked, undefined, { isGone: true });
-    expect(words(html)).toContain('This is not in the list any more, so nothing can be sent. What you typed is below.');
-    expect(words(html)).toContain('What you typed Send a copy.');
-    expect(answers(html)).toEqual([]);
+    const html = card(asked, undefined, { held });
+    expect(words(html)).toContain(says);
+    expect(words(html)).toContain('Whose address is on the bill?');
+    expect(html).toMatch(/<textarea[^>]*>Send a copy\.<\/textarea>/);
+    expect(/data-flow-answer="Both"[^>]* disabled|disabled=""[^>]*data-flow-answer="Both"/.test(html)).toBe(off);
+  });
+
+  it('keeps the field also when another computer answers meanwhile', () => {
+    writeNote('ask:ask-12', 'Send a copy.');
+    const html = card(asked, given);
+    expect(words(html)).toContain('This has an answer by now, so nothing can be sent. Your words stay here.');
+    expect(html).toMatch(/<textarea[^>]*>Send a copy\.<\/textarea>/);
+  });
+
+  it('says that nobody knows whether an answer arrived, and not that it did not', () => {
+    const html = card(asked, { ...given, state: 'back', unsure: true, why: 'T3 did not say whether it has your answer.' });
+    expect(words(html)).toContain('Not sure it arrived. T3 did not say whether it has your answer. Both “Send a copy.”');
+    expect(html).not.toContain('did not get through');
+  });
+
+  it('shows what came back where the list does not ask it any more', () => {
+    const back = (of: Partial<FlowAnswer>): FlowAnswer => ({ id: 'one', answer: 'Both', at: ago(30), state: 'back', why: 'Nothing went out.', ...of });
+    const answers = new Map([['ask:ask-99', back({ ask: 'ask-99', words: 'Send Dana Reyes a copy.' })], ['entry:cart-12', back({ entry: 'cart-12', answer: 'Repair and test again' })], ['ask:ask-14', back({ ask: 'ask-14', answer: 'The shop' })]]);
+    const said = words(render(<LostCard keys={[...answers.keys()]} find={(key) => (key.startsWith('ask:') ? list.asks : list.entries).get(key.slice(key.indexOf(':') + 1))} answers={answers} phone={false} onShow={none} onClose={none} />));
+    expect(said).toContain('Not in the list any more ask-99 Your answer did not get through. Nothing went out. Both “Send Dana Reyes a copy.”');
+    expect(said).toContain('Two people can pay for one order cart-12 Something else is asked there now. Your answer did not get through. Nothing went out. Repair and test again Show what is asked now');
+    expect(said).toContain('A return is paid back in one day ask-14 Your answer did not get through. Nothing went out. The shop Open the question');
   });
 
   it('offers the standard question of its reason, and words of the person for anything else', () => {

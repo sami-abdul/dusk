@@ -13,11 +13,11 @@ import { ToggleSwitch } from '@/components/settings/ToggleSwitch';
 import { PanelEdge, usePanelWidth } from '@/components/workstreams/PanelEdge';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { fullMoment } from '@/lib/comms-words';
-import { useDraftNote, useFlowAnswers, writeNote } from '@/lib/flow-sending';
+import { useFlowAnswers } from '@/lib/flow-sending';
 import { isTypingTarget } from '@/lib/key-scope';
 import { cn } from '@/lib/utils';
 import { PANEL_COLUMN } from '@/lib/work-panel-width';
-import { FlowCard, useKept, type FlowCardOwn } from './FlowCard';
+import { FlowCard, LostCard, useKept, type FlowCardOwn } from './FlowCard';
 import { Dropped, Legend, Piece, rowKey, useStacksSteps } from './FlowParts';
 import { useFlowList, type ShownList } from './useFlowList';
 import './flow.css';
@@ -107,8 +107,8 @@ export interface FlowPageProps {
   state: FlowState;
   nowMs: number;
   own: FlowCardOwn;
-  /** The question that a notice opens, by the key of its answer. */
-  wanted?: { key: string } | null;
+  /** The questions that a notice opens, by the keys of their answers. */
+  wanted?: { keys: readonly string[] } | null;
   /** The panel covers the bars of a phone. */
   onCover?: (covered: boolean) => void;
 }
@@ -170,6 +170,10 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
   const listed = useMemo(() => (open ? inTurn(open.of(list)) : []), [open, list]);
   // What it held is not in the new list any more
   useEffect(() => { if (open && listed.length === 0) setOpen(null); }, [open, listed]);
+  // Nothing narrows a list that the new one leaves nobody to see or to switch off
+  if (reason !== null && !listed.some((entry) => reasonOf(entry) === reason)) setReason(null);
+  const gaveUp = useMemo(() => changes.filter((change: FlowChange) => hasGivenUp(change)).length, [changes]);
+  if (gaveUpOnly && gaveUp === 0) setGaveUpOnly(false);
 
   const scroll = useRef<HTMLDivElement>(null);
   const moved = useRef<string | null>(null);
@@ -198,20 +202,24 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
   }, [open]);
 
   const [takesFocus, setTakesFocus] = useState(false);
+  /** Answers that came back, by their keys, where no question can show them. */
+  const [lost, setLost] = useState<readonly string[] | null>(null);
   /** `byKey`: a key opened it, or the card before it had the keyboard, so that goes on in the card. */
   const choose = useCallback((key: string | null, byKey = false) => {
     setTakesFocus(byKey || phone);
     setChosen(key);
+    setLost(null);
   }, [phone]);
   const close = useCallback(() => {
     setChosen(null);
-    if (chosen) requestAnimationFrame(() => scroll.current?.querySelector<HTMLElement>(`[data-flow-entry="${CSS.escape(chosen)}"]`)?.focus({ preventScroll: true }));
+    if (!chosen) setLost(null);
+    else requestAnimationFrame(() => scroll.current?.querySelector<HTMLElement>(`[data-flow-entry="${CSS.escape(chosen)}"]`)?.focus({ preventScroll: true }));
   }, [chosen]);
   const found = chosen === null ? undefined : find(list, chosen);
   const shown = useKept(chosen, found, list);
   const entry = shown?.entry;
   useEffect(() => { if (chosen !== null && !entry) setChosen(null); }, [chosen, entry]);
-  const covers = phone && entry !== undefined;
+  const covers = phone && (entry !== undefined || lost !== null);
   useEffect(() => {
     onCover?.(covers);
     return () => onCover?.(false);
@@ -219,14 +227,14 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
   useBackLayer(BACK.detail, covers, close);
   // Escape closes the card, and the keyboard is on its row again. In a field it is for the field
   useEffect(() => {
-    if (!chosen) return;
+    if (!chosen && !lost) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || isTypingTarget(event.target) || document.querySelector('[role="dialog"]')) return;
       close();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [chosen, close]);
+  }, [chosen, lost, close]);
 
   const showLine = (line: Line) => {
     const next = pick.color(line.id, 'stuck');
@@ -250,18 +258,19 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
     sought.current = null;
     row?.scrollIntoView({ block: 'center' });
   });
-  /** The question whose words came back, where no card has a field with them any more. */
-  const [lost, setLost] = useState<string | null>(null);
-  const lostWords = useDraftNote(lost ?? '');
   useEffect(() => {
     if (!wanted) return;
-    const entry = find(list, wanted.key);
-    if (entry) show(entry, true);
-    setLost(entry && keyOf(entry) === wanted.key ? null : wanted.key);
+    const [key, ...more] = wanted.keys;
+    const entry = find(list, key);
+    if (more.length === 0 && entry && keyOf(entry) === key) return show(entry, true);
+    choose(null);
+    setLost(wanted.keys);
   }, [wanted]);
 
   /** The question after this one opens, also from the top of the list when it was the last. */
   const goOn = (entry: Entry) => {
+    // Back to the others that came back with it
+    if (lost) return close();
     const at = listed.findIndex((other) => rowKey(other) === rowKey(entry));
     const next = [...listed.slice(at + 1), ...listed.slice(0, Math.max(0, at))]
       .find((other) => questionOf(other, list) && threadOf(other, list) && !isAnswered(answered, other) && (!reason || reasonOf(other) === reason));
@@ -417,7 +426,6 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
     </div>
   );
 
-  const gaveUp = changes.filter((change: FlowChange) => hasGivenUp(change)).length;
   const isStuck = stuck.length === 0 ? <b>Nothing is stuck.</b> : <b className="flow-red">{one(stuck.length, 'point is', 'points are')} stuck.</b>;
   const documentsSay = () => {
     if (!first) return <>{isStuck} {fullest?.count > 0 && <><Press onPress={() => showLine(fullest.line)}>{fullest.line.name}</Press> in {fullest.name} has the most: {inNumbers(fullest.count)}.</>}</>;
@@ -438,12 +446,15 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
     </p>
   );
 
-  const panel = entry && (
-    <FlowCard key={chosen} {...shown!} answer={answerOf(entry)} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} takesFocus={takesFocus}
+  const panel = entry ? (
+    <FlowCard key={chosen} {...shown!} newest={list} answer={answerOf(entry)} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} takesFocus={takesFocus}
       onClose={close} onAnswered={() => goOn(entry)} />
+  ) : lost && (
+    <LostCard keys={lost} find={(key) => find(list, key)} answers={answers} phone={phone} onClose={close}
+      onShow={(entry) => { show(entry, true); setLost(lost); }} />
   );
   const tabs = views.length > 1 && (
-    <Tabs size={phone ? 'compact' : tabSize} aria-label="What to show" idPrefix="flow-view" selectedIndex={views.indexOf(view)} onSelect={(index) => { setView(views[index]); setOpen(null); setChosen(null); }}>
+    <Tabs size={phone ? 'compact' : tabSize} aria-label="What to show" idPrefix="flow-view" selectedIndex={views.indexOf(view)} onSelect={(index) => { setView(views[index]); setOpen(null); choose(null); }}>
       {views.map((name, index) => <TabsItem key={name} index={index} label={VIEWS[name]} />)}
     </Tabs>
   );
@@ -473,13 +484,6 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
       <div className="relative flex min-h-0 flex-1">
         <div ref={scroll} className="flow-scroll" data-flow-scroll>
           {failure}
-          {lost && lostWords && (
-            <div role="status" className="flow-notice">
-              <b>This question is not in the list any more.</b> What you typed for it:
-              <p className="flow-given-words">“{lostWords.trim()}”</p>
-              <Button type="button" size="compact" variant="secondary" className="mt-2" onClick={() => writeNote(lost, '')}>Delete</Button>
-            </div>
-          )}
           <div className="flow-top" data-view={view}>
             {says ?? <p className="flow-says">The list has nothing in it.</p>}
             {view === 'changes' ? gaveUp > 0 && (

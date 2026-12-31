@@ -140,6 +140,8 @@ export interface FlowAnswer {
   state: FlowAnswerState;
   /** Why it came back, as a person reads it. */
   why?: string;
+  /** With `back`: T3 gave no answer, so nobody knows whether it arrived. Without it nothing went out. */
+  unsure?: true;
 }
 
 /** What the snapshot says of Flow. It is left out while there is no list, and then nothing of Flow shows anywhere. */

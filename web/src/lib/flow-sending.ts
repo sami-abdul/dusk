@@ -28,6 +28,10 @@ const GIVE_UP_MS = 15_000;
 /** A press this old that no window works on is left over from one that closed. */
 const LEFT_MS = 20_000;
 const LONG_MS = 12_000;
+/** An Undo that takes longer than this leads nobody away from what they do by then. */
+const QUICK_MS = 2_000;
+/** Another window can have a state of the server that is a moment older. */
+const A_WHILE_MS = 3_600_000;
 const PRESSES = 'ci.flow.press.';
 /** What this browser did once for an answer that came back: put its words into the box, and say so. */
 const DONE = { words: 'ci.flow.words-back', told: 'ci.flow.told' } as const;
@@ -47,6 +51,13 @@ export function draftNote(raw: string | null): string {
 }
 export const writeNote = (key: string, note: string): void =>
   writeCardDraft(flowDraftKey(key), note ? JSON.stringify({ askMessageId: null, rows: {}, note, reopened: [] }) : null);
+/** What stands in the field of a question at this moment. The last letter may not be drawn yet. */
+export const noteNow = (key: string): string => draftNote(readCardDraft(flowDraftKey(key)));
+/** Whether something is typed for it. A page that asks for no more is not drawn again with every letter. */
+export function useIsTyped(key: string | null): boolean {
+  const read = () => key !== null && noteNow(key) !== '';
+  return useSyncExternalStore(subscribeCardDrafts, read, read);
+}
 export function useDraftNote(key: string): string {
   const read = () => readCardDraft(flowDraftKey(key));
   const raw = useSyncExternalStore(subscribeCardDrafts, read, read);
@@ -55,8 +66,17 @@ export function useDraftNote(key: string): string {
 /** Puts words back into their box, before what was typed there since. */
 function putBack(key: string, words: string | undefined): void {
   if (!words?.trim()) return;
-  const others = draftNote(readCardDraft(flowDraftKey(key)));
+  const others = noteNow(key);
   if (others.trim() !== words.trim()) writeNote(key, others.trim() ? `${words.trim()}\n\n${others}` : words);
+}
+/** Takes what is typed for one question to the field of another. */
+export function moveNote(from: string, to: string): void {
+  if (from === to) return;
+  asOne(() => {
+    const words = noteNow(from);
+    writeNote(from, '');
+    putBack(to, words);
+  });
 }
 
 const readPress = (id: string): Press | null => {
@@ -69,11 +89,15 @@ const readPress = (id: string): Press | null => {
 const keepPress = (id: string, press: Press | null) => share(PRESSES + id, press && JSON.stringify(press));
 const pressesNow = () => [...sharedUnder(PRESSES).keys()].flatMap((id) => readPress(id) ?? []);
 
-let openQuestion: (key: string) => void = () => undefined;
-/** The app says how a question opens. */
-export function openQuestionsWith(open: (key: string) => void): void {
-  openQuestion = open;
+let openQuestions: (keys: readonly string[]) => void = () => undefined;
+/** The app says how questions open, by the keys of their answers. */
+export function openQuestionsWith(open: (keys: readonly string[]) => void): void {
+  openQuestions = open;
 }
+/** How often somebody pressed anything. */
+let presses = 0;
+const onPress = () => { presses += 1; };
+const PRESS = ['pointerdown', 'keydown'] as const;
 
 /** The newest state of the server. */
 let answers: readonly FlowAnswer[] = [];
@@ -85,7 +109,7 @@ const gone = new Set<string>();
 const offered = new Set<string>();
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const noteOf = (id: string) => ({ id: `flow:${id}`, description: undefined, action: undefined, duration: LONG_MS });
-const openAction = (key: string) => ({ label: 'Open', onAction: () => openQuestion(key) });
+const openAction = (...keys: string[]) => ({ label: 'Open', onAction: () => openQuestions(keys) });
 /** What Flow itself answers with. Nothing of the press is on its way then, whatever became of the tries before. */
 const REFUSED = [400, 404, 409];
 /** What anything before Flow answers with, such as a sign-in that is over. That says nothing of an earlier try. */
@@ -141,16 +165,15 @@ export async function takeBack(id: string): Promise<void> {
   const press: Press | null = readPress(id) ?? (known ? { request: requestOf(known), at: known.at, step: 'taken' } : null);
   if (!press || press.step === 'back') return;
   offered.delete(id);
-  await bringBack(id, press, true);
+  const [before, since] = [presses, Date.now()];
+  await bringBack(id, press, true, () => presses === before && Date.now() - since < QUICK_MS);
 }
 const requestOf = ({ id, ask, entry, answer, words }: FlowAnswer): FlowAnswerRequest =>
   ({ id, ...(ask === undefined ? { entry } : { ask }), ...(answer !== undefined && { answer }), ...(words !== undefined && { words }) });
 
-/** Has the server take a press back, and asks until it answers. */
-async function bringBack(id: string, press: Press, undo = press.undo): Promise<void> {
+/** Has the server take a press back, and asks until it answers. `waits`: the person still waits for the question to open. */
+async function bringBack(id: string, press: Press, undo = press.undo, waits = () => false): Promise<void> {
   const back: Press = { ...press, step: 'back', ...(undo && { undo }) };
-  /** The server had it, and shows it no more. What it was for has changed, so nobody else says what became of it. */
-  const wasTaken = press.step === 'taken' && !undo;
   keepPress(id, back);
   busy.add(id);
   const since = Date.now();
@@ -167,12 +190,13 @@ async function bringBack(id: string, press: Press, undo = press.undo): Promise<v
       }
       // Another window settled it meanwhile
       if (!readPress(id)) return;
-      if (fate === 'back' || (fate === 'undone' && wasTaken)) return cameBack(id, press.request);
-      if (fate === 'undone') return giveBack(id, back, undo ? null : 'No answer came in time.');
+      if (fate === 'undone') return giveBack(id, back, undo ? null : 'No answer came in time.', waits());
+      // The state of the server has it with its words, and says why
+      if (fate === 'back') return void keepPress(id, null);
       if (fate) {
         keepPress(id, fate === 'going' ? { ...press, step: 'taken' } : null);
         if (undo) toast.warning(fate === 'sent' ? 'It went out already' : 'It goes out already', noteOf(id));
-        else if (!wasTaken) toast.success('Sent', { ...noteOf(id), duration: REPLY_UNDO_MS });
+        else toast.success('Sent', { ...noteOf(id), duration: REPLY_UNDO_MS });
         return;
       }
       const isLate = Date.now() - since > GIVE_UP_MS;
@@ -184,49 +208,52 @@ async function bringBack(id: string, press: Press, undo = press.undo): Promise<v
   }
 }
 
-/** Nothing went out. The words are in their box again. `why` is null after an Undo, which leads back to the question. */
-function giveBack(id: string, { request }: Press, why: string | null): void {
+/** Nothing went out. The words are in their box again. `why` is null after an Undo, which leads back to the question while the person `waits` for that. */
+function giveBack(id: string, { request }: Press, why: string | null, waits = false): void {
   const key = answerKey(request);
   gone.add(id);
   asOne(() => {
     keepPress(id, null);
     putBack(key, request.words);
   });
-  if (why === null) {
+  if (why !== null) toast.error('Nothing was sent', { ...noteOf(id), description: why, action: openAction(key) });
+  else if (waits) {
     toast.dismiss(noteOf(id).id);
-    openQuestion(key);
-  } else toast.error('Nothing was sent', { ...noteOf(id), description: why, action: openAction(key) });
+    openQuestions([key]);
+  } else toast.success('Taken back', { ...noteOf(id), description: 'Nothing was sent.', action: openAction(key) });
 }
 
-/** The server had it and did not get it through. This browser puts the words back once and says so once. */
-function cameBack(id: string, request: FlowAnswerRequest, why = 'This has changed since. Look at it again.'): void {
-  const key = answerKey(request);
-  gone.add(id);
-  asOne(() => {
-    keepPress(id, null);
-    if (once('words', id)) putBack(key, request.words);
-  });
-  tell(id, key, why);
-}
-/** A window that nobody looks at leaves the notice to the others. */
-function tell(id: string, key: string, why: string | undefined): void {
-  if (!document.hidden && once('told', id)) toast.error('Your answer did not get through', { ...noteOf(id), description: why, action: openAction(key) });
+/** What did not get through, in one notice, however many they are. */
+function tell(back: readonly FlowAnswer[]): void {
+  const [first] = back;
+  const action = openAction(...back.map(answerKey));
+  if (back.length === 1) {
+    const note = { ...noteOf(first.id), description: first.why, action };
+    return void (first.unsure ? toast.warning('Not sure it arrived', note) : toast.error('Your answer did not get through', note));
+  }
+  const unsure = back.filter((one) => one.unsure).length;
+  const note = { ...noteOf('back'), description: 'Open them to see what you answered.', action };
+  if (unsure === back.length) toast.warning(`Not sure that ${unsure} answers arrived`, note);
+  else toast.error(`${back.length - unsure} of your answers did not get through`, { ...note, ...(unsure > 0 && { description: `Nobody knows whether ${unsure} more arrived.` }) });
 }
 
-/** Whether this browser does it for the first time. */
+/** Whether this browser does it for the first time. It knows an answer for as long as the server shows it. */
 function once(what: keyof typeof DONE, id: string): boolean {
-  let done: string[] = [];
+  let done: Record<string, number> = {};
   try {
-    done = JSON.parse(readShared(DONE[what]) ?? '[]') as string[];
+    done = JSON.parse(readShared(DONE[what]) ?? '{}') as Record<string, number>;
   } catch {
     // Done once more
   }
-  if (done.includes(id)) return false;
-  share(DONE[what], JSON.stringify([...done, id].slice(-50)));
+  if (Object.hasOwn(done, id)) return false;
+  const shown = new Set(answers.map((one) => one.id));
+  const known = Object.entries(done).filter(([one, at]) => shown.has(one) || Date.now() - at < A_WHILE_MS);
+  share(DONE[what], JSON.stringify(Object.fromEntries([...known, [id, Date.now()]])));
   return true;
 }
 
 function look(): void {
+  const news: FlowAnswer[] = [];
   for (const answer of answers) {
     const press = readPress(answer.id);
     // Until it is out the press stays here with its words. What is on its way back stays until its fate is known
@@ -235,13 +262,17 @@ function look(): void {
     if (answer.state !== 'waiting' && offered.delete(answer.id) && answer.state !== 'back') toast.dismiss(noteOf(answer.id).id);
     if (answer.state !== 'back' || gone.has(answer.id)) continue;
     if (once('words', answer.id)) putBack(answerKey(answer), answer.words);
-    tell(answer.id, answerKey(answer), answer.why);
+    // A window that nobody looks at leaves the notice to the others
+    if (!document.hidden && once('told', answer.id)) news.push(answer);
   }
+  if (news.length > 0) tell(news);
   const shown = new Set(answers.map(({ id }) => id));
   for (const press of pressesNow()) {
     const { id } = press.request;
     if (busy.has(id) || shown.has(id) || Date.now() - Date.parse(press.at) < LEFT_MS) continue;
-    void bringBack(id, press);
+    // The server had it, and its question is over. One that does not get through is shown again
+    if (press.step === 'taken') keepPress(id, null);
+    else void bringBack(id, press);
   }
 }
 
@@ -253,9 +284,11 @@ export function followAnswers(state: FlowState): () => void {
   clearInterval(timer);
   timer = setInterval(look, LEFT_MS / 2);
   document.addEventListener('visibilitychange', look);
+  for (const name of PRESS) document.addEventListener(name, onPress, true);
   return () => {
     clearInterval(timer);
     document.removeEventListener('visibilitychange', look);
+    for (const name of PRESS) document.removeEventListener(name, onPress, true);
   };
 }
 

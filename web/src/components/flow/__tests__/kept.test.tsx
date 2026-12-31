@@ -1,0 +1,106 @@
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FlowPoint } from '@dusk/shared';
+import { placeList, questionOf } from '@dusk/shared/flow';
+import { flowShop } from '../../../../../packages/shared/src/__tests__/fixtures/flow-shop';
+import { installSessionStorage } from '@/components/composer/__tests__/card-harness';
+import { noteNow, writeNote } from '@/lib/flow-sending';
+import { useKept, type Kept } from '../FlowCard';
+
+const NOW = Date.parse('2027-03-02T10:00:00Z');
+const ID = 'cart-12';
+/** The shop, in which one point changed or went. */
+const listWith = (change: (point: FlowPoint) => FlowPoint | null = (point) => point) => {
+  const shop = flowShop(NOW);
+  return placeList({ ...shop, points: shop.points.flatMap((point) => (point.id === ID ? change(point) ?? [] : point)) });
+};
+const other = (id: string, question: string) => listWith((point) => ({ ...point, ask: { ...point.ask!, id, question } }));
+const red = listWith(({ ask: _, ...point }) => point);
+const late = listWith(({ ask: _, ...point }) => ({ ...point, why: { reason: 'Waits for another change' } }));
+
+let root: Root;
+let kept: Kept | null;
+function Card({ list, chosen }: { list: ReturnType<typeof listWith>; chosen: string | null }) {
+  kept = useKept(chosen, chosen === null ? undefined : list.entries.get(chosen), list);
+  return null;
+}
+const show = (list = listWith(), chosen: string | null = ID) => act(async () => root.render(<Card list={list} chosen={chosen} />));
+const type = (key: string, words: string) => act(async () => writeNote(key, words));
+const asks = () => (kept ? questionOf(kept.entry, kept.list)?.question : undefined);
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  installSessionStorage();
+  root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.unstubAllGlobals();
+});
+
+describe('the question of an open card', () => {
+  it('is the new one at once while nothing is typed', async () => {
+    await show();
+    await show(other('ask-50', 'Who gets the bill?'));
+    expect([kept!.held, asks()]).toEqual([null, 'Who gets the bill?']);
+    await show(listWith(() => null));
+    expect(kept).toBeNull();
+  });
+
+  it.each([
+    ['another question', other('ask-50', 'Who gets the bill?'), 'ask:ask-50'],
+    ['the same question in other words', other('ask-12', 'Who gets the bill?'), 'ask:ask-12'],
+    ['no question of an agent any more', red, `entry:${ID}`],
+  ])('stays while something is typed for it, and the list brings %s', async (_, next, place) => {
+    await show();
+    await type('ask:ask-12', 'Send a co');
+    await show(next);
+    expect([kept!.held, asks()]).toEqual(['changed', 'Whose address is on the bill?']);
+    await type('ask:ask-12', 'Send a copy.');
+    expect(kept!.held).toBe('changed');
+    // It shows the question as it is now, with the words in its field
+    await act(async () => kept!.showNow());
+    expect([kept!.held, asks()]).toEqual([null, questionOf(next.entries.get(ID)!, next)!.question]);
+    expect(noteNow(place)).toBe('Send a copy.');
+    expect(place === 'ask:ask-12' ? '' : noteNow('ask:ask-12')).toBe('');
+  });
+
+  it('stays also when only the reason is another one', async () => {
+    await show(red);
+    await type(`entry:${ID}`, 'Wait.');
+    await show(late);
+    expect([kept!.held, kept!.entry.why!.reason]).toEqual(['changed', 'Tests are red']);
+    await act(async () => kept!.showNow());
+    expect([kept!.held, kept!.entry.why!.reason, noteNow(`entry:${ID}`)]).toEqual([null, 'Waits for another change', 'Wait.']);
+  });
+
+  it('gives way to the new one once nothing is typed any more', async () => {
+    await show();
+    await type('ask:ask-12', 'Send');
+    await show(other('ask-50', 'Who gets the bill?'));
+    await type('ask:ask-12', '');
+    expect([kept!.held, asks()]).toEqual([null, 'Who gets the bill?']);
+  });
+
+  it('stays with its field when its entry goes, also while all of it is typed anew', async () => {
+    await show();
+    await type('ask:ask-12', 'Send');
+    await show(listWith(() => null));
+    expect(kept!.held).toBe('gone');
+    await type('ask:ask-12', '');
+    await show(listWith(() => null));
+    expect(kept!.held).toBe('gone');
+    await show();
+    expect(kept!.held).toBeNull();
+  });
+
+  it('hands the words on when the card closes', async () => {
+    await show();
+    await type('ask:ask-12', 'Send a copy.');
+    const next = other('ask-50', 'Who gets the bill?');
+    await show(next);
+    await show(next, null);
+    expect([noteNow('ask:ask-12'), noteNow('ask:ask-50')]).toEqual(['', 'Send a copy.']);
+  });
+});

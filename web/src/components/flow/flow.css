@@ -218,6 +218,8 @@
 .flow-notice > b { color: var(--ink); font-weight: inherit; font-variation-settings: "wght" 580; }
 .flow-notice[data-bad] { background: var(--u-high-soft); color: var(--u-high-ink); }
 .flow-notice[data-bad] > b { color: inherit; }
+.flow-held { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.flow-held p { flex: 1 1 200px; }
 .flow-nowhere { border-top: 1px solid var(--hairline); padding: 12px 16px max(12px, env(safe-area-inset-bottom)); color: var(--ink-secondary); font-size: 12.5px; line-height: 18px; }
 /* No question stands above it */
 .flow-about[data-first] { padding-top: 0; }
