@@ -131,6 +131,8 @@ export interface FlowAnswer {
   /** The question by its ID. Or the entry, where no agent asked. Exactly one of the two is there. */
   ask?: string;
   entry?: string;
+  /** With `entry`: the reason that stood there. What they wrote belongs to that question alone, and `answerPlace` finds it only while it is still asked. */
+  reason?: string;
   /** The pressed answer, by its label. */
   answer?: string;
   /** What the person typed. */
@@ -140,6 +142,8 @@ export interface FlowAnswer {
   state: FlowAnswerState;
   /** Why it came back, as a person reads it. */
   why?: string;
+  /** With `back`: T3 gave no answer, so nobody knows whether it arrived. Without it nothing went out. */
+  unsure?: true;
 }
 
 /** What the snapshot says of Flow. It is left out while there is no list, and then nothing of Flow shows anywhere. */
