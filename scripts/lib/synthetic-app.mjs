@@ -1555,6 +1555,7 @@ export async function bootSyntheticApp(options = {}) {
     excludeThreadTitlePatterns: [],
     prReviewerRules: [],
     mediaRoots: [dirs.media],
+    ...(options.flowFile && { flowFile: options.flowFile }),
     workspaces: [
       { ...FIXTURE.workspaces[0], githubRepos: ['studio/core'] },
       { ...FIXTURE.workspaces[1], trackerSources: ['plane'] },

@@ -1,0 +1,141 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DashboardSnapshot, FlowAnswer, FlowList } from '@dusk/shared';
+import { placeList, type Entry } from '@dusk/shared/flow';
+import { flowShop } from '../../../../../packages/shared/src/__tests__/fixtures/flow-shop';
+import { installSessionStorage } from '@/components/composer/__tests__/card-harness';
+import { FluidProvider } from '@/lib/fluid-provider';
+import { writeNote } from '@/lib/flow-sending';
+import { daysAgo, FlowCard } from '../FlowCard';
+import { FlowPage } from '../FlowPage';
+import { useFlowList } from '../useFlowList';
+
+vi.mock('../useFlowList', () => ({ useFlowList: vi.fn() }));
+
+const NOW = Date.parse('2027-03-02T10:00:00Z');
+const HOUR = 3_600_000;
+const ago = (hours: number) => new Date(NOW - hours * HOUR).toISOString();
+const own = { snapshot: { cards: [], voiceStatus: { available: true }, subscriptions: [], workstreams: [] } as unknown as DashboardSnapshot, onSnapshot: () => undefined, keysEnabled: true };
+const none = () => undefined;
+const words = (html: string) => html.replaceAll(/<[^>]+>/g, ' ').replaceAll('&#x27;', "'").replaceAll(/\s+/g, ' ');
+const render = (page: React.ReactNode) => renderToStaticMarkup(<FluidProvider>{page}</FluidProvider>);
+
+beforeEach(() => { installSessionStorage(); });
+afterEach(() => { vi.unstubAllGlobals(); });
+
+describe('the page', () => {
+  function page(change: (list: FlowList) => FlowList = (list) => list, { made = ago(0.1), answers = [] as FlowAnswer[], failed = null as string | null, shown = true, unread = [] as { id: string; why: string }[] } = {}) {
+    vi.mocked(useFlowList).mockReturnValue({ shown: shown ? { rev: 'r', list: placeList(change(flowShop(NOW))), unread, unreadCount: unread.length && 12 } : null, failed, loading: false, again: none });
+    return render(<FlowPage state={{ made, rev: 'r', answers }} nowMs={NOW} own={own} />);
+  }
+  const tabs = (html: string) => ['Master documents', 'Planned to live', 'Open changes'].filter((name) => html.includes(name));
+
+  it('says what is stuck and what waits for the person, and counts every point once', () => {
+    const said = words(page());
+    expect(said).toContain('11 points are stuck. 6 questions wait for you, the oldest for 9 days in Orders and returns .');
+    expect(tabs(page())).toEqual(['Master documents', 'Planned to live', 'Open changes']);
+  });
+
+  it('has no tab for a view with nothing in it', () => {
+    expect(tabs(page((list) => ({ ...list, changes: [] })))).toEqual(['Master documents', 'Planned to live']);
+    expect(tabs(page((list) => ({ ...list, points: [], products: list.products.map(({ asks: _, ...product }) => ({ ...product, parts: [] })) })))).toEqual([]);
+    expect(words(page((list) => ({ ...list, points: [], products: [], changes: [], groups: [] })))).toContain('The list has nothing in it.');
+  });
+
+  it.each([[0.9, false], [1.1, true], [-0.05, false], [-0.2, true]])('lets the time stand out for a list that is %s hours old: %s', (hours, late) => {
+    expect(page(undefined, { made: ago(hours) }).includes('data-late')).toBe(late);
+  });
+
+  it('takes a day without an hour for that day', () => {
+    expect(page(undefined, { made: '2027-03-02' })).not.toContain('data-late');
+    expect(page(undefined, { made: '2027-02-28' })).toContain('data-late');
+  });
+
+  it('says that the list could not be read, with another try, and shows the one before', () => {
+    const failed = 'Dusk does not answer.';
+    const before = words(page(undefined, { failed }));
+    expect(before).toContain('The newest list could not be read. Dusk does not answer. You see the one before. Try again');
+    expect(before).toContain('points are stuck');
+    expect(words(page(undefined, { failed, shown: false }))).toContain('The list could not be read. Dusk does not answer. Try again');
+  });
+
+  it('names the entries that were left out, each with its reason', () => {
+    const html = page(undefined, { unread: [{ id: 'cart-99', why: 'It has no title.' }] });
+    expect(words(html)).toContain('12 entries of the list could not be read:');
+    expect(html).toContain('aria-label="cart-99: It has no title."');
+  });
+
+  it('takes an answer that somebody gave in any window off what waits, and brings it back a day later', () => {
+    const answer = (hours: number): FlowAnswer => ({ id: 'one', ask: 'ask-14', answer: 'The shop', at: ago(hours), state: 'sent' });
+    expect(words(page(undefined, { answers: [answer(1)] }))).toContain('5 questions wait for you');
+    expect(words(page(undefined, { answers: [answer(25)] }))).toContain('6 questions wait for you');
+    expect(words(page(undefined, { answers: [{ ...answer(1), state: 'back', why: 'T3 did not take the answer.' }] }))).toContain('6 questions wait for you');
+  });
+});
+
+describe('the card', () => {
+  const list = placeList({ ...flowShop(NOW), threads: [{ name: 'lead', id: 'one' }] });
+  const card = (entry: Entry, answer?: FlowAnswer, more: Partial<Parameters<typeof FlowCard>[0]> = {}) =>
+    render(<FlowCard entry={entry} list={list} answer={answer} nowMs={NOW} own={own} phone={false} onClose={none} onAnswered={none} answerOf={none} {...more} />);
+  const asked = list.entries.get('cart-12')!;
+  const answers = (html: string) => [...html.matchAll(/data-flow-answer="([^"]+)"/g)].map(([, label]) => label.replaceAll('&#x27;', "'"));
+  const given: FlowAnswer = { id: 'one', ask: 'ask-12', answer: 'Both', words: 'Send a copy.', at: ago(1), state: 'sent' };
+
+  it('shows the question with its answers, what is wrong, where it is stuck and who gets the answer', () => {
+    const html = card(asked);
+    expect(answers(html)).toEqual(["The first payer's", 'Both', 'The buyer picks one at the last step, with the address of the first payer filled in already']);
+    const said = words(html);
+    expect(said).toContain('Whose address is on the bill?');
+    expect(said).toContain('The test with two cards failed three times.');
+    expect(said).toContain('Stuck for 8 days on the way to “Reviewed”.');
+    expect(said).toContain('Your answer goes to the thread “lead”.');
+    expect(html).toContain('Record a voice note');
+    expect(html).not.toContain('Attach files');
+  });
+
+  it('shows what was answered in place of the buttons, and Undo until it is out', () => {
+    const [sent, waiting] = [card(asked, given), card(asked, { ...given, state: 'waiting' })];
+    for (const html of [sent, waiting]) {
+      expect(answers(html)).toEqual([]);
+      expect(words(html)).toContain('Your answer Both “Send a copy.”');
+    }
+    expect(sent).not.toContain('Undo');
+    expect(waiting).toContain('Undo');
+  });
+
+  it('opens the question again when an answer came back, and says why', () => {
+    const html = card(asked, { ...given, state: 'back', why: 'T3 did not take the answer.' });
+    expect(answers(html)).toHaveLength(3);
+    expect(words(html)).toContain('Your answer did not get through. T3 did not take the answer. Both “Send a copy.”');
+  });
+
+  it('opens the question again a day later, with what was answered', () => {
+    const html = card(asked, { ...given, at: ago(25) });
+    expect(answers(html)).toHaveLength(3);
+    expect(words(html)).toContain('You answered this yesterday. It is still in the list. Both “Send a copy.”');
+    expect(daysAgo(ago(72), NOW)).toBe('3 days ago');
+  });
+
+  it('says that an answer has nowhere to go where the list names no thread, without a button or a field', () => {
+    const html = card(asked, undefined, { list: placeList({ ...flowShop(NOW), threads: [] }) });
+    expect(words(html)).toContain('An answer has nowhere to go. The list names no thread for it.');
+    expect(words(html)).toContain('Whose address is on the bill?');
+    expect(answers(html)).toEqual([]);
+    expect(html).not.toContain('<textarea');
+  });
+
+  it('keeps what somebody types for an entry that has left the list', () => {
+    writeNote('ask:ask-12', 'Send a copy.');
+    const html = card(asked, undefined, { isGone: true });
+    expect(words(html)).toContain('This is not in the list any more, so nothing can be sent. What you typed is below.');
+    expect(words(html)).toContain('What you typed Send a copy.');
+    expect(answers(html)).toEqual([]);
+  });
+
+  it('offers the standard question of its reason, and words of the person for anything else', () => {
+    expect(answers(card(list.entries.get('cart-17')!))).toEqual(['Repair and test again', 'Leave it for now']);
+    const other = card(list.entries.get('cart-14')!);
+    expect(answers(other)).toEqual([]);
+    expect(words(other)).toContain('What you write goes to the thread “lead”.');
+  });
+});

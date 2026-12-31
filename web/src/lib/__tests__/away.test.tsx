@@ -515,6 +515,18 @@ describe('a screen that opens while Dusk is stopped', () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
+  it('is not loaded ahead while nobody needs it', async () => {
+    let isWanted = false;
+    const load = vi.fn(async () => part);
+    lazyPart(load, () => isWanted);
+    await loadAhead();
+    expect(load).not.toHaveBeenCalled();
+    isWanted = true;
+    await loadAhead();
+    await loadAhead();
+    expect(load).toHaveBeenCalledOnce();
+  });
+
   it('opens at once when it was loaded before, and shows the placeholder only until then', async () => {
     const Notes = lazyPart(async () => ({ default: ({ of }: { of: string }) => <p>{`Notes of ${of}`}</p> }));
     const html = () => renderToStaticMarkup(<Suspense fallback="On its way"><Notes of="Dana" /></Suspense>);

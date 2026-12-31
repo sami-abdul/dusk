@@ -766,6 +766,14 @@ describe('what "Not sent" lists of a closed card', () => {
     expect(box(forms[0].id)).toEqual(['Blue', undefined]);
   });
 
+  it('is nothing of what somebody types for a question of Flow, which is no card', async () => {
+    await write(asks('flow:ask:ask-12', 1), 'Send a copy.');
+    await show(open);
+    expect(questions).toEqual([]);
+    expect(listed()).toEqual([]);
+    expect(box('flow:ask:ask-12')).toEqual(['Send a copy.', undefined]);
+  });
+
   it('asks about more than a hundred cards in several questions', async () => {
     for (let one = 0; one < 101; one += 1) await write(asks(`card-${one}`, 1), 'Blue');
     server = has();
