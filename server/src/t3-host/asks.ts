@@ -891,6 +891,8 @@ export interface ThreadEvidence {
   plainSince?: number;
   /** Only for the extra question. T3 may no longer send the message that began its run. */
   agentSince?: number;
+  /** Without Flow only the asks from this moment would have a card. */
+  otherwiseFrom?: number;
   /** A reminder belongs to neither search. Otherwise, whether another agent began the turn. */
   plainKinds?: ReadonlyMap<string, PlainKind>;
   /** An ordinary question still waits, so a turn whose start is missing cannot replace it. */

@@ -1430,9 +1430,11 @@ export class EnvironmentAggregator {
       this.tellReach(environmentId, held);
       const gone = this.unheard(environmentId, held);
       // A form answer or approval feedback can be the person's first word. Count it before removing T3's copies.
-      const firstWord = isOpenedByPerson(held.row) ? -Infinity : held.evidence.marks.find((m) => m.human)?.at ?? held.evidence.humanAt;
+      const opened = isOpenedByPerson(held.row.byFlow ? { ...held.row, byFlow: false } : held.row);
+      const firstWord = opened ? -Infinity : held.evidence.marks.find((m) => m.human)?.at ?? held.evidence.humanAt;
+      held.evidence.otherwiseFrom = held.row.byFlow && !opened ? (Number.isFinite(firstWord) ? firstWord : Infinity) : undefined;
       held.evidence.plainSince = plainSince;
-      held.evidence.agentSince = Math.max(firstWord, this.cards.oldUntil.agentTurns - PLAIN_MS);
+      held.evidence.agentSince = Math.max(held.row.byFlow ? -Infinity : firstWord, this.cards.oldUntil.agentTurns - PLAIN_MS);
       // What they said to a request of T3's own counts from when T3 says how that ended, so this comes first.
       this.closeRequests(environmentId, threadId, held);
       const state = { ...held, evidence: this.evidenceOf(environmentId, threadId)! };

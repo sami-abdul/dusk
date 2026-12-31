@@ -176,6 +176,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   aggregate.pulls = deps.pulls;
   const closing = new AbortController();
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
+  sync.onFlowThreads = (ids) => localAdapter()?.takeFlowThreads(ids);
   sync.environmentFeed = (base, hiddenGroups) => aggregate.merge(base, hiddenGroups);
   sync.environmentShows = (card) => aggregate.shows(card) && !aggregate.holds(card);
   sync.environmentCardShown = (card) => aggregate.shows(card);

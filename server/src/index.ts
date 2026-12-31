@@ -2822,7 +2822,10 @@ export async function createApp(opts?: {
   environments.onWork(() => { if (pages.size > 0) foundWorkstreams.noticed(); });
   sync.workDone = () => foundWorkstreams.done;
 
-  const flow = config.flowFile ? new FlowFile(config.flowFile, () => sync.announce()) : undefined;
+  const flow = config.flowFile ? new FlowFile(config.flowFile, () => {
+    if (sync.flow?.list) sync.nameFlowThreads(sync.flow.list.threads);
+    sync.announce();
+  }) : undefined;
   if (flow) {
     sync.flow = flow;
     app.addHook('onReady', async () => flow.start(!opts?.disableTimer));
