@@ -272,7 +272,9 @@ export async function run({ report, rig, scene, out }) {
         { tool: 't3_thread_send', input: { threadId: id, message: 'Ask with a form.' } },
         { say: 'I asked for a form.' },
       ] });
-      const s = await when('the form', (s) => s.cards.some((c) => inThread(c, id) && c.metadata.t3Question));
+      const client = await rig.client('laptop');
+      await until('a pending form in T3', async () => (await client.thread(id)).runtimeRequests.some((r) => r.status === 'pending'));
+      const s = await when('the form from T3 in Needs you', (s) => s.cards.some((c) => inThread(c, id) && c.metadata.t3Question), 90_000, 1000);
       check(openThread(s, old, oldQuestion), 'The earlier thread lost its question.');
       return 'A plain question and a form appeared without a person writing there. The old thread still waits.';
     });
