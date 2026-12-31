@@ -160,8 +160,8 @@ export const isAnswered = (answered: { has(key: string): boolean }, entry: Entry
 export const answerStands = ({ state, at }: FlowAnswer, nowMs: number): boolean => state !== 'back' && nowMs - Date.parse(at) < FLOW_ANSWER_STANDS_MS;
 
 /** What an answer belongs to, by the ID of the question or of the entry. Null when that is not in the list any more. That is also so
-    for an entry where an agent has asked since: who answered the entry has not seen that question. */
-export function answerPlace(list: PlacedList, of: Pick<FlowAnswerRequest, 'ask' | 'entry'>): {
+    for an entry where an agent has asked since, or whose reason is another one now: the person has not seen that question. */
+export function answerPlace(list: PlacedList, of: Pick<FlowAnswerRequest, 'ask' | 'entry' | 'reason'>): {
   /** The question of an agent. Null for a standard question and for words alone. */
   ask: FlowAsk | null;
   /** What the person sees asked there: the agent's question, else the standard one for its reason, else nothing. */
@@ -174,7 +174,7 @@ export function answerPlace(list: PlacedList, of: Pick<FlowAnswerRequest, 'ask' 
   thread: { name: string; id: string } | null;
 } | null {
   const entry = of.ask === undefined ? list.entries.get(of.entry ?? '') : list.asks.get(of.ask);
-  if (!entry || (of.ask === undefined && entry.ask)) return null;
+  if (!entry || (of.ask === undefined && (entry.ask || entry.why?.reason !== of.reason))) return null;
   const whole = isWholeAsk(entry);
   return {
     ask: entry.ask ?? null, question: questionOf(entry, list), entry: whole ? null : entry, thread: threadOf(entry, list),

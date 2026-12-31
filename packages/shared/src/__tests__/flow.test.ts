@@ -74,9 +74,9 @@ describe('what an answer belongs to', () => {
   });
 
   it('finds the standard question of an entry, or nothing asked there', () => {
-    expect(answerPlace(shop, { entry: 'cart-17' })).toMatchObject({ ask: null, question: { reason: 'Tests are red' }, entry: { id: 'cart-17' }, about: 'cart-17' });
-    expect(answerPlace(shop, { entry: 'cart-14' })).toMatchObject({ ask: null, question: null, about: 'cart-14 (3.4)' });
-    expect(answerPlace(shop, { entry: '158' })).toMatchObject({ question: null, about: '158' });
+    expect(answerPlace(shop, { entry: 'cart-17', reason: 'Tests are red' })).toMatchObject({ ask: null, question: { reason: 'Tests are red' }, entry: { id: 'cart-17' }, about: 'cart-17' });
+    expect(answerPlace(shop, { entry: 'cart-14', reason: 'Waits for another change' })).toMatchObject({ ask: null, question: null, about: 'cart-14 (3.4)' });
+    expect(answerPlace(shop, { entry: '158', reason: 'Collides in two files' })).toMatchObject({ question: null, about: '158' });
   });
 
   it('has no place for what is gone, and none at a question that the person has not seen', () => {
@@ -84,8 +84,20 @@ describe('what an answer belongs to', () => {
     expect(answerPlace(shop, { entry: 'cart-99' })).toBeNull();
     expect(answerPlace(shop, { ask: 'cart-12' })).toBeNull();
     expect(answerPlace(shop, { entry: 'ask-30' })).toBeNull();
-    expect(answerPlace(shop, { entry: 'cart-12' })).toBeNull();
+    for (const reason of ['Tests are red', undefined]) expect(answerPlace(shop, { entry: 'cart-12', reason })).toBeNull();
     expect(answerPlace(shop, {})).toBeNull();
+  });
+
+  it('counts an answer to one standard question never for another that has the same answers', () => {
+    const answers = [{ label: 'Try again' }, { label: 'Leave it' }];
+    const list = small([{ why: { reason: 'Tests are red' } }, { why: { text: 'Nobody knows.' } }, {}], {
+      questions: [{ reason: 'Tests are red', question: 'Run the tests once more?', answers }, { reason: 'Turned down', question: 'Write it anew?', answers }],
+    });
+    expect(answerPlace(list, { entry: 'p-0', reason: 'Tests are red' })).toMatchObject({ question: { question: 'Run the tests once more?' } });
+    for (const reason of ['Turned down', undefined]) expect(answerPlace(list, { entry: 'p-0', reason })).toBeNull();
+    // Both without a reason is the same one
+    for (const entry of ['p-1', 'p-2']) expect(answerPlace(list, { entry })).toMatchObject({ question: null, about: entry });
+    expect(answerPlace(list, { entry: 'p-2', reason: 'Tests are red' })).toBeNull();
   });
 
   it('goes to the named thread, else to the first one, else to nobody', () => {

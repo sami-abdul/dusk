@@ -15,6 +15,10 @@ The place of each entry of a Flow list, the question that stands there, who gets
 - **WHEN** an answer names a point, and an agent has asked a question of its own there since
 - **THEN** the answer has no place any more, so that it never goes out as one to a question that the person did not see
 
+#### Scenario: Another reason with the same answers
+- **WHEN** an answer names an entry and the reason that the person saw there, and the entry has another reason now
+- **THEN** the answer has no place any more, also when the standard question of the new reason has an answer with the same words
+
 #### Scenario: Answer older than a day
 - **WHEN** 24 hours have passed since the person answered a question that is still in the list
 - **THEN** the answer stands no longer and the question is open again
