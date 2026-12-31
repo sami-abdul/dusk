@@ -97,7 +97,7 @@ import {
 } from './actions/t3-dispatch.js';
 import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } from './adapters/index.js';
 import type { MacOs } from './adapters/macos.js';
-import { createFlowAnswers, UNCERTAIN, type Delivery, type FlowDelivery } from './flow/answers.js';
+import { createFlowAnswers, NOT_TAKEN, UNCERTAIN, type Delivery, type FlowDelivery } from './flow/answers.js';
 import { FlowFile } from './adapters/flow.js';
 import { createWhatsAppMacAdapter, type WhatsAppMacOptions } from './adapters/whatsapp-mac.js';
 import { CLOSE_LIMIT_MS, createRestarter, registerRestartRoutes, type RestartProcess } from './restart.js';
@@ -1383,7 +1383,7 @@ export async function createApp(opts?: {
 
   async function deliverFlow({ thread, words, record, uncertain, current }: FlowDelivery): Promise<Delivery> {
     if (!isValidThreadId(thread)) return { why: 'The thread ID is not valid.' };
-    const later = { why: uncertain ? UNCERTAIN : 'T3 did not take the answer. Check the connection and try again.', retry: true };
+    const later = { why: uncertain ? UNCERTAIN : NOT_TAKEN, retry: true };
     const refused = { why: uncertain ? UNCERTAIN : 'This thread cannot take an answer. Check it in T3.' };
     const opened = await openDraftThread(thread, true);
     if ('error' in opened) return opened.status === 503 ? later : refused;

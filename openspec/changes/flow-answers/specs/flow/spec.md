@@ -21,6 +21,11 @@ The server SHALL build the message from its latest list, check the destination a
 - **WHEN** a question has shorter text or a new thread when the answer leaves
 - **THEN** the latest text and thread apply, but an entry whose reason changed or a choice that disappeared comes back unsent
 
+#### Scenario: Several answers go to one thread
+- **WHEN** Undo ends while an earlier answer is still going to that thread
+- **THEN** this answer enters going and has two minutes of its own, including time in the queue
+- **AND** if that time runs out before its first try, Dusk says T3 did not take it
+
 ### Requirement: Show what happened
 The server SHALL publish waiting, going, sent or back, retain the words and explain failures, record successful sends in Activity and prune records older than 90 days.
 

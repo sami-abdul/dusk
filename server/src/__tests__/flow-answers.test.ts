@@ -28,14 +28,14 @@ let list: FlowList;
 let root: string;
 const deliver = vi.fn<(job: FlowDelivery) => Promise<Delivery>>();
 const servers: ReturnType<typeof start>[] = [];
-function start() {
+function start(read: () => FlowList | undefined = () => list) {
   const store = new Store(path.join(root, 'answers.sqlite'));
-  const keeper = createFlowAnswers({ store, list: () => list, changed: vi.fn(), deliver });
+  const keeper = createFlowAnswers({ store, list: read, changed: vi.fn(), deliver });
   keeper.resume();
   return { ...keeper, store };
 }
-function another() {
-  const server = start();
+function another(read?: () => FlowList | undefined) {
+  const server = start(read);
   servers.push(server);
   return server;
 }
@@ -190,6 +190,7 @@ it('remembers a question across a gap for a day and drops history after 90 days'
   expect(server.take({ ...press, id: 'again' })).toEqual({ taken: true });
   expect(server.snapshot().map(row => row.id)).toEqual(['again']);
   await tick(91 * day);
+  expect(server.snapshot()).toEqual([]);
   expect(another().snapshot()).toEqual([]);
 });
 
@@ -202,3 +203,55 @@ it.each([{ state: 'waiting' }, { at: 'Plan' }, { since: '2027-03-01' }, { why: {
     Object.assign(list.points[2], patch);
     expect(server.snapshot()).toEqual([]);
   });
+
+it('keeps the original queue deadlines while a restarted server waits for its list', async () => {
+  deliver.mockResolvedValue({ retry: true, why: 'T3 did not take the answer.' });
+  server.take(press);
+  await tick(1000);
+  server.take({ ...press, id: 'later', ask: 'two-ask' });
+  await tick(5000);
+  server.stop();
+  let ready = false;
+  const restarted = another(() => ready ? list : undefined);
+  await tick(10_000);
+  ready = true;
+  expect(restarted.snapshot().map(one => one.state)).toEqual(['going', 'going']);
+  await tick(109_000);
+  expect(restarted.snapshot().map(one => one.state)).toEqual(['back', 'going']);
+  await tick(1000);
+  expect(restarted.snapshot().map(one => one.state)).toEqual(['back', 'back']);
+});
+
+it.each(['one minute offline', 'five minutes offline', 'slow delivery'])('keeps eight answers in thread order with %s', async mode => {
+  const requests = Array.from({ length: 8 }, (_, index) => ({ id: 'p' + index, ask: 'a' + index, words: 'Answer ' + index }));
+  list.products[0].asks = requests.map(row => ({ ...ask, id: row.ask }));
+  const arrived: string[] = [];
+  const online = Date.now() + (mode === 'one minute offline' ? 60_000 : mode === 'slow delivery' ? 0 : 300_000);
+  deliver.mockImplementation(async ({ words }) => {
+    if (Date.now() < online) return { retry: true, why: 'T3 did not take the answer.' };
+    if (mode === 'slow delivery') await new Promise(resolve => setTimeout(resolve, 2000));
+    arrived.push(words.split('\n').at(-1)!);
+    return 'sent';
+  });
+  for (const row of requests) {
+    expect(server.take(row)).toEqual({ taken: true });
+    await tick(10);
+  }
+  await tick(5000);
+  expect(server.snapshot().map(one => one.state)).toEqual(requests.map(() => 'going'));
+  expect(server.undo(requests[7].id)).toBe('going');
+  if (mode === 'five minutes offline') {
+    await tick(120_000);
+    expect(server.snapshot().map(one => one.state)).toEqual(requests.map(() => 'back'));
+    for (const row of server.snapshot()) {
+      expect(row.why).toContain('T3 did not take');
+      expect(row.why).not.toBe(UNCERTAIN);
+    }
+    await tick(300_000);
+    expect(arrived).toEqual([]);
+  } else {
+    await tick(mode === 'slow delivery' ? 18_000 : 60_000);
+    expect(arrived).toEqual(requests.map(row => row.words));
+    expect(server.snapshot().every(row => row.state === 'sent')).toBe(true);
+  }
+});

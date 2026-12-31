@@ -10,6 +10,7 @@ const RETRY = 3_000;
 const GIVE_UP = 120_000;
 const CHANGED = 'This has changed since you answered. Look at it again.';
 const LATE_WORDS = 'The answer waited too long. Nothing went out. Answer again when you are ready.';
+export const NOT_TAKEN = 'T3 did not take the answer. Check the connection and try again.';
 export const UNCERTAIN = 'T3 did not answer, so nobody knows whether it arrived. Look into the thread before you send it again.';
 
 type Place = NonNullable<ReturnType<typeof answerPlace>>;
@@ -81,6 +82,7 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
   const timers = new Map<string, NodeJS.Timeout>();
   const sending = new Set<Promise<void>>();
   let stopped = false;
+  let nextPrune = 0;
   let cached: { list: FlowList; placed: PlacedList } | undefined;
   function where(press: FlowAnswerRequest) {
     const current = list();
@@ -94,8 +96,15 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
       (SELECT max(rowid) FROM flow_answers WHERE subject IS NOT NULL GROUP BY subject) ORDER BY rowid`).all() as Row[];
   }
 
+  function prune(now: number) {
+    if (now < nextPrune) return;
+    db.prepare('DELETE FROM flow_answers WHERE at < ?').run(now - 90 * DAY);
+    nextPrune = now + DAY;
+  }
+
   function snapshot(): FlowAnswer[] {
     const now = Date.now();
+    prune(now);
     return latest().flatMap(row => {
       if (row.state === 'back' && now - row.at >= DAY) return [];
       const place = where(request(row));
@@ -132,7 +141,7 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
       }
     }
     // The server starts without waiting for an optional file on a sleeping share.
-    if (!list() && row.state === 'waiting') return schedule(id, 500);
+    if (!list()) return schedule(id, row.until ? Math.min(500, row.until - now) : 500);
     const press = request(row);
     const place = where(press);
     const problem = check(place, press);
@@ -143,10 +152,14 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
     // Look up waiting presses again too. The list can give two questions the same new thread.
     const earlier = db.prepare(`SELECT * FROM flow_answers WHERE rowid < (SELECT rowid FROM flow_answers WHERE id = ?)
       AND state IN ('waiting', 'going')`).all(id) as Row[];
-    if (earlier.some(other => (other.thread ?? where(request(other))?.thread?.id) === thread)) {
-      return schedule(id, 250);
-    }
     const until = row.until ?? now + GIVE_UP;
+    if (earlier.some(other => (other.thread ?? where(request(other))?.thread?.id) === thread)) {
+      // Undo has ended. Give this answer its own deadline, but choose its thread only when it can leave.
+      schedule(id, Math.min(250, until - now));
+      if (row.state === 'going') return;
+      db.prepare("UPDATE flow_answers SET state = 'going', until = ?, why = ? WHERE id = ?").run(until, NOT_TAKEN, id);
+      return 'queued' as const;
+    }
     const record = row.record ?? store.recordDispatchedReply(thread, null, hashReplyText(words));
     db.prepare(`UPDATE flow_answers SET state = 'going', thread = ?, record = ?, due = ?, until = ?, why = NULL WHERE id = ?`)
       .run(thread, record, until, until, id);
@@ -164,6 +177,7 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
       return;
     }
     changed();
+    if (job === 'queued') return;
     // A connection can go silent even after accepting the message. Never start a parallel send.
     let limit: NodeJS.Timeout;
     const timeout = new Promise<Delivery>(resolve => {
@@ -227,7 +241,7 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
   function resume() {
     const now = Date.now();
     store.transaction(() => {
-      db.prepare('DELETE FROM flow_answers WHERE at < ?').run(now - 90 * DAY);
+      prune(now);
       for (const row of db.prepare("SELECT * FROM flow_answers WHERE state IN ('waiting', 'going')").all() as Row[]) {
         if (row.state === 'going') schedule(row.id, row.due - now);
         else if (now - row.at > REPLY_UNDO_MS + LATE) back(row.id, LATE_WORDS);
