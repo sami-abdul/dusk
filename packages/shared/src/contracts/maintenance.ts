@@ -27,6 +27,8 @@ export interface MaintenanceThing {
 
 /** What a message is about: what was open, or where the person pressed "Tell the maintenance agent". */
 export interface MaintenanceAbout extends MaintenanceThing {
+  /** A Flow name keeps punctuation that would otherwise be Markdown. */
+  exact?: boolean;
   /** What it was called then. It stays in the conversation when the thing is gone. */
   name: string;
 }

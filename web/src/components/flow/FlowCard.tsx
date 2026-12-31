@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { REPLY_MAX_CHARS, type DashboardSnapshot, type FlowAnswer, type FlowQuestion, type InboxCard } from '@dusk/shared';
 import {
-  LEGEND_WORDS, LONG_TEXT, STATE_MEANS, answerKey, answerStands, forWords, hasGivenUp, isPoint, isWholeAsk, keyOf, linkWords, namedIn, numberOf, onTheWay, placeOf, questionOf,
+  LEGEND_WORDS, LONG_TEXT, STATE_MEANS, answerKey, answerStands, asRead, forWords, hasGivenUp, isPoint, isWholeAsk, keyOf, linkWords, namedIn, numberOf, onTheWay, placeOf, questionOf,
   threadOf, titleOf, wholeOf, wordsOf, type Entry, type PlacedList, type Point,
 } from '@dusk/shared/flow';
 import { ArrowLeft, ArrowUpRight, CornerDownRight, GitPullRequest, X } from 'lucide-react';
@@ -49,16 +49,10 @@ const cardOf = (entry: Entry): InboxCard => ({
   resolvedAt: null, resolutionNote: null, appliedRuleIds: [], updatedAt: '',
 });
 
-/** What somebody who types there has read. */
-function readIn(entry: Entry, list: PlacedList): string {
-  const asks = questionOf(entry, list);
-  return JSON.stringify([fieldAt(entry), asks?.question, asks?.advice, asks?.answers]);
-}
-/** Whether they read the same in both, and the same one gets it. A list that names nobody for a while takes nothing of the question away,
-    so `named` is the last one that they read of. */
+/** A list that temporarily names nobody does not change what the person read. Keep the last recipient for comparison. */
 function isAsRead(entry: Entry, list: PlacedList, named: string | undefined, now: Entry, newest: PlacedList): boolean {
   const next = threadOf(now, newest)?.name;
-  return readIn(entry, list) === readIn(now, newest) && (!named || !next || named === next);
+  return fieldAt(entry) === fieldAt(now) && asRead(questionOf(entry, list), named ?? next) === asRead(questionOf(now, newest), next ?? named);
 }
 
 export interface Kept {
@@ -294,7 +288,8 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
   const isGone = held === 'gone';
   const isOpen = !stands && thread !== null && !isGone;
   // Another question opens in the place of this one, often with the same buttons, and a new list can name another thread for it
-  const settled = useSettled(`${isOpen} ${readIn(entry, list)} ${thread?.name}`);
+  const read = useMemo(() => asRead(asks, thread?.name), [asks, thread?.name]);
+  const settled = useSettled(`${isOpen} ${field} ${read}`);
   const speaks = useWordsToCome(card.id);
   /** Sends what is typed, with the pressed answer. For a question that is another one by now it shows that one, and sends nothing. */
   const send = (label?: string): boolean => {
@@ -314,24 +309,24 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
       return false;
     }
     if (label === undefined && !words) return false;
-    if (reading.late) setWaits({ label, words, read: readIn(entry, list), thread: thread.id });
+    if (reading.late) setWaits({ label, words, read, field });
     else goes(label, words);
     return true;
   };
   const goes = (label: string | undefined, words: string) => {
     const reason = entry.why?.reason;
-    sendAnswer({ ...(entry.ask ? { ask: entry.ask.id } : { entry: entry.id, ...(reason && { reason }) }), ...(label !== undefined && { answer: label }), ...(words && { words }) }, entry.id, titleOf(entry));
+    sendAnswer({ asRead: read, ...(entry.ask ? { ask: entry.ask.id } : { entry: entry.id, ...(reason && { reason }) }), ...(label !== undefined && { answer: label }), ...(words && { words }) }, entry.id, titleOf(entry));
     onAnswered();
   };
   /** A press on a list that is not the newest. It goes out once that one is here and asks the same of the same thread. */
-  const [waits, setWaits] = useState<{ label?: string; words: string; read: string; thread: string } | null>(null);
+  const [waits, setWaits] = useState<{ label?: string; words: string; read: string; field: string } | null>(null);
   const waiting = useRef(false);
   waiting.current = waits !== null;
   useEffect(() => {
     if (!waits || (reading.late && reading.failed === null)) return;
     setWaits(null);
     waiting.current = false;
-    const isSame = isOpen && !held && reading.failed === null && waits.read === readIn(entry, list) && waits.thread === thread.id;
+    const isSame = isOpen && !held && reading.failed === null && waits.read === read && waits.field === field;
     if (isSame && waits.words === noteNow(field).trim()) goes(waits.label, waits.words);
     // The card itself says the rest
     else toast.warning('Nothing was sent', isSame ? { description: 'You wrote more since you pressed. Send it again.' } : reading.failed === null && !held && !stands ? { description: 'This has changed in the list. Look at it once more.' } : undefined);

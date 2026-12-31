@@ -87,6 +87,20 @@ describe('the chat with the maintenance agent', () => {
     expect(http.mock.calls.map(([url]) => url)).toEqual(['/api/maintenance']);
   });
 
+  it('keeps the marks in a Flow name while the message waits to go out', async () => {
+    const flow = { kind: 'card' as const, id: 'c1', name: 'Print `two` <labels>', exact: true };
+    gives(chat());
+    openChat();
+    const page = await show();
+    answers = [() => Promise.reject(new TypeError('Failed to fetch'))];
+    await call(() => showsNow(flow));
+    await call(() => say('Is this ready?'));
+    await call(() => showsNow(null));
+    await settle();
+    expect(page.markup()).toContain('data-maintenance-was-about="card"');
+    expect(page.markup()).toContain('Print `two` &lt;labels&gt;');
+  });
+
   it('has what was said in the order it was said, each with what it was about', async () => {
     gives(chat([mine('w1', 'This is closed long ago.', { kind: 'card', id: 'c1', name: 'Approve the price list' }), answer('w1', { text: 'Two cards say the **same**.' }), mine('w2', 'Hide both.'), answer('w2', { state: 'reading' })]));
     openChat();
@@ -444,6 +458,20 @@ describe('the box of the chat', () => {
   const box = (reading: string | null = null) => mount(() => (ChatBox as unknown as { render: Box }).render({ reading, history: [] }, null));
   const shop = { kind: 'workstream' as const, id: 'shop', name: 'Online shop' };
   const price = { kind: 'card' as const, id: 'c1', name: 'Approve `prices.csv`' };
+
+  it('keeps the exact name of Flow in the box, its tip and the choice of a new card', async () => {
+    showsNow(shop);
+    const page = await box();
+    await call(() => write('Look at this'));
+    const flow = { ...price, exact: true, name: 'Print `two` <labels>' };
+    await call(() => showsNow(flow));
+    expect(page.markup()).toContain('Print `two` &lt;labels&gt;');
+    expect(byAttr(page.view(), 'data-maintenance-about-shown').title).toBe('Make it about ' + flow.name);
+    await click(byAttr(page.view(), 'data-maintenance-about-shown'));
+    const chip = await partOf(page.view(), 'AboutChip');
+    expect(chip.markup()).toContain('Print `two` &lt;labels&gt;');
+    expect(byAttr(chip.view(), 'data-maintenance-about-off')['aria-label']).toBe('Not about ' + flow.name);
+  });
 
   it('names what the words are about, and offers what was opened since', async () => {
     showsNow(shop);

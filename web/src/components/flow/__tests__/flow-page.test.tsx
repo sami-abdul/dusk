@@ -202,13 +202,13 @@ describe('the card', () => {
   });
 
   it('gives a press on its buttons a moment again when a new list names another thread for them', () => {
-    const stoodFor = (name: string) => {
+    const stoodFor = (name: string, id = name) => {
       vi.mocked(useSettled).mockClear();
-      const now = placeList({ ...flowShop(NOW), threads: [{ name, id: name }] });
+      const now = placeList({ ...flowShop(NOW), threads: [{ name, id }] });
       render(<FlowCard entry={now.entries.get('cart-12')!} list={now} newest={now} reading={current} held={null} answer={undefined} nowMs={NOW} own={own} phone={false} onClose={none} onAnswered={none} answerOf={none} />);
       return vi.mocked(useSettled).mock.calls[0][0];
     };
-    expect(stoodFor('lead')).toBe(stoodFor('lead'));
+    expect(stoodFor('lead')).toBe(stoodFor('lead', 'next'));
     expect(stoodFor('lead')).not.toBe(stoodFor('night'));
   });
 

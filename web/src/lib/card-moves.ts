@@ -50,6 +50,8 @@ interface Step {
   total: number;
   /** How many are back. The rest of those that went out had changed since. */
   back: number;
+  /** The open questions on the row where Done was pressed. A new snapshot can arrive before the reply. */
+  closing?: readonly number[];
   /** When only some questions of a card closed: how they open again, and the first of them. */
   part?: { question: number; reverse: () => Promise<DashboardSnapshot> };
   /** What a person asked a rule for, to hide later ones too, and the rule itself. */
@@ -88,6 +90,15 @@ export function isPutAway({ id, status, resolutionNote }: Pick<InboxCard, 'id' |
   // One that came back since and was answered elsewhere has another note.
   return status !== 'open' && last?.to === status && (status !== 'done' || last.note === resolutionNote);
 }
+/** Whether Done in this window closed the row the person just left, while other rows of the card remain. */
+export function closedRowHere(card: InboxCard, questions: readonly number[]): boolean {
+  if (!questions.length || card.status !== 'open') return false;
+  const step = steps.findLast((one) => one.card?.id === card.id && one.closing);
+  if (!step?.closing || step.card?.askMessageId !== card.askMessageId || step.closing.length !== questions.length) return false;
+  const answers = readAnswered(card);
+  return questions.every((place) => step.closing!.includes(place) && answers[place]?.closed);
+}
+
 let earlier: Promise<void> = Promise.resolve();
 /**
  * The cards whose priority is on its way, each with how it stands after that. What comes next for the card waits
@@ -318,7 +329,7 @@ export function closeQuestions(card: InboxCard, questions: readonly number[], { 
     say(id, 'Your reply is still on its way', { card, line: 'These questions stay open until it is through. Remove the reply to close them now.' });
     return Promise.resolve();
   }
-  const step: Step = { id, at: Date.now(), card, from: 'open', staying: 0, left: [], total: 0, back: 0, show };
+  const step: Step = { id, at: Date.now(), card, closing: questions, from: 'open', staying: 0, left: [], total: 0, back: 0, show };
   steps = [...steps, step].slice(-KEPT);
   const what = questions.length === 1 ? 'question' : `${questions.length} questions`;
   const seen = (now: InboxCard) => {

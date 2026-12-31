@@ -156,6 +156,8 @@ export interface FlowState {
 
 /** `POST /api/flow/answers`: a pressed answer, typed words, or both. */
 export interface FlowAnswerRequest {
+  /** The question and recipient on the card at the press. Absent on older pages. */
+  asRead?: string;
   /** A new ID for each press. A second try of the same press has the same one, and counts once. */
   id: string;
   /** Exactly one of the two, as in `FlowAnswer`. */

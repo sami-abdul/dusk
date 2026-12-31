@@ -12,17 +12,19 @@ import type { MaintenanceAbout } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { ABOUT_ICON, ABOUT_KIND, AGENT, plainName } from './maintenance-words';
 
+const spokenName = ({ name, exact }: MaintenanceAbout) => exact ? name : plainName(name);
+
 /** What the words in the box are about. The cross takes it away. */
 function AboutChip({ about, onOff }: { about: MaintenanceAbout; onOff: () => void }) {
   const Icon = ABOUT_ICON[about.kind];
   return (
-    <span data-maintenance-about={about.kind} title={plainName(about.name)} className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface)] pr-0.5 pl-2.5 text-[12px] leading-[16px] text-[var(--ink-secondary)] pointer-coarse:h-9">
+    <span data-maintenance-about={about.kind} title={spokenName(about)} className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface)] pr-0.5 pl-2.5 text-[12px] leading-[16px] text-[var(--ink-secondary)] pointer-coarse:h-9">
       <Icon className="size-3.5 shrink-0 text-[var(--ink-tertiary)]" strokeWidth={1.8} aria-hidden />
       <span className="sr-only">{`About ${ABOUT_KIND[about.kind]} `}</span>
-      <span className="truncate"><InlineMarkdown plainLinks text={about.name} /></span>
+      <span className="truncate"><InlineMarkdown plainLinks exact={about.exact} text={about.name} /></span>
       <button
         type="button"
-        aria-label={`Not about ${plainName(about.name)}`}
+        aria-label={`Not about ${spokenName(about)}`}
         data-maintenance-about-off
         className="relative flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--ink-tertiary)] outline-none after:absolute after:-inset-1 hover:bg-[var(--hover)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] pointer-coarse:after:-inset-2.5"
         onClick={onOff}
@@ -89,12 +91,12 @@ export const ChatBox = forwardRef<{ focus: () => void }, { reading: string | nul
           {other && (
             <button
               type="button"
-              title={`Make it about ${plainName(other.name)}`}
+              title={`Make it about ${spokenName(other)}`}
               data-maintenance-about-shown
               className={cn('relative min-w-0 cursor-pointer truncate rounded-full px-2 py-1 text-[12px] leading-[16px] text-[var(--brand-ink)] outline-none hover:bg-[var(--hover)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]', about && 'max-w-[45%]')}
               onClick={thenField(aboutShown)}
             >
-              Use <InlineMarkdown plainLinks text={other.name} />
+              Use <InlineMarkdown plainLinks exact={other.exact} text={other.name} />
             </button>
           )}
         </span>

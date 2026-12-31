@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import type { CardStateSnapshot } from '@/lib/api';
-import { closeQuestions, lastMoveAt, moveCards, noticesWithRoom, openAgain, openCardsWith, prioritizeCard, sayAnswered, sayMoved, takeBackLast, takesBackNext } from '@/lib/card-moves';
+import { closedRowHere, closeQuestions, lastMoveAt, moveCards, noticesWithRoom, openAgain, openCardsWith, prioritizeCard, sayAnswered, sayMoved, takeBackLast, takesBackNext } from '@/lib/card-moves';
 import { extractCardToastData } from '@/lib/cardToast';
 import { change, send, take } from '@/lib/outgoing';
 import type { CardStatus, DashboardSnapshot, InboxCard, PreferenceRule } from '@/lib/types';
@@ -902,6 +902,17 @@ describe('sayMoved for card-box words', () => {
 describe('Close on a row with the questions of one day', () => {
   const items = ['Which colour?', 'Which size?', 'Print it?'].map((ask) => ({ ask, defaultAction: '', reversible: false, deadlinePkt: null })) as unknown as InboxCard['items'];
   const closed = (server: ReturnType<typeof serve>) => Object.keys((server.card('c').metadata.answeredDecisions as { items: object } | undefined)?.items ?? {});
+
+  it('recognises Done only on the row closed here, including the moment the next row opens', async () => {
+    const server = serve(card('c', { items }));
+    const atShow = vi.fn();
+    await closeQuestions(server.card('c'), [1, 2], { show: () => atShow(closedRowHere(server.card('c'), [1, 2])) });
+    expect(atShow).toHaveBeenCalledWith(true);
+    expect(closedRowHere(server.card('c'), [0])).toBe(false);
+    expect(closedRowHere({ ...server.card('c'), askMessageId: 'another' }, [1, 2])).toBe(false);
+    takeBackLast(true);
+    await vi.waitFor(() => expect(closedRowHere(server.card('c'), [1, 2])).toBe(false));
+  });
 
   it('closes these questions and not the card, and Z opens them again, on their row', async () => {
     const server = serve(card('c', { items }));

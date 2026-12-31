@@ -219,6 +219,17 @@ describe('the maintenance agent', () => {
     expect(now(invoice).status).toBe('done');
   });
 
+  it('keeps Flow names out of the maintenance plan and saved chat', async () => {
+    const name = 'Print `two` <labels>';
+    const flow = card(name, { metadata: { flowAsk: 'parcel' } });
+    plan = () => ({ say: 'Ready.' });
+    const about = { kind: 'card', id: flow.id } as const;
+    await tell('What is this about?', { about });
+    expect(questions).toHaveLength(1);
+    expect(questions[0]).not.toContain(name);
+    expect((await chat()).messages[0]).toMatchObject({ about: null });
+  });
+
   it('looks at a thing first when the plan wants to, three times at most, and knows what was said before', async () => {
     const [invoice] = [card('Pay the invoice'), card('Read the report')];
     plan = ({ idOf, more }) => (Object.keys(more).length ? { say: `It says: ${more[idOf('Pay the invoice')].text}` } : { look: [idOf('Pay the invoice')], changes: [change('close', [idOf('Pay the invoice')], 'this')] });

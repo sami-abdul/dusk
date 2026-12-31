@@ -19,7 +19,7 @@ export const maintenanceThingSchema = z.object({
   within: id.optional(),
 }) satisfies z.ZodType<MaintenanceThing>;
 
-export const maintenanceAboutSchema = maintenanceThingSchema.extend({ name: z.string() }) satisfies z.ZodType<MaintenanceAbout>;
+export const maintenanceAboutSchema = maintenanceThingSchema.extend({ name: z.string(), exact: z.boolean().optional() }) satisfies z.ZodType<MaintenanceAbout>;
 
 export const maintenanceDoorSchema = z.union([
   maintenanceThingSchema, z.object({ kind: z.enum(['settings', 'comms']), id }),

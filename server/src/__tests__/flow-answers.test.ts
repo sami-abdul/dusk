@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { answerStands } from '@dusk/shared/flow';
-import { flowAnswerSchema } from '@dusk/shared/schemas';
+import { answerStands, asRead } from '@dusk/shared/flow';
+import { flowAnswerRequestSchema, flowAnswerSchema } from '@dusk/shared/schemas';
 import type { FlowAnswerRequest, FlowList } from '@dusk/shared/types';
 import { Store } from '../db.js';
 import { createFlowAnswers, type Delivery, type FlowDelivery, UNCERTAIN } from '../flow/answers.js';
@@ -83,7 +83,121 @@ it.each<[FlowAnswerRequest, string, string]>([
   expect(server.undo(request.id)).toBe('sent');
 });
 
-it('uses the latest shorter question and the new thread and refuses a lost choice, question or destination', async () => {
+const changed = 'This has changed since you answered. Look at it again.';
+const seen = () => flowAnswerRequestSchema.parse({ ...press, asRead: asRead(list.points[0].ask!, list.threads[1].name) });
+
+it('refuses a changed question before accepting the press and keeps the old error for no thread', () => {
+  const request = seen();
+  expect(request.asRead).toMatch(/^[0-9a-f]{64}$/);
+  list.points[0].ask = { ...ask, question: 'Which order?' };
+  expect(server.take(request)).toEqual({ error: changed });
+  list = { ...fixture(), threads: [] };
+  expect(server.take(request)).toEqual({ error: 'The list names no thread for this answer.' });
+  expect(server.snapshot()).toEqual([]);
+});
+
+it.each(['question', 'advice', 'recommended', 'choices', 'name'])('returns the words when %s changes during Undo', async what => {
+  const request = seen();
+  expect(server.take(request)).toEqual({ taken: true });
+  expect(server.snapshot()[0]).not.toHaveProperty('asRead');
+  list = fixture();
+  if (what === 'question') list.points[0].ask = { ...ask, question: 'Which order?' };
+  if (what === 'advice') list.points[0].ask = { ...ask, advice: 'Use one address.' };
+  if (what === 'recommended') list.points[0].ask = { ...ask, answers: [{ label: 'Both', recommended: true }] };
+  if (what === 'choices') list.points[0].ask = { ...ask, answers: [...ask.answers, { label: 'Neither' }] };
+  if (what === 'name') {
+    list.threads[1].name = 'shipping';
+    list.points[0].ask = { ...ask, to: 'shipping' };
+  }
+  await tick(5000);
+  expect(deliver).not.toHaveBeenCalled();
+  expect(server.snapshot()[0]).toMatchObject({ ...press, state: 'back', why: changed });
+  expect(server.snapshot()[0]).not.toHaveProperty('asRead');
+});
+
+it('sends once to the new thread under the same name during Undo', async () => {
+  expect(server.take(seen())).toEqual({ taken: true });
+  list = fixture();
+  list.threads[1].id = 'next';
+  await tick(5000);
+  expect(deliver).toHaveBeenCalledTimes(1);
+  expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ thread: 'next' }));
+  expect(server.snapshot()[0].state).toBe('sent');
+});
+
+it('while T3 is away only the answer still waiting for its first try can follow the name', async () => {
+  deliver.mockResolvedValueOnce({ why: 'Offline', retry: true });
+  expect(server.take(seen())).toEqual({ taken: true });
+  await tick(100);
+  expect(server.take({ ...seen(), id: 'later', ask: 'two-ask' })).toEqual({ taken: true });
+  await tick(5000);
+  expect(deliver).toHaveBeenCalledTimes(1);
+  expect(server.snapshot().map(one => one.state)).toEqual(['going', 'going']);
+  list = fixture();
+  list.threads[1].id = 'next';
+  await tick(3000);
+  expect(deliver.mock.calls.map(([job]) => job.thread)).toEqual(['thread-2', 'next']);
+  expect(server.snapshot()).toMatchObject([
+    { id: 'press', state: 'back', why: changed },
+    { id: 'later', state: 'sent' },
+  ]);
+});
+
+it('checks the recipient of words alone even when the point has not moved', async () => {
+  server.take({ id: 'words', entry: 'other', words: 'Please wait.', asRead: asRead(null, list.threads[0].name) });
+  list = fixture();
+  list.threads[0].name = 'other-thread';
+  await tick(5000);
+  expect(deliver).not.toHaveBeenCalled();
+  expect(server.snapshot()[0]).toMatchObject({ state: 'back', why: changed });
+});
+
+it('checks advice just before dispatch and the wording again when T3 comes back', async () => {
+  let stillCurrent: boolean | undefined;
+  deliver.mockImplementationOnce(async ({ current }) => {
+    list = fixture();
+    list.points[0].ask = { ...ask, advice: 'Changed' };
+    stillCurrent = current();
+    return { why: 'Offline', retry: true };
+  });
+  server.take(seen());
+  await tick(5000);
+  expect(stillCurrent).toBe(false);
+  expect(server.snapshot()[0].state).toBe('going');
+  list = fixture();
+  list.points[0].ask = { ...ask, question: 'Which order?' };
+  await tick(3000);
+  expect(deliver).toHaveBeenCalledTimes(1);
+  expect(server.snapshot()[0]).toMatchObject({ ...press, state: 'back', why: changed });
+});
+
+it('accepts a retry across an upgrade when only the saved fingerprint is missing', async () => {
+  const { asRead: _asRead, ...old } = seen();
+  expect(server.take(old)).toEqual({ taken: true });
+  expect(server.take(seen())).toEqual({ taken: true });
+  expect(server.take({ ...seen(), words: 'Do not send a copy.' })).toHaveProperty('error');
+  await tick(5000);
+  expect(deliver).toHaveBeenCalledTimes(1);
+});
+
+it('compares the fingerprint too when the first press had one', () => {
+  expect(server.take(seen())).toEqual({ taken: true });
+  expect(server.take({ ...seen(), asRead: '0'.repeat(64) })).toHaveProperty('error');
+  expect(server.take({ ...seen(), asRead: undefined })).toHaveProperty('error');
+});
+
+it('sends once after a retry and a new reading of the same question', async () => {
+  const request = seen();
+  expect(server.take(request)).toEqual({ taken: true });
+  list = { ...fixture(), made: '2027-03-03' };
+  expect(server.take(seen())).toEqual({ taken: true });
+  await tick(5000);
+  expect(deliver).toHaveBeenCalledTimes(1);
+  expect(server.snapshot()[0]).toMatchObject({ state: 'sent' });
+  expect(server.snapshot()[0]).not.toHaveProperty('asRead');
+});
+
+it('on an older page uses the latest shorter question and the new thread and refuses a lost choice, question or destination', async () => {
   expect(server.take({ ...press, ask: 'gone' })).toHaveProperty('error');
   expect(server.take({ ...press, answer: 'No' })).toHaveProperty('error');
   expect(server.take({ ...standard, reason: 'Late' })).toHaveProperty('error');

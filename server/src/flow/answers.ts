@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { REPLY_UNDO_MS } from '@dusk/shared/comms-people';
-import { answerKey, answerPlace, answerStands, placeList, type PlacedList } from '@dusk/shared/flow';
+import { answerKey, answerPlace, answerStands, asRead, placeList, type PlacedList } from '@dusk/shared/flow';
 import { FLOW_ANSWER_STANDS_MS as DAY, type FlowAnswer, type FlowAnswerFate, type FlowAnswerRequest, type FlowList } from '@dusk/shared/types';
 import { answeredInFlow } from '../activity.js';
 import { hashReplyText } from '../collectors/t3.js';
@@ -42,7 +42,8 @@ interface Dependencies {
 
 const request = (row: Row): FlowAnswerRequest => JSON.parse(row.press);
 function answer(row: Row): FlowAnswer {
-  const result: FlowAnswer = { ...request(row), at: new Date(row.at).toISOString(), state: row.state as FlowAnswer['state'] };
+  const { asRead: _asRead, ...press } = request(row);
+  const result: FlowAnswer = { ...press, at: new Date(row.at).toISOString(), state: row.state as FlowAnswer['state'] };
   if (row.state === 'back' && row.why) {
     result.why = row.why;
     if (row.why === UNCERTAIN) result.unsure = true;
@@ -68,6 +69,7 @@ function note(place: Place, press: FlowAnswerRequest) {
 function check(place: Place | null, press: FlowAnswerRequest) {
   if (!place) return CHANGED;
   if (!place.thread) return 'The list names no thread for this answer.';
+  if (press.asRead !== undefined && press.asRead !== asRead(place.question, place.thread.name)) return CHANGED;
   if (press.answer !== undefined && !place.question?.answers.some(choice => choice.label === press.answer)) return CHANGED;
   return null;
 }
@@ -288,7 +290,11 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
     const result = store.transaction(() => {
       const known = get(press.id);
       if (known?.state === 'undone') return { error: 'You took this answer back. Nothing went out.' };
-      if (known) return known.press === JSON.stringify(press) ? { taken: true } : { error: 'This press already has a different answer.' };
+      if (known) {
+        // A server before the update kept no fingerprint, even when the page already sent one.
+        const retry = request(known).asRead === undefined ? { ...press, asRead: undefined } : press;
+        return known.press === JSON.stringify(retry) ? { taken: true } : { error: 'This press already has a different answer.' };
+      }
       if (!list()) return { error: 'Flow has not read the list yet. Nothing was sent. Try again in a moment.' };
       const place = where(press);
       const problem = check(place, press);

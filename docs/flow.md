@@ -68,9 +68,11 @@ Use a date like `2027-03-02` or a timestamp like the ones above. Give each point
 
 ## Questions and answers
 
-Keep the same question ID when you shorten the wording. Give a new question a fresh ID, even if it belongs to a different product. A standard question offers a shortcut. Use an `ask` when an agent waits for a decision.
+Keep the same question ID when you shorten the wording. Change the words only when you need to. Even with the same ID, new wording brings a pending answer back so the person can read the question again.
 
-An answer can include a choice, typed words or both. The intended recipient is the T3 thread your file names. Dusk never writes the answer into your file. Your program can remove a question once it has the answer.
+Give a new question a fresh ID, even if it belongs to a different product. A standard question offers a shortcut. Use an `ask` when an agent waits for a decision.
+
+An answer can include a choice, typed words or both. Dusk uses the thread name on the card. If your program gives that name a new thread ID before the first attempt, the new thread gets the answer. Once Dusk has tried to send it, a new ID brings the answer back. Dusk never writes the answer into your file. Your program can remove a question once it has the answer.
 
 ## Read the page
 
@@ -78,7 +80,7 @@ Dusk shows Flow in its navigation once it has read a list. A view that would be 
 
 A point stuck at `Reviewed` stands between that step and the next one, because `at` names the step it reached. Steps of up to 21 letters fit on every screen.
 
-Dusk puts the choices as buttons under a question, the recommended one first. It shows every text letter by letter as your file has it. An answer waits five seconds for **Undo** and then goes out once. If your program has written a newer list, an answer first waits until Dusk has read it, and goes out only if the question, its answers and its thread are still the same. While Dusk cannot read the newest list, the card says so and holds its buttons. The question counts as answered for a day. If the list still has it then, it opens again. An answer that did not get through stays on the page for seven days with what you wrote, also when your program has taken the question off the list. A line at the top then leads to it, and to words you typed for such a question in this browser. **Delete** there is final and counts for this browser alone. When the list names no thread, the page shows the question and offers no answer. Entries that Dusk left out stand at the bottom of the page. Point at one, or move to it with the keyboard, to see why.
+Dusk puts the choices as buttons under a question, the recommended one first. It shows every text letter by letter as your file has it. An answer waits five seconds for **Undo** and then goes out once. If your program has written a newer list, an answer first waits until Dusk has read it, and goes out only if the question, its advice, the choices, the recommendation and the thread name are still the same. While Dusk cannot read the newest list, the card says so and holds its buttons. The question counts as answered for a day. If the list still has it then, it opens again. An answer that did not get through stays on the page for seven days with what you wrote, also when your program has taken the question off the list. A line at the top then leads to it, and to words you typed for such a question in this browser. **Delete** there is final and counts for this browser alone. When the list names no thread, the page shows the question and offers no answer. Entries that Dusk left out stand at the bottom of the page. Point at one, or move to it with the keyboard, to see why.
 
 ## Questions in Needs you
 

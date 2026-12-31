@@ -211,6 +211,7 @@ export async function takeBack(id: string): Promise<void> {
   const [before, since] = [presses, Date.now()];
   await bringBack(id, press, true, () => presses === before && Date.now() - since < QUICK_MS);
 }
+// A snapshot can supply the words for Undo only. Delivery retries always use the original stored request, including asRead.
 const requestOf = ({ id, ask, entry, reason, answer, words }: FlowAnswer): FlowAnswerRequest =>
   ({ id, ...(ask === undefined ? { entry, ...(reason !== undefined && { reason }) } : { ask }), ...(answer !== undefined && { answer }), ...(words !== undefined && { words }) });
 
