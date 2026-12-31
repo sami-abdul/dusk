@@ -165,7 +165,9 @@ export class Looker {
       entry.steps = steps;
       const again = this.deps.againMs ?? AGAIN_MS;
       entry.notBefore = this.now + ((error instanceof LookWaits ? error.againMs : null) ?? again[Math.min(entry.waits, again.length - 1)]);
-      entry.waits += 1;
+      if (error instanceof LookWaits && error.pause) {
+        if (error.pause.advanced) entry.waits = 0;
+      } else entry.waits += 1;
     }
   }
 
