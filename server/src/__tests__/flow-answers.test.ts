@@ -84,7 +84,7 @@ it.each<[FlowAnswerRequest, string, string]>([
 });
 
 const changed = 'This has changed since you answered. Look at it again.';
-const seen = () => flowAnswerRequestSchema.parse({ ...press, asRead: asRead(list.points[0].ask!, list.threads[1]) });
+const seen = () => flowAnswerRequestSchema.parse({ ...press, asRead: asRead(list.points[0].ask!, list.threads[1].name) });
 
 it('refuses a changed question before accepting the press and keeps the old error for no thread', () => {
   const request = seen();
@@ -96,7 +96,7 @@ it('refuses a changed question before accepting the press and keeps the old erro
   expect(server.snapshot()).toEqual([]);
 });
 
-it.each(['question', 'advice', 'recommended', 'choices', 'thread', 'name'])('returns the words when %s changes during Undo', async what => {
+it.each(['question', 'advice', 'recommended', 'choices', 'name'])('returns the words when %s changes during Undo', async what => {
   const request = seen();
   expect(server.take(request)).toEqual({ taken: true });
   expect(server.snapshot()[0]).not.toHaveProperty('asRead');
@@ -105,7 +105,6 @@ it.each(['question', 'advice', 'recommended', 'choices', 'thread', 'name'])('ret
   if (what === 'advice') list.points[0].ask = { ...ask, advice: 'Use one address.' };
   if (what === 'recommended') list.points[0].ask = { ...ask, answers: [{ label: 'Both', recommended: true }] };
   if (what === 'choices') list.points[0].ask = { ...ask, answers: [...ask.answers, { label: 'Neither' }] };
-  if (what === 'thread') list.threads[1].id = 'next';
   if (what === 'name') {
     list.threads[1].name = 'shipping';
     list.points[0].ask = { ...ask, to: 'shipping' };
@@ -116,10 +115,38 @@ it.each(['question', 'advice', 'recommended', 'choices', 'thread', 'name'])('ret
   expect(server.snapshot()[0]).not.toHaveProperty('asRead');
 });
 
-it('checks the recipient of words alone even when the point has not moved', async () => {
-  server.take({ id: 'words', entry: 'other', words: 'Please wait.', asRead: asRead(null, list.threads[0]) });
+it('sends once to the new thread under the same name during Undo', async () => {
+  expect(server.take(seen())).toEqual({ taken: true });
   list = fixture();
-  list.threads[0].id = 'other-thread';
+  list.threads[1].id = 'next';
+  await tick(5000);
+  expect(deliver).toHaveBeenCalledTimes(1);
+  expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ thread: 'next' }));
+  expect(server.snapshot()[0].state).toBe('sent');
+});
+
+it('while T3 is away only the answer still waiting for its first try can follow the name', async () => {
+  deliver.mockResolvedValueOnce({ why: 'Offline', retry: true });
+  expect(server.take(seen())).toEqual({ taken: true });
+  await tick(100);
+  expect(server.take({ ...seen(), id: 'later', ask: 'two-ask' })).toEqual({ taken: true });
+  await tick(5000);
+  expect(deliver).toHaveBeenCalledTimes(1);
+  expect(server.snapshot().map(one => one.state)).toEqual(['going', 'going']);
+  list = fixture();
+  list.threads[1].id = 'next';
+  await tick(3000);
+  expect(deliver.mock.calls.map(([job]) => job.thread)).toEqual(['thread-2', 'next']);
+  expect(server.snapshot()).toMatchObject([
+    { id: 'press', state: 'back', why: changed },
+    { id: 'later', state: 'sent' },
+  ]);
+});
+
+it('checks the recipient of words alone even when the point has not moved', async () => {
+  server.take({ id: 'words', entry: 'other', words: 'Please wait.', asRead: asRead(null, list.threads[0].name) });
+  list = fixture();
+  list.threads[0].name = 'other-thread';
   await tick(5000);
   expect(deliver).not.toHaveBeenCalled();
   expect(server.snapshot()[0]).toMatchObject({ state: 'back', why: changed });

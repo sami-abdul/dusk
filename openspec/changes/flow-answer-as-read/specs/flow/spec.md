@@ -9,6 +9,12 @@ A new press SHALL identify the question, advice, ordered choices with recommenda
 - **WHEN** any of these details changes under the same ID before the answer leaves
 - **THEN** the answer stays back with the person's words and asks them to look again
 
+#### Scenario: A thread name gets a new ID
+
+- **WHEN** the same thread name points to a new ID before the first delivery attempt
+- **THEN** Dusk sends the answer once to that new thread
+- **AND** an answer already tried on the previous thread comes back instead of going to another thread
+
 #### Scenario: Compatibility
 
 - **WHEN** the list is unchanged or an older press has no comparison field

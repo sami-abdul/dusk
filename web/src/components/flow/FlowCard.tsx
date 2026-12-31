@@ -50,8 +50,8 @@ const cardOf = (entry: Entry): InboxCard => ({
 });
 
 /** A list that temporarily names nobody does not change what the person read. Keep the last recipient for comparison. */
-function isAsRead(entry: Entry, list: PlacedList, named: ReturnType<typeof threadOf>, now: Entry, newest: PlacedList): boolean {
-  const next = threadOf(now, newest);
+function isAsRead(entry: Entry, list: PlacedList, named: string | undefined, now: Entry, newest: PlacedList): boolean {
+  const next = threadOf(now, newest)?.name;
   return fieldAt(entry) === fieldAt(now) && asRead(questionOf(entry, list), named ?? next) === asRead(questionOf(now, newest), next ?? named);
 }
 
@@ -68,7 +68,7 @@ export interface Kept {
 
 /** The entry of an open card. While something is typed or spoken for it, its question stays as it was read, whatever a new list brings. */
 export function useKept(key: string | null, found: Entry | undefined, list: PlacedList): Kept | null {
-  const before = useRef<{ key: string; entry: Entry; list: PlacedList; isGone: boolean; named: ReturnType<typeof threadOf> } | null>(null);
+  const before = useRef<{ key: string; entry: Entry; list: PlacedList; isGone: boolean; named: string | undefined } | null>(null);
   const [, draw] = useState(0);
   const last = key !== null && before.current?.key === key ? before.current : null;
   const at = last?.entry ?? found;
@@ -79,12 +79,12 @@ export function useKept(key: string | null, found: Entry | undefined, list: Plac
   const held = !last ? null : !found ? (has || last.isGone ? 'gone' : null) : has && !isAsRead(last.entry, last.list, last.named, found, list) ? 'changed' : null;
   const shown = held ? last : found ? { entry: found, list } : null;
   useEffect(() => {
-    before.current = key !== null && shown ? { key, entry: shown.entry, list: shown.list, isGone: held === 'gone', named: threadOf(shown.entry, shown.list) ?? last?.named ?? null } : null;
+    before.current = key !== null && shown ? { key, entry: shown.entry, list: shown.list, isGone: held === 'gone', named: threadOf(shown.entry, shown.list)?.name ?? last?.named } : null;
   });
   if (key === null || !shown) return null;
   const showNow = () => {
     if (!found) return;
-    before.current = { key, entry: found, list, isGone: false, named: threadOf(found, list) };
+    before.current = { key, entry: found, list, isGone: false, named: threadOf(found, list)?.name };
     // The person sees them there before anything goes out
     if (held === 'changed') moveNote(place!, fieldAt(found), found.id);
     draw((count) => count + 1);
@@ -288,7 +288,7 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
   const isGone = held === 'gone';
   const isOpen = !stands && thread !== null && !isGone;
   // Another question opens in the place of this one, often with the same buttons, and a new list can name another thread for it
-  const read = useMemo(() => asRead(asks, thread), [asks, thread]);
+  const read = useMemo(() => asRead(asks, thread?.name), [asks, thread?.name]);
   const settled = useSettled(`${isOpen} ${field} ${read}`);
   const speaks = useWordsToCome(card.id);
   /** Sends what is typed, with the pressed answer. For a question that is another one by now it shows that one, and sends nothing. */

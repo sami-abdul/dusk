@@ -69,7 +69,7 @@ function note(place: Place, press: FlowAnswerRequest) {
 function check(place: Place | null, press: FlowAnswerRequest) {
   if (!place) return CHANGED;
   if (!place.thread) return 'The list names no thread for this answer.';
-  if (press.asRead !== undefined && press.asRead !== asRead(place.question, place.thread)) return CHANGED;
+  if (press.asRead !== undefined && press.asRead !== asRead(place.question, place.thread.name)) return CHANGED;
   if (press.answer !== undefined && !place.question?.answers.some(choice => choice.label === press.answer)) return CHANGED;
   return null;
 }

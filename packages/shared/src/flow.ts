@@ -167,10 +167,10 @@ export function threadOf(entry: Entry, list: PlacedList): { name: string; id: st
 }
 
 /** What an answer was for, even when the program keeps a question's ID while changing its wording. */
-export function asRead(question: FlowQuestion | null, thread: PlacedList['threads'][number] | null): string {
+export function asRead(question: FlowQuestion | null, threadName: string | undefined): string {
   return sha256Hex(JSON.stringify([
     question?.question, question?.advice, question?.answers.map(({ label, recommended }) => [label, !!recommended]),
-    thread?.name, thread?.id,
+    threadName,
   ]));
 }
 

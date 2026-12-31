@@ -1,6 +1,6 @@
 ## Answer
 
-Use the shared SHA-256 function on an ordered list of the displayed question, advice, choices with recommendations, and the recipient name and ID. This optional field stays with the original press through retries. The server compares it on receipt, after Undo and just before dispatch. It leaves the field out of snapshots. Older presses keep their existing checks.
+Use the shared SHA-256 function on an ordered list of the displayed question, advice, choices with recommendations, and the thread name shown on the card. Before the first attempt the name can point to a fresh thread. Once Dusk has tried delivery, the stored thread ID prevents a retry going elsewhere. This optional field stays with the original press through retries. The server compares it on receipt, after Undo and just before dispatch. It leaves the field out of snapshots. Older presses keep their existing checks.
 
 ## Cards
 

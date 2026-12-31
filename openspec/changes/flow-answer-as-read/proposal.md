@@ -19,4 +19,4 @@ Check the question, choices, advice and recipient at each step of delivery. Keep
 - `web/src/components/InboxView.tsx`, `web/src/lib/card-moves.ts`, `web/src/components/ActivityDrawer.tsx`
 - `packages/shared/src/contracts/maintenance.ts`, `packages/shared/src/contracts/maintenance.schema.ts`, `web/src/components/maintenance/`, `web/src/lib/maintenance-chat.ts`
 - `docs/flow.md` explains when a wording change returns the answer.
-- Tests in `server/src/__tests__/`, `web/src/lib/__tests__/`, `web/src/components/__tests__/`, `scripts/e2e-smoke.mjs`.
+- Tests in `server/src/__tests__/`, `web/src/lib/__tests__/`, `web/src/components/__tests__/`, `web/src/components/flow/__tests__/`, `scripts/e2e-smoke.mjs`.

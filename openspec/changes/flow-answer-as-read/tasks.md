@@ -11,3 +11,4 @@
 
 - [x] 3.1 Accept the same press after a server upgrade if the old server saved it without the comparison field. Explain wording changes in the guide.
 - [x] 3.2 Exercise two successive presses of Done on one card in the browser.
+- [x] 3.3 Use the name on the card until the first attempt, then guard the thread ID too. Test an ID change during Undo and while a press waits its turn.
