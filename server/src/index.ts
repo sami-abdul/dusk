@@ -1278,8 +1278,18 @@ export async function createApp(opts?: {
     const elsewhere = threadId.startsWith('@');
     // The record keeps the ID only while no try without it may still arrive.
     const named = open && !elsewhere && !underOurId(open) ? null : ids.messageId;
-    const keep = (messageId: string | null, hash?: string) =>
-      store.repeatDispatchedReply(record, ids.messageId, messageId, hash);
+    let attempted = false;
+    const keep = (messageId: string | null, hash?: string) => {
+      const remember = () => store.repeatDispatchedReply(record, ids.messageId, messageId, hash);
+      if (!current) { remember(); return true; }
+      // A second server can take over a stalled Flow send. Check and mark the attempt together.
+      attempted = store.transaction(() => {
+        if (!current()) return false;
+        remember();
+        return true;
+      });
+      return attempted;
+    };
     const notSent = (stderr: string, repeat = false) =>
       outcomeOf({ ok: false, stdout: '', stderr, failedBeforeDelivery: true, repeat }, open);
     const notYet = (why: string) => notSent(`${why} right now${open
@@ -1297,7 +1307,7 @@ export async function createApp(opts?: {
       if (elsewhere || environments.namesReplies()) {
         const known = named ? null : await lookAgain();
         if (known) return known;
-        keep(named);
+        if (!keep(named)) return notSent('This answer has changed.');
         const res = elsewhere ? await environments.note(threadId, words, ids)
           : await environments.localReply(threadId, words, { ids, settled: true });
         if (res.ok && open) {
@@ -1310,13 +1320,13 @@ export async function createApp(opts?: {
       if (current && open) return notYet('T3 did not confirm this answer');
       const known = await lookAgain();
       if (known) return known;
-      if (current && !current()) return notSent('This answer has changed.');
       // The command gives no ID, so the next look needs the words of this try, which can differ from the first.
-      keep(null, hashReplyText(words));
+      if (!keep(null, hashReplyText(words))) return notSent('This answer has changed.');
       const res = outcomeOf(await environments.localReply(threadId, words), open);
       if (res.sentNothing) keep(named, open?.messageHash);
       return res;
     } catch (err) {
+      if (attempted) throw err; // Flow must look for the message before trying again.
       // Only the record can fail, and never after its message went out.
       console.warn('[comms] could not write the record of a note:', err);
       return notSent('Local storage is unavailable or read-only. Nothing was sent to T3.');
@@ -1393,6 +1403,7 @@ export async function createApp(opts?: {
       prior = store.db.prepare(`SELECT id, message_id AS messageId, reply_id AS replyId, message_hash AS messageHash,
         created_at AS createdAt, draft_told_at AS toldAt FROM dispatched_replies WHERE id = ?`).get(record) as NoteTry;
       if (!prior) return later;
+      if (prior.toldAt) return 'sent';
       const found = await findNote(thread, prior, words, live);
       if (found?.live) {
         keepNote({ id: record, messageId: found.id });
@@ -2890,7 +2901,7 @@ export async function createApp(opts?: {
     return 'error' in result ? reply.code(409).send(result) : result;
   });
 
-  const flowUndo = z.object({ id: z.string().min(1) });
+  const flowUndo = z.object({ id: z.string().min(1).max(100) });
   app.post('/api/flow/answers/undo', async (req, reply) => {
     if (!flowAnswers) return reply.code(404).send({ error: 'Flow has no list yet.' });
     const press = flowUndo.safeParse(req.body);
