@@ -178,8 +178,13 @@ export function decide(results, needs, { cancelled = [] } = {}) {
   const tests = results.reduce((sum, result) => sum + (result.tests ?? 0), 0);
   const trouble = [];
   for (const name of cancelled) trouble.push(`${name}: cancelled`);
-  for (const { part, ok, trouble: text, failed: tests } of results) {
-    if (text) trouble.push(`${part}: ${plain(text)}`);
+  let interrupted;
+  for (const { part, ok, trouble: text, failed: tests, retrying } of results) {
+    if (retrying) {
+      interrupted = plain(`${part}: second try did not finish. First failure: ${retrying.name}`);
+      trouble.push(interrupted);
+      details.push(`${part}: ${retrying.message}`);
+    } else if (text) trouble.push(`${part}: ${plain(text)}`);
     else if (!ok && !tests?.length) trouble.push(`${part}: failed without a reason`);
   }
   for (const need of needs) {
@@ -194,7 +199,8 @@ export function decide(results, needs, { cancelled = [] } = {}) {
     if (missing.length > 0) trouble.push(`${need}: ${missing.length} of ${all.size} test files did not run`);
   }
   const ok = needs.length > 0 && trouble.length === 0 && failed.length === 0;
-  return { ok, line: statusLine({ ok, trouble, failed, secondTry, tests }), trouble, details, failed, secondTry, tests };
+  const line = interrupted ? shortText(interrupted, STATUS_LENGTH) : statusLine({ ok, trouble, failed, secondTry, tests });
+  return { ok, line, trouble, details, failed, secondTry, tests };
 }
 
 /** Whether a commit status says that this very commit, or one with the same files, was tested and has passed. */

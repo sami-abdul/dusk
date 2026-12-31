@@ -71,7 +71,7 @@ jobs:
     needs: look
     if: ${{ !cancelled() && needs.look.outputs.needed != 'no' && github.event.repository.visibility == 'public' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: ${{ matrix.id == 'rest' && 16 || 10 }}
     continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
     permissions:
       contents: read
@@ -98,7 +98,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # A limit of its own, shorter than the job's: what finished before it is still uploaded.
       - name: Run
-        timeout-minutes: 7
+        timeout-minutes: ${{ matrix.id == 'rest' && 13 || 7 }}
         env:
           PARTS: ${{ matrix.parts }}
         run: node scripts/ci/run-part.mjs results "$PARTS"

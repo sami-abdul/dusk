@@ -41,16 +41,24 @@ const notBuilt = { ok: false, trouble: 'not tried, because the build failed' };
 let built = true;
 for (const part of parts) {
   const started = Date.now();
-  const result = { part: MACHINE ? `${MACHINE} ${part}` : part, ...await (commands[part]?.() ?? testPackage(part)) };
-  if (MACHINE) for (const list of ['failed', 'secondTry']) result[list] = result[list]?.map((fault) => ({ ...fault, name: `${MACHINE}: ${fault.name}` }));
-  result.seconds = Math.round((Date.now() - started) / 1000);
-  fs.writeFileSync(path.join(folder, `${result.part.replace(/[^a-z0-9]+/gi, '-')}.json`), JSON.stringify(result));
+  const result = save(part, started, await (commands[part]?.(started) ?? testPackage(part)));
   if (!result.ok) process.exitCode = 1;
   print(result);
   if (part === 'install' && !result.ok) break;
   if (part === 'build') built = result.ok;
 }
 fs.rmSync(scratch, { recursive: true, force: true });
+
+/** A timeout while writing the final answer must leave the first failure intact. */
+function save(part, started, answer) {
+  const result = { part: MACHINE ? `${MACHINE} ${part}` : part, ...answer };
+  if (MACHINE) for (const list of ['failed', 'secondTry']) result[list] = result[list]?.map((fault) => ({ ...fault, name: `${MACHINE}: ${fault.name}` }));
+  result.seconds = Math.round((Date.now() - started) / 1000);
+  const file = path.join(folder, `${result.part.replace(/[^a-z0-9]+/gi, '-')}.json`);
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(result));
+  fs.renameSync(`${file}.tmp`, file);
+  return result;
+}
 
 /** `pnpm install` as a person types it. On a machine for tests pnpm is stricter, unless CI is `false`. */
 function install() {
@@ -116,14 +124,20 @@ function command(script) {
 }
 
 /** `pnpm test:ui`. It gets a second try, as a test file does, and leaves a picture of where it failed. */
-function ui() {
+function ui(started) {
   if (!built) return notBuilt;
   const file = 'scripts/e2e-smoke.mjs';
   let tries = 0;
   const { faults: failed, secondTry } = withSecondTry([file], () => {
     const picture = path.resolve(folder, `screen-where-try-${++tries}-failed.png`);
     const { code, output } = quietly('pnpm', ['run', 'test:ui'], root, { E2E_FAILED_PICTURE: picture });
-    return { faults: code === 0 ? [] : uiFaults(inside(output), file) };
+    const faults = code === 0 ? [] : uiFaults(inside(output), file);
+    if (tries === 1 && faults.length) {
+      const [retrying] = faults;
+      save('ui', started, { ok: false, retrying });
+      fs.writeSync(1, `Retrying ${retrying.name}: ${retrying.message}\n`);
+    }
+    return { faults };
   });
   return { ok: failed.length === 0, failed, secondTry };
 }
