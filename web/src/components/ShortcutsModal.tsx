@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Keyboard, X } from 'lucide-react';
 import { isHostAlert, onlyClosesByItself } from '@dusk/shared';
+import { isFlowCard } from '@dusk/shared/flow';
 import { hasDraft } from '@/components/decision/useDecisionDraft';
 import { Kbd } from '@/components/FluidLabel';
 import { answeredElsewhere, listsDecisions } from '@/components/inbox/card-actions';
@@ -107,6 +108,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
 
 function offersOf(shown: InboxCard): Offer[] {
   if (shown.status !== 'open') return [];
+  // Its answers are buttons, and it is never closed or ranked
+  if (isFlowCard(shown)) return ['reply', 'compose'];
   if (isHostAlert(shown)) return onlyClosesByItself(shown) ? [] : ['done'];
   const card = askedOn(shown);
   if (!cardFace(card).box || answeredElsewhere(card, hasDraft(card))) return ['done', 'rank'];

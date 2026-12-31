@@ -1,6 +1,7 @@
 import { unlinkSync, writeFileSync } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
 import { afterEach, expect, it, vi } from 'vitest';
+import webpush from 'web-push';
 import { computeRailBadges } from '@dusk/shared/badges';
 import { takesRequest } from '@dusk/shared/card-requests';
 import { inGroup } from '@dusk/shared/groups';
@@ -426,4 +427,34 @@ it('retries the same reading together if writing the second question fails', asy
   d.sync.announce();
   expect(waiting(d.snapshot().cards)).toHaveLength(2);
   await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+});
+
+it('says on the card where its question belongs, what it is about in short and since when, for a row that has no list', async () => {
+  const since = at(30);
+  const d = await boot({ ...list(0),
+    products: [{ id: 'shop', name: 'Web shop', asks: [ask('whole')], parts: [{ id: 'cart', name: 'Checkout', asks: [ask('part', '2027-03-01')] }] }],
+    points: [{ ...point, part: 'cart', ask: ask('q1', since) }], groups: [{ id: 'small', name: 'Small repair' }],
+    changes: [{ id: 'bill', title: 'Address on bill', group: 'small', ask: ask('change') }] });
+  const on = (id: string) => {
+    const { flowPlace, flowTitle, flowSince } = d.store.getCardByFingerprint('flow:' + id)!.metadata;
+    return [flowPlace, flowTitle, flowSince];
+  };
+  expect(on('q1')).toEqual(['Web shop, Checkout', 'Shopping cart', since]);
+  expect(on('part')).toEqual(['Web shop, Checkout', 'Which colour for part?', '2027-03-01']);
+  expect(on('whole').slice(1)).toEqual(['Which colour for whole?', undefined]);
+  expect(on('whole')[0]).toBe('Web shop');
+  expect(on('change')).toEqual(['Small repair', 'Address on bill', undefined]);
+});
+
+it('says in an alert what the list says, letter by letter, and never half of an emoji', async () => {
+  const d = await boot(list(1));
+  await vi.waitFor(() => expect(waiting(d.snapshot().cards)).toHaveLength(1));
+  const sent = vi.mocked(webpush.sendNotification);
+  sent.mockClear();
+  const odd = 'Put a <br> and `two` [three';
+  const long = 'a'.repeat(178) + '\u{1f389} and more';
+  await d.read({ ...list(1), points: [{ ...point, title: odd, ask: { ...ask('odd'), question: long } }] });
+  await vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+  const { title, body } = JSON.parse(String(sent.mock.calls[0][1]));
+  expect([title, body]).toEqual([odd, 'a'.repeat(178) + '…']);
 });

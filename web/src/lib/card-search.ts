@@ -1,4 +1,5 @@
 import { isHostAlert, LIST_CUT, sortOpenCards, TEXT_GAP } from '@dusk/shared';
+import { isFlowCard } from '@dusk/shared/flow';
 import { plainWords } from '@dusk/shared/markdown';
 import { byClosing, byReturn } from './closed-reason';
 import type { Source } from './environments-api';
@@ -32,6 +33,7 @@ function ownWordsOf(card: InboxCard): string {
       searchable(body),
       searchable(card.sender),
       searchable(card.threadTitle),
+      isFlowCard(card) && searchable(card.metadata.flowPlace),
       environmentName,
       ...card.items.map(({ ask }) => searchable(ask)),
     ].filter(Boolean).join(' ').toLowerCase();

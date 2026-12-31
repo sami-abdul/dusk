@@ -54,7 +54,7 @@ export function CardGlassToaster({ onJumpToCard, openCardId, frontRef, offset = 
         const card = extractCardToastData(item.data);
         const withKey = takesBackNext(item.id);
         // In quotes it reads as a name, and not as what the action led to.
-        const name = card?.cardTitle && <>“<InlineMarkdown plainLinks text={card.cardTitle} />”</>;
+        const name = card?.cardTitle && <>“<InlineMarkdown plainLinks exact={card.exact} text={card.cardTitle} />”</>;
         return (
           <GlassToast
             className="pointer-coarse:[&>button]:after:absolute pointer-coarse:[&>button]:after:-inset-[11px]"

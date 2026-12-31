@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { plainWords } from '@dusk/shared/markdown';
 import { buildThreads, threadToOpen, type PeopleDirectory } from '@/lib/comms-people';
-import { aboutLine, excerptOf, factWords, fullMoment, momentWords, onChannel, plainLine, plannedWords, readWords, shortAge, shortName, sinceWords, standingOf, whenWords, type StandingContext } from '@/lib/comms-words';
+import { aboutLine, excerptOf, startOf, factWords, fullMoment, momentWords, onChannel, plainLine, plannedWords, readWords, shortAge, shortName, sinceWords, standingOf, whenWords, type StandingContext } from '@/lib/comms-words';
 import type { CommsItem } from '@/lib/types';
 import { ago, chat, closedMeanwhile, DAY, directoryOf, draft, HOUR, NOW } from './comms-builders';
 
@@ -163,6 +163,12 @@ describe('a message in one line', () => {
     expect(plainLine(plainWords('[Photo] **The back door** in `shop`'))).toBe('Photo: The back door in shop');
     expect(excerptOf('Hi Dana, here is **the new price list** in `prices.csv`.')).toBe('Hi Dana, here is the new price list in prices.csv.');
   });
+});
+
+it('takes the start of a text as it was written, and never half of an emoji', () => {
+  expect(startOf('Put a <br> and `two` [three', 90)).toBe('Put a <br> and `two` [three');
+  const text = `${'a'.repeat(398)}\u{1f389}\u{1f389} more`;
+  expect(startOf(text, 400)).toBe(`${'a'.repeat(398)}\u{1f389}…`);
 });
 
 describe('names in a sentence', () => {

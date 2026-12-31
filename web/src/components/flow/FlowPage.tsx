@@ -15,11 +15,12 @@ import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { fullMoment } from '@/lib/comms-words';
 import { fieldOf, noteNow, placeOfField, saysOf, useFlowAnswers, useNotesLeft } from '@/lib/flow-sending';
 import { isTypingTarget } from '@/lib/key-scope';
+import { keepPointInAddress } from '@/lib/location-links';
 import { cn } from '@/lib/utils';
 import { PANEL_COLUMN } from '@/lib/work-panel-width';
 import { FlowCard, LostCard, entryAt, useKept, type FlowCardOwn } from './FlowCard';
 import { Dropped, Legend, Piece, rowKey, useStacksSteps } from './FlowParts';
-import { useFlowList, type ShownList } from './useFlowList';
+import { useFlowList, type Newest, type ShownList } from './useFlowList';
 import './flow.css';
 import '@/components/workstreams/work.css';
 
@@ -107,15 +108,16 @@ export interface FlowPageProps {
   state: FlowState;
   nowMs: number;
   own: FlowCardOwn;
-  /** The questions that a notice opens, by their fields. */
-  wanted?: { fields: readonly string[] } | null;
+  /** Questions from a notice or a point from search or its address. */
+  wanted?: { fields: readonly string[] } | { point: string } | null;
   /** The panel covers the bars of a phone. */
   onCover?: (covered: boolean) => void;
 }
 
 /** What is planned, how far each point is, and where the work gets stuck. */
 export function FlowPage(props: FlowPageProps) {
-  const { shown, failed, loading, again } = useFlowList(props.state.rev);
+  const { shown, ...newest } = useFlowList(props.state.rev);
+  const { failed, loading, again } = newest;
   const phone = useCommsLayout() === 'phone';
   const failure = failed !== null && (
     <div role="alert" className="flow-failed">
@@ -123,7 +125,7 @@ export function FlowPage(props: FlowPageProps) {
       <Button type="button" size="compact" variant="secondary" leadingIcon={RefreshCw} loading={loading} onClick={again}>Try again</Button>
     </div>
   );
-  if (shown) return <Shown {...props} reading={shown} failure={failure} />;
+  if (shown) return <Shown {...props} reading={shown} newest={newest} failure={failure} />;
   return (
     <div data-flow-page className="flex h-full min-h-0 flex-col">
       <header className={cn('flex shrink-0 items-center', phone ? 'h-13 px-4' : 'h-[52px] border-b border-[var(--hairline)] px-5')}><Title /></header>
@@ -134,7 +136,7 @@ export function FlowPage(props: FlowPageProps) {
 
 const Title = () => <h1 className="shrink-0 text-[17px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>Flow</h1>;
 
-function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPageProps & { reading: ShownList; failure: ReactNode }) {
+function Shown({ state, nowMs, own, onCover, wanted, reading, newest, failure }: FlowPageProps & { reading: ShownList; newest: Newest; failure: ReactNode }) {
   const layout = useCommsLayout();
   const phone = layout === 'phone';
   const wide = layout === 'wide';
@@ -204,11 +206,13 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
   const [takesFocus, setTakesFocus] = useState(false);
   /** What the person answered or wrote, by its field, where no question can show it. */
   const [lost, setLost] = useState<readonly string[] | null>(null);
+  const [missingPoint, setMissingPoint] = useState(false);
   /** `byKey`: a key opened it, or the card before it had the keyboard, so that goes on in the card. */
   const choose = useCallback((key: string | null, byKey = false) => {
     setTakesFocus(byKey || phone);
     setChosen(key);
     setLost(null);
+    setMissingPoint(false);
   }, [phone]);
   const close = useCallback(() => {
     setChosen(null);
@@ -270,13 +274,28 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
     sought.current = null;
     row?.scrollIntoView({ block: 'center' });
   });
+  const opened = useRef<FlowPageProps['wanted']>(null);
   useEffect(() => {
-    if (!wanted) return;
+    if (!wanted || opened.current === wanted) return;
+    if ('point' in wanted) {
+      // A cached list may still be on screen while the latest one is being read.
+      if (newest.late) return;
+      opened.current = wanted;
+      const point = list.entries.get(wanted.point);
+      if (point && isPoint(point)) return show(point, true);
+      choose(null);
+      setMissingPoint(true);
+      scroll.current?.scrollTo(0, 0);
+      return;
+    }
+    opened.current = wanted;
     const [field, ...more] = wanted.fields;
     const entry = entryAt(list, placeOfField(field));
     if (more.length === 0 && entry) return show(entry, true);
     showLost(wanted.fields);
-  }, [wanted]);
+  }, [wanted, newest.late]);
+  const linked = wanted && 'point' in wanted && entry && isPoint(entry) ? entry.id : null;
+  useEffect(() => linked ? keepPointInAddress(linked) : undefined, [linked, phone]);
 
   /** The question after this one opens, also from the top of the list when it was the last. */
   const goOn = (entry: Entry) => {
@@ -474,7 +493,7 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
   };
 
   const panel = entry ? (
-    <FlowCard key={chosen} {...shown!} newest={list} onField={onField} answer={answerOf(entry)} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} takesFocus={takesFocus}
+    <FlowCard key={chosen} {...shown!} newest={list} reading={newest} onField={onField} answer={answerOf(entry)} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} takesFocus={takesFocus}
       onClose={close} onAnswered={() => goOn(entry)} />
   ) : lost && (
     <LostCard fields={lost} list={list} answers={answers} phone={phone} onClose={close}
@@ -512,6 +531,7 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
       <div className="relative flex min-h-0 flex-1">
         <div ref={scroll} className="flow-scroll" data-flow-scroll>
           {failure}
+          {missingPoint && <p role="status" className="flow-says">This point is no longer in the list.</p>}
           <div className="flow-top" data-view={view}>
             <div className="min-w-0">
               {says || <p className="flow-says">The list has nothing in it.</p>}

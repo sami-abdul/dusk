@@ -1,6 +1,7 @@
 import { isHostAlert } from '@dusk/shared';
 import { takesRequest } from '@dusk/shared/card-requests';
 import { plainWords } from '@dusk/shared/markdown';
+import { isFlowCard } from '@dusk/shared/flow';
 import { approvalOf } from '@dusk/shared/t3-approvals';
 import type { InboxCard } from '@/lib/types';
 import type { Tone } from '@/components/ToneBadge';
@@ -58,6 +59,7 @@ export function cardHeadline(
   card: Pick<InboxCard, 'kind' | 'source' | 'title' | 'summary' | 'metadata'> &
     Partial<Pick<InboxCard, 'askMessageId' | 'items' | 'askReading'>> & Pick<CardRow, 'part'>
 ): string {
+  if (isFlowCard(card)) return card.metadata.flowTitle ?? card.summary;
   if (isHostAlert(card) || card.kind === 'tracker_triage' || card.kind === 'linked_item') return card.title;
   const total = card.items?.length ?? 0;
   if (total > 1) {
@@ -82,6 +84,7 @@ export function cardHeadline(
 
 /** Who the card is from, as the queue and the detail header show it. An agent can name its thread with marks. */
 export function cardSource(card: Parameters<typeof cardFace>[0] & Pick<InboxCard, 'sender' | 'threadTitle'>): string {
+  if (isFlowCard(card)) return card.metadata.flowPlace ?? card.sender ?? card.summary;
   return plainWords(card.sender ?? card.threadTitle ?? cardFace(card).kind);
 }
 

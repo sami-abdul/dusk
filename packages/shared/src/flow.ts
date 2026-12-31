@@ -8,7 +8,9 @@ import {
   type FlowList, type FlowPoint, type FlowPointState, type FlowProduct, type FlowQuestion, type FlowStandardQuestion,
 } from './contracts/flow.js';
 
-export function isFlowCard(card: { metadata?: Record<string, unknown> }): card is { metadata: { flowAsk: string } } {
+/** What the card of a question carries for its row, so that no list has to be there for it. A card from an earlier server has only the ID. */
+export interface OnFlowCard { flowAsk: string; flowPlace?: string; flowTitle?: string; flowSince?: string }
+export function isFlowCard(card: { metadata?: Record<string, unknown> }): card is { metadata: Record<string, unknown> & OnFlowCard } {
   return typeof card.metadata?.flowAsk === 'string';
 }
 
@@ -128,6 +130,30 @@ export function placeList(list: FlowList): PlacedList {
   for (const one of list.questions) if (!standard.has(one.reason)) standard.set(one.reason, one);
   const { from, changesMade, threads, changes } = list;
   return { from, changesMade, threads, products, points, groups, changes, entries, asks, lines, standard };
+}
+
+/** Prepare long titles once per list. Which questions have open cards can change between searches. */
+export function pointSearch({ points }: PlacedList) {
+  const index = points.map((point) => ({
+    point, id: point.id.toLowerCase(), number: point.number?.toLowerCase(), title: point.title.toLowerCase(),
+  }));
+  return (text: string, openQuestions?: ReadonlySet<string>): Point[] => {
+    const query = text.trim().toLowerCase();
+    if (!query) return [];
+    const words = query.split(/\s+/u);
+    const exact: Point[] = [];
+    const byIdOrNumber: Point[] = [];
+    const byTitle: Point[] = [];
+    const rest: Point[] = [];
+    for (const { point, id, number, title } of index) {
+      if (point.ask && openQuestions?.has(point.ask.id)) continue;
+      if (id === query || number === query) exact.push(point);
+      else if (id.startsWith(query) || number?.startsWith(query)) byIdOrNumber.push(point);
+      else if (title.startsWith(query)) byTitle.push(point);
+      else if (words.every((word) => id.includes(word) || number?.includes(word) || title.includes(word))) rest.push(point);
+    }
+    return exact.concat(byIdOrNumber, byTitle, rest);
+  };
 }
 
 /** What the person sees asked there: the question of an agent, else the one that stands on every entry with this reason. */

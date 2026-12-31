@@ -1,47 +1,71 @@
-import { startTransition, useCallback, useEffect, useRef, useState } from 'react';
+import { startTransition, useEffect, useState } from 'react';
 import type { FlowReading } from '@dusk/shared';
 import { placeList, type PlacedList } from '@dusk/shared/flow';
 import { failedWords } from '@/lib/access-api';
 import { useAgainWhenBack } from '@/lib/away';
 import { flowApi } from '@/lib/flow-api';
 
-export interface ShownList extends Omit<FlowReading, 'list'> { list: PlacedList }
+export interface ShownList extends Omit<FlowReading, 'list'> {
+  list: PlacedList;
+  /** The reading that the server spoke of when this one was asked for. It is that one, or one that is newer still. */
+  of?: string;
+}
 
-/** The last list, so that the page is there at once when somebody comes back to it. */
+/** Whether the list that is shown is the newest one. */
+export interface Newest {
+  /** A newer one is on its way. */
+  late: boolean;
+  /** Why it could not be read. */
+  failed: string | null;
+  loading: boolean;
+  again: () => void;
+}
+
+/** The page and search share both the finished list and a read that is still on its way. */
 let last: ShownList | null = null;
+let pending: { rev: string; read: Promise<ShownList>; controller: AbortController } | undefined;
 
-/** The list of this reading. While another one is on its way, or cannot be read, the page keeps the one before. */
-export function useFlowList(rev: string): { shown: ShownList | null; failed: string | null; loading: boolean; again: () => void } {
+export function readFlowList(rev: string): Promise<ShownList> {
+  if (pending?.rev === rev) return pending.read;
+  pending?.controller.abort();
+  pending = undefined;
+  if (last?.rev === rev) return Promise.resolve(last);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(new DOMException('Flow took too long.', 'TimeoutError')), 20_000);
+  const read = flowApi.read(controller.signal).then(({ list, ...reading }) => {
+    controller.signal.throwIfAborted();
+    last = { ...reading, list: placeList(list), of: rev };
+    return last;
+  }).finally(() => {
+    clearTimeout(timeout);
+    if (pending?.controller === controller) pending = undefined;
+  });
+  pending = { rev, read, controller };
+  return read;
+}
+
+/** While a new list is on its way, or cannot be read, the page keeps the one before. */
+export function useFlowList(rev: string): Newest & { shown: ShownList | null } {
   const [shown, setShown] = useState(last);
   const [failed, setFailed] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  /** The reading that was asked for, so that an answer to an earlier question changes nothing. */
-  const asked = useRef<AbortController | null>(null);
-  const read = useCallback(() => {
-    asked.current?.abort();
-    const own = (asked.current = new AbortController());
-    setLoading(true);
-    flowApi.read(own.signal).then(({ list, ...reading }) => {
-      if (own.signal.aborted) return;
-      last = { ...reading, list: placeList(list) };
+  const [attempt, retry] = useState(0);
+  const again = () => retry((n) => n + 1);
+  useEffect(() => {
+    let left = false;
+    setLoading(last?.rev !== rev);
+    readFlowList(rev).then((reading) => {
+      if (left) return;
       setFailed(null);
       setLoading(false);
-      startTransition(() => setShown(last));
+      startTransition(() => setShown(reading));
     }, (error) => {
-      if (own.signal.aborted) return;
+      if (left) return;
       setLoading(false);
       setFailed(failedWords(error));
     });
-  }, []);
-  useEffect(() => {
-    if (last?.rev !== rev) read();
-    else {
-      // The list here is the newest again, so a reading that failed or was given up in between says nothing any more
-      setLoading(false);
-      setFailed(null);
-    }
-    return () => asked.current?.abort();
-  }, [rev, read]);
-  useAgainWhenBack(failed !== null, read);
-  return { shown, failed, loading, again: read };
+    return () => { left = true; };
+  }, [rev, attempt]);
+  useAgainWhenBack(failed !== null, again);
+  return { shown, late: shown !== null && shown.rev !== rev && shown.of !== rev, failed, loading, again };
 }

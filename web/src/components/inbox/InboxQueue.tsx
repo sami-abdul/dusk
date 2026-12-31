@@ -1,4 +1,5 @@
 import { isHostAlert } from '@dusk/shared';
+import { isFlowCard, momentOf } from '@dusk/shared/flow';
 import { plainWords } from '@dusk/shared/markdown';
 import { awayLabel, useMachineAway } from '@/components/environments/MachineAway';
 import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
@@ -101,7 +102,9 @@ function QueueRow({
   const source = card.metadata?.environment as Source | undefined;
   const machine = !alert && source && !source.thisDevice ? environmentName : undefined;
   const closed = card.status === 'done' || card.status === 'hidden';
-  const at = closed ? closedAt(card) : card.askCreatedAt;
+  // A question of Flow has the time that its list gives, which may be a day alone or none
+  const asked = isFlowCard(card) ? card.metadata.flowSince && new Date(momentOf(card.metadata.flowSince)).toISOString() : card.askCreatedAt;
+  const at = closed ? closedAt(card) : asked;
   const back = card.status === 'snoozed' ? card.snoozedUntil : null;
   const deadline = formatDueChip(card, nowMs);
   // A card in Later shows its deadline only when that passes before the card is back.
@@ -196,20 +199,22 @@ function QueueRow({
             <span className="truncate">{cardSource(card)}</span>
             {machine && <span className="max-w-[45%] shrink-0 truncate">· {machine}</span>}
           </span>
-          <time
-            dateTime={at}
-            title={`${closed ? 'Closed' : 'Asked'} ${formatLocalTime(at)}`}
-            className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]"
-          >
-            {formatElapsedShort(at, nowMs)}
-          </time>
+          {at && (
+            <time
+              dateTime={at}
+              title={`${closed ? 'Closed' : 'Asked'} ${formatLocalTime(at)}`}
+              className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]"
+            >
+              {formatElapsedShort(at, nowMs)}
+            </time>
+          )}
         </span>
         {/* One weight for every row: a bolder open row would wrap and push the list down. */}
         <span
-          className="line-clamp-2 text-[13.5px] leading-[19px] text-[var(--ink)]"
+          className="line-clamp-2 wrap-anywhere text-[13.5px] leading-[19px] text-[var(--ink)]"
           style={{ fontVariationSettings: '"wght" 440' }}
         >
-          <InlineMarkdown plainLinks text={cardHeadline(card)} />
+          <InlineMarkdown plainLinks exact={isFlowCard(card)} text={cardHeadline(card)} />
         </span>
         {(urgentPill || due || back || how || workspaceLabel || remainingDecisions > 1 || missed || outboxBadge || agent) && (
           <span className="mt-0.5 flex flex-wrap items-center gap-1">
@@ -529,7 +534,7 @@ export function InboxQueue({
 
   const nothingToday =
     statusTab === 'open' && !filtered && cards.length > 0 && sections !== null &&
-    !sections.some((section) => section.kind === 'overdue' || section.kind === 'today')
+    !sections.some((section) => ['overdue', 'today', 'flow'].includes(section.kind))
       ? formatNextNeededLine(cards[0], plainWords(cardHeadline(cards[0])), nowMs)
       : null;
 

@@ -18,6 +18,7 @@ import { api } from '@/lib/api';
 import { moveCards } from '@/lib/card-moves';
 import { noteSpeaking } from '@/lib/dictation';
 import { clearAllScopedDrafts, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
+import { fieldOf, writeNote } from '@/lib/flow-sending';
 import { watchCard } from '@/lib/still-open';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
 
@@ -1010,5 +1011,64 @@ describe('a card with questions for several days', () => {
     await receive(poster({ status: 'done' }));
     await tab('closed');
     expect(keys()).toEqual(['poster']);
+  });
+});
+
+describe('a question of Flow', () => {
+  const asks = (id: string) => ({ threadId: null, sender: 'Web shop', metadata: { flowAsk: id, flowOrder: 1, flowTitle: `Title of ${id}` } }) as Partial<InboxCard>;
+  const list = cards(['a'], ['q1', asks('ask-1')], ['q2', asks('ask-2')]);
+  type Opened = { card: InboxCard; onBack: () => void };
+  /** Its own card, which comes with the list. */
+  const questionIn = (node: ReactNode): Opened | null => {
+    for (const child of Children.toArray(node)) {
+      if (!isValidElement<{ children?: ReactNode }>(child)) continue;
+      if ('own' in child.props) return child.props as unknown as Opened;
+      const found = questionIn(child.props.children);
+      if (found) return found;
+    }
+    return null;
+  };
+  const question = () => questionIn(view);
+  const shown = () => [openCard(), question()?.card.id ?? null];
+
+  it('opens as its own card and stands in no group', async () => {
+    await mount(list);
+    await press('q1');
+    expect(shown()).toEqual([null, 'q1']);
+    const label = queue().workspaceLabelFor!;
+    expect([label(list[0]), label(list[1])]).toEqual([WS.studio, null]);
+  });
+
+  it('gives way to the next one when it is answered, and is open again when it comes back', async () => {
+    await mount(list);
+    await press('q1');
+    await receive(change(list, 'done', 'q1'));
+    expect(shown()).toEqual([null, 'q2']);
+    await act(async () => page.jump('q1'));
+    await receive(list);
+    expect([shown(), queue().statusTab]).toEqual([[null, 'q1'], 'open']);
+  });
+
+  it('closes when the list has it no more, says which one, and keeps it for as long as words are typed on it', async () => {
+    const gone = list.filter(({ id }) => id !== 'q1');
+    await mount(list);
+    await press('q1');
+    writeNote(fieldOf({ ask: 'ask-1' }), 'Send a copy to Dana Reyes.');
+    await receive(gone);
+    expect(question()?.card).toMatchObject({ id: 'q1', status: 'done' });
+    await receive([...gone]);
+    expect(question()?.card.id).toBe('q1');
+    await press('q2');
+    expect(shown()).toEqual([null, 'q2']);
+    await receive(gone.filter(({ id }) => id !== 'q2'));
+    expect(shown()).toEqual(['a', null]);
+  });
+
+  it('is still there for somebody who types when another window answers it', async () => {
+    await mount(list);
+    await press('q1');
+    writeNote(fieldOf({ ask: 'ask-1' }), 'Send a copy to Dana Reyes.');
+    await receive(change(list, 'done', 'q1'));
+    expect(question()?.card).toMatchObject({ id: 'q1', status: 'done' });
   });
 });
