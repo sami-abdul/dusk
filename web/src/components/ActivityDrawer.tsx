@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { Button } from '@/components/ui/button';
+import { isFlowCard } from '@dusk/shared/flow';
 import { plainWords } from '@dusk/shared/markdown';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { formatLocalTime, formatRelativeTime } from '@/lib/api';
@@ -67,6 +68,8 @@ export function ActivityDrawer({
   onUndoComms?: (commsId: string) => void | Promise<void>;
 }) {
   const entries = snapshot.recentAudit;
+  /** What stands in the list of Flow is shown letter by letter. */
+  const isOfFlow = ({ action, targetId }: AuditEntry) => action === 'flow_answer' || snapshot.cards.some((card) => card.id === targetId && isFlowCard(card));
   const [undoingIds, setUndoingIds] = useState<ReadonlySet<string>>(() => new Set());
   /** What shows the target of an entry, or null when that is gone. An entry about several cards names the first alone. */
   const opens = ({ action, targetType, targetId }: AuditEntry) => {
@@ -187,7 +190,7 @@ export function ActivityDrawer({
                           </span>
                           <span className="min-w-0 flex-1">
                             <span className="line-clamp-2 text-[13px] leading-[18px] font-medium break-words text-[var(--ink)]">
-                              <InlineMarkdown plainLinks text={entry.summary} />
+                              <InlineMarkdown plainLinks exact={isOfFlow(entry)} text={entry.summary} />
                             </span>
                             {more && (
                               <span className="mt-0.5 line-clamp-2 text-xs break-words text-[var(--ink-secondary)]">

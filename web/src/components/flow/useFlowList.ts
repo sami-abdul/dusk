@@ -5,13 +5,27 @@ import { failedWords } from '@/lib/access-api';
 import { useAgainWhenBack } from '@/lib/away';
 import { flowApi } from '@/lib/flow-api';
 
-export interface ShownList extends Omit<FlowReading, 'list'> { list: PlacedList }
+export interface ShownList extends Omit<FlowReading, 'list'> {
+  list: PlacedList;
+  /** The reading that the server spoke of when this one was asked for. It is that one, or one that is newer still. */
+  of?: string;
+}
+
+/** Whether the list that is shown is the newest one. */
+export interface Newest {
+  /** A newer one is on its way. */
+  late: boolean;
+  /** Why it could not be read. */
+  failed: string | null;
+  loading: boolean;
+  again: () => void;
+}
 
 /** The last list, so that the page is there at once when somebody comes back to it. */
 let last: ShownList | null = null;
 
 /** The list of this reading. While another one is on its way, or cannot be read, the page keeps the one before. */
-export function useFlowList(rev: string): { shown: ShownList | null; failed: string | null; loading: boolean; again: () => void } {
+export function useFlowList(rev: string): Newest & { shown: ShownList | null } {
   const [shown, setShown] = useState(last);
   const [failed, setFailed] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -23,7 +37,7 @@ export function useFlowList(rev: string): { shown: ShownList | null; failed: str
     setLoading(true);
     flowApi.read(own.signal).then(({ list, ...reading }) => {
       if (own.signal.aborted) return;
-      last = { ...reading, list: placeList(list) };
+      last = { ...reading, list: placeList(list), of: rev };
       setFailed(null);
       setLoading(false);
       startTransition(() => setShown(last));
@@ -32,7 +46,7 @@ export function useFlowList(rev: string): { shown: ShownList | null; failed: str
       setLoading(false);
       setFailed(failedWords(error));
     });
-  }, []);
+  }, [rev]);
   useEffect(() => {
     if (last?.rev !== rev) read();
     else {
@@ -43,5 +57,5 @@ export function useFlowList(rev: string): { shown: ShownList | null; failed: str
     return () => asked.current?.abort();
   }, [rev, read]);
   useAgainWhenBack(failed !== null, read);
-  return { shown, failed, loading, again: read };
+  return { shown, late: shown !== null && shown.rev !== rev && shown.of !== rev, failed, loading, again: read };
 }

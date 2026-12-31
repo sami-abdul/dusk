@@ -64,6 +64,13 @@ it.each([
   expect(buttons(await show([entry('a', over)]))).toEqual([]);
 });
 
+it('names a question of Flow letter by letter, and reads the marks in all other entries', async () => {
+  const summary = 'Answered in Flow: Put a <br> and `two`?';
+  const markup = (await show([entry('a', { action: 'flow_answer', targetType: 'thread', summary }), entry('b', { summary: 'Done: Take `two`' })])).markup();
+  expect(markup).toContain('Answered in Flow: Put a &lt;br&gt; and `two`?');
+  expect(markup).not.toContain('Take `two`');
+});
+
 it('takes back what closed by itself, and still opens the card', async () => {
   const drawer = await show([
     entry('a', { action: 'asked_again', summary: 'Asked again later: Pick a venue', detail: 'A newer question took its place.', closed: closed('card-1') }),

@@ -211,10 +211,10 @@ function QueueRow({
         </span>
         {/* One weight for every row: a bolder open row would wrap and push the list down. */}
         <span
-          className="line-clamp-2 text-[13.5px] leading-[19px] text-[var(--ink)]"
+          className="line-clamp-2 wrap-anywhere text-[13.5px] leading-[19px] text-[var(--ink)]"
           style={{ fontVariationSettings: '"wght" 440' }}
         >
-          <InlineMarkdown plainLinks text={cardHeadline(card)} />
+          <InlineMarkdown plainLinks exact={isFlowCard(card)} text={cardHeadline(card)} />
         </span>
         {(urgentPill || due || back || how || workspaceLabel || remainingDecisions > 1 || missed || outboxBadge || agent) && (
           <span className="mt-0.5 flex flex-wrap items-center gap-1">

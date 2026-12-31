@@ -34,6 +34,7 @@ import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useDayClock } from '@/hooks/useDayClock';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { TWO_QUERY, usePhoneLayout } from '@/hooks/usePhoneLayout';
+import { useSettled } from '@/hooks/useSettled';
 import { useSteadyPlaces } from '@/hooks/useSteadyPlaces';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { isPutAway, moveCards } from '@/lib/card-moves';
@@ -48,6 +49,7 @@ import {
   setActiveChunkRecoveryCardId,
 } from '@/lib/chunk-recovery';
 import { byClosing, byReturn, endedHere, isOver } from '@/lib/closed-reason';
+import { startOf } from '@/lib/comms-words';
 import { useAwaitsWords } from '@/lib/dictation';
 import { onDuskComputer } from '@/lib/dusk-computer';
 import type { Source } from '@/lib/environments-api';
@@ -110,6 +112,9 @@ interface InboxViewProps {
 }
 
 /** The tab a card is listed in. */
+/** The keys that close, rank, hide or answer the open card. */
+const CARD_KEYS = /^[epxdoh]$/i;
+
 function tabOf(card: InboxCard): QueueStatusTab {
   return card.status === 'open' ? 'open' : card.status === 'snoozed' ? 'later' : 'closed';
 }
@@ -580,7 +585,7 @@ export function InboxView({
   }, [onSelectCard]);
   if (jumpRequest || detailBusy) chosenRef.current = true;
   /** The card on the screen, how it came there, and whether it stays there although it is closed. */
-  const openRef = useRef<{ id: string; row: SeenRow | null; part?: CardPart; mount: number; list: string; came: CameAs | null; stays: boolean } | null>(null);
+  const openRef = useRef<{ id: string; row: SeenRow | null; part?: CardPart; mount: number; list: string; came: CameAs | null; stays: boolean; itself?: boolean } | null>(null);
   const before = openRef.current?.list === placeKey ? openRef.current : null;
   const here = cardShown && chosenCard && before?.id === chosenCard.id ? chosenCard : null;
   const speaks = useAwaitsWords(here ? typedUnder(here) : '');
@@ -633,6 +638,25 @@ export function InboxView({
   const sameRow = Boolean(activeCard && last?.id === activeCard.id &&
     (!last.row || activeCard.status !== 'open' || activeCard === settledRow || activeCard === movedCard || rowAgain(statusScopedCards, last.row) === activeCard));
   const mount = (last?.mount ?? 0) + (sameRow ? 0 : 1);
+  /** Nobody opened this card: the one before it went, and it stands in that one's place. What is pressed too soon was meant for that one.
+      Who closes or hides one card after the other goes on, since that tells nobody anything and has Undo. */
+  const isCleared = chosenCard && isPutAway(chosenCard) && chosenCard.status !== 'snoozed';
+  const itself = sameRow ? Boolean(last?.itself) : Boolean(before && activeCard && !isCleared && !(chosenRow && rowKey(chosenRow) === rowKey(activeCard)));
+  const settled = useSettled(mount);
+  const tooSoon = useRef<() => boolean>(() => false);
+  tooSoon.current = () => itself && !settled();
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const { key, target, metaKey, ctrlKey } = event;
+      const onCard = target === document.body || Boolean(cardRef.current?.contains(target as Node));
+      if (!(key === 'Enter' ? onCard : CARD_KEYS.test(key) && !metaKey && !ctrlKey && !isTypingTarget(target)) || !tooSoon.current()) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    // Before the keys of the card itself
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
   const placeSnapRef = useRef({ placeKey, statusScopedCards, activeCard, stays: movedCard ?? closedCard ?? settledRow });
   placeSnapRef.current = { placeKey, statusScopedCards, activeCard, stays: movedCard ?? closedCard ?? settledRow };
   const markChosen = useCallback(() => {
@@ -654,7 +678,7 @@ export function InboxView({
 
   useEffect(() => {
     const row = activeCard === settledRow ? openRef.current?.row ?? null : activeCard?.status === 'open' ? seenRow(activeCard, statusScopedCards) : null;
-    openRef.current = activeCard && { id: activeCard.id, row, part: activeCard.part, mount, list: placeKey, came, stays: activeCard === closedCard };
+    openRef.current = activeCard && { id: activeCard.id, row, part: activeCard.part, mount, list: placeKey, came, stays: activeCard === closedCard, itself };
     if (row) {
       lastShown.row = row;
       rememberList({ row });
@@ -666,7 +690,7 @@ export function InboxView({
       lastPlaceRef.current = { key: placeKey, place };
       if (chosenRef.current) listPlaces.set(placeKey, place);
     }
-  }, [placeKey, statusScopedCards, activeCard, movedCard, closedCard, settledRow, came, mount]);
+  }, [placeKey, statusScopedCards, activeCard, movedCard, closedCard, settledRow, came, mount, itself]);
 
   const went = useFollowAsks(snapshot.cards, Date.parse(snapshot.syncedAt) || nowMs, groupScope);
   useLayoutEffect(() => {
@@ -739,7 +763,7 @@ export function InboxView({
     const before = lastQuestion.current;
     lastQuestion.current = activeCard && isFlowCard(activeCard) ? snapshot.cards.find(({ id }) => id === activeCard.id) ?? before : null;
     if (!before || !flow || !cardShown || before.status !== 'open' || before.id === activeCard?.id || snapshot.cards.some(({ id }) => id === before.id)) return;
-    toast('Question closed', { description: `“${plainWords(cardHeadline(before))}” is not in the list of Flow any more.` });
+    toast('Question closed', { description: `“${startOf(cardHeadline(before), 90)}” is not in the list of Flow any more.` });
   }, [snapshot.cards, activeCard, cardShown, flow]);
 
   // Leaving the view would drop a batch selection, attached files or an edited draft.
@@ -876,6 +900,11 @@ export function InboxView({
         data-covers-phone={covering || undefined}
         onInputCapture={markChosen}
         onClickCapture={(event) => {
+          if (tooSoon.current()) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
           if ((event.target as Element | null)?.closest?.('button, a, input, textarea, select, [role="button"], [role="option"], [role="menuitem"], [contenteditable="true"]')) {
             markChosen();
           }

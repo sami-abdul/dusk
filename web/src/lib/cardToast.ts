@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { ALL_ANSWERED, RUN_STOPPED } from '@dusk/shared';
+import { isFlowCard } from '@dusk/shared/flow';
 import { approvalOf } from '@dusk/shared/t3-approvals';
 import type { ToastOptions } from '@ui-sdk/react/toast';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -14,6 +15,8 @@ import type { InboxCard } from './types';
 export interface CardToastLinkData {
   cardId: string;
   cardTitle?: string;
+  /** The name is shown as it was written, and no mark in it is read. */
+  exact?: boolean;
   offer?: ToastOffer;
 }
 
@@ -46,7 +49,7 @@ export function cardToastRef(
   const headline = (kind && source && metadata ? cardHeadline({ ...card, kind, source, metadata }) : card.summary)?.trim();
   const isPlain = headline && (STATE.test(headline) || (metadata && approvalOf({ metadata })));
   const name = (isPlain && threadTitle?.trim()) || headline || card.title?.trim();
-  return { cardId: card.id, cardTitle: name || undefined };
+  return { cardId: card.id, cardTitle: name || undefined, ...(isFlowCard(card) && { exact: true }) };
 }
 
 /**
@@ -85,7 +88,7 @@ export function extractCardToastData(data: unknown): CardToastLinkData | null {
     typeof record.cardTitle === 'string' && record.cardTitle.trim()
       ? record.cardTitle.trim()
       : undefined;
-  return { cardId, cardTitle, offer: record.offer as ToastOffer | undefined };
+  return { cardId, cardTitle, exact: record.exact === true, offer: record.offer as ToastOffer | undefined };
 }
 
 type CardToastFn = ((message: ReactNode, options: CardToastOptions) => string) & {

@@ -10,7 +10,7 @@ A question of the list SHALL open in Needs you as the card that the page of Flow
 
 #### Scenario: Undo
 - **WHEN** they take it back while they look at Needs you
-- **THEN** the question is there again and open, with what was typed
+- **THEN** the question is there again and open, with what was typed. One that was answered in Later is there again in Later
 
 #### Scenario: Not now
 - **WHEN** they put it off until a day
@@ -31,3 +31,31 @@ A question of the list SHALL open in Needs you as the card that the page of Flow
 #### Scenario: No list
 - **WHEN** the person has no list
 - **THEN** Needs you loads nothing of Flow
+
+### Requirement: A card that opens by itself takes no press at first
+
+When a card of Needs you goes after an answer, after "Not now" or by itself, and another one opens in its place, that one SHALL take no press and no key that acts on it for the first 700 ms, whatever kind of card it is.
+
+#### Scenario: A double press on the last question
+- **WHEN** the person presses an answer or "Not now" twice within a moment, and an ordinary card opens under the second press
+- **THEN** nothing of that card goes out
+
+#### Scenario: One card closed after the other
+- **WHEN** the person closes or hides cards one after the other
+- **THEN** each press counts at once, because it tells nobody anything and has Undo
+
+### Requirement: An answer goes out on the newest list alone
+
+An answer SHALL go out only on the newest list, in Needs you and on the page of Flow.
+
+#### Scenario: A newer list is on its way
+- **WHEN** the person presses an answer before the newest list is here
+- **THEN** the press waits, and goes out once that list asks the same, with the same answers, of the same thread
+
+#### Scenario: It asks something else
+- **WHEN** the question, its answers or its thread are others by then
+- **THEN** nothing goes out, a notice says so, and the card shows what is asked now
+
+#### Scenario: The newest list cannot be read
+- **WHEN** the newest list cannot be read
+- **THEN** the card says that it shows the one before, and holds its answers until the list is here

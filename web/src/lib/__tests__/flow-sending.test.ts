@@ -263,7 +263,7 @@ describe('an answer whose window closed', () => {
     const page = await loadWindow();
     page.hears();
     await later(1000);
-    expect(toast.success).toHaveBeenLastCalledWith('Sent', expect.objectContaining({ description: '“The bill goes to the buyer”' }));
+    expect(toast.success).toHaveBeenLastCalledWith('Sent', expect.objectContaining({ description: '“The bill goes to **the buyer**”' }));
   });
 
   it('goes back when its Undo was cut off, also while the server shows the answer', async () => {
@@ -436,6 +436,19 @@ describe('the cards of Needs you', () => {
     expect(page.withAnswers(closed, state(sent)).cards[1]).toMatchObject({ status: 'open', resolutionNote: null, resolvedAt: null });
     expect(page.withAnswers(asked, state())).toBe(asked);
     stop();
+  });
+
+  it('puts a question back into Later when it was answered there', async () => {
+    const page = await loadWindow();
+    const day = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
+    page.sendAnswer(press);
+    await later(100);
+    const sent = kept(answersSent()[0].body.id, 'waiting');
+    toast.success.mock.calls[0][1].action.onAction();
+    await later(100);
+    const closed = (snoozedUntil: string | null) => snapshot(card(ask, 'done', { resolvedAt: sent.at, resolutionNote: 'Both', snoozedUntil }));
+    const status = (until: string | null) => page.withAnswers(closed(until), state(sent)).cards[0].status;
+    expect([day(2), day(-1), null].map(status)).toEqual(['snoozed', 'open', 'open']);
   });
 
   it('leaves alone what another window, a day or an older answer settled', async () => {

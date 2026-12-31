@@ -4,7 +4,7 @@ import { BRAND } from '@dusk/shared/brand';
 import { answerKey, answerPlace, answerStands, isFlowCard, type PlacedList } from '@dusk/shared/flow';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { newTryId } from './access-api';
-import { excerptOf } from './comms-words';
+import { startOf } from './comms-words';
 import { ApiError } from './api';
 import { draftStorageKey, readCardDraft, subscribeCardDrafts, writeCardDraft } from './draft-store';
 import { asOne, readShared, share, sharedUnder, subscribeShared } from './every-window';
@@ -163,7 +163,7 @@ const isFromFlow = (error: unknown): error is ApiError => isRefusal(error) && RE
 export function sendAnswer(answer: Omit<FlowAnswerRequest, 'id'>, on?: string, about?: string): void {
   const id = newTryId();
   asOne(() => {
-    keepPress(id, { request: { ...answer, id }, at: new Date().toISOString(), step: 'new', on, ...(about && { about: excerptOf(about) }) });
+    keepPress(id, { request: { ...answer, id }, at: new Date().toISOString(), step: 'new', on, ...(about && { about: startOf(about, 90) }) });
     writeNote(fieldOf(answer), '');
   });
   offered.add(id);
@@ -390,7 +390,8 @@ export function withAnswers(snapshot: DashboardSnapshot, { answers: of }: FlowSt
     if (isOpen ? !answer || !answerStands(answer, Date.now()) : answer || !takenBack.has(key)) return card;
     isSame = false;
     return isOpen ? { ...card, status: 'done' as const, resolvedAt: answer!.at, resolutionNote: [answer!.answer, answer!.words].filter(Boolean).join('\n') }
-      : { ...card, status: 'open' as const, resolvedAt: null, resolutionNote: null };
+      // One that was put off waits on until its day
+      : { ...card, status: Date.parse(card.snoozedUntil ?? '') > Date.now() ? 'snoozed' as const : 'open' as const, resolvedAt: null, resolutionNote: null };
   });
   return isSame ? snapshot : { ...snapshot, cards };
 }

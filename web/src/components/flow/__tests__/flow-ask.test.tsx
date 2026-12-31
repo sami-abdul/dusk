@@ -32,7 +32,7 @@ function cardOf(id: string, more: Partial<InboxCard> = {}) {
   } as unknown as InboxCard;
 }
 function open(card: InboxCard, { rev = 'r', shown = list as typeof list | null, failed = null as string | null, answers = [] as FlowAnswer[], hasState = true, phone = false } = {}) {
-  vi.mocked(useFlowList).mockReturnValue({ shown: shown && { rev: 'r', list: shown, unread: [], unreadCount: 0 }, failed, loading: false, again: none });
+  vi.mocked(useFlowList).mockReturnValue({ shown: shown && { rev: 'r', list: shown, unread: [], unreadCount: 0 }, late: false, failed, loading: false, again: none });
   const state = hasState ? { made: '2027-03-02T09:00:00Z', rev, answers } : undefined;
   return renderToStaticMarkup(<FluidProvider><FlowAsk card={card as ComponentProps<typeof FlowAsk>['card']} state={state} nowMs={NOW} phone={phone} own={own} onBack={none} /></FluidProvider>);
 }
@@ -141,4 +141,30 @@ it('does not say that nothing is asked today above questions that wait', () => {
 it('is found by its place, its title and its question', () => {
   const text = cardText(cardOf('ask-12'), new Map<string, TrackerItem>());
   for (const found of ['cart and checkout', 'two people can pay', 'whose address']) expect(text).toContain(found);
+});
+
+it('shows a text of the list letter by letter, on the card, in its row and once it is closed', () => {
+  const odd = 'Put a <br> and `two` [three into **four** &amp; five';
+  const shop = flowShop(NOW);
+  const now = placeList({ ...shop, points: shop.points.map((point) => (point.id === 'cart-12' ? { ...point, title: odd } : point)) });
+  const card = cardOf('ask-12', { title: odd, metadata: { flowTitle: odd, flowPlace: 'A [b] `c`' } });
+  // What the page is made of, without its tags and with its signs again
+  const letters = (html: string) => html.replaceAll(/<[^>]+>/g, '').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&#x27;', "'").replaceAll('&amp;', '&');
+  for (const html of [open(card, { shown: now }), open(card, { shown: null })]) expect(/<h2[^>]*>(.*?)<\/h2>/.exec(html)![1]).toBe(odd.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'));
+  for (const said of [odd, 'A [b] `c`']) expect(letters(row([card]))).toContain(said);
+  const closed = { ...card, status: 'done', resolutionNote: 'use_tabs_only' } as InboxCard;
+  expect(letters(row([closed], { statusTab: 'closed', sections: null }))).toContain('“use_tabs_only”');
+  // A long one is whole below its head, also when only the server's copy is there
+  const long = `${odd} ${'word '.repeat(40)}end`;
+  expect(letters(open({ ...card, title: long }, { shown: null })).split(long)).toHaveLength(3);
+});
+
+it('says that the newest list could not be read, and holds its answers until it can', () => {
+  const html = open(cardOf('ask-12'), { failed: 'Dusk does not answer.' });
+  expect(words(html)).toContain('The newest list could not be read. Dusk does not answer. You see the one before, so nothing can be sent.');
+  const answers = [...html.matchAll(/<button[^>]*data-flow-answer[^>]*>/g)].map(([tag]) => tag);
+  expect(answers).toHaveLength(3);
+  for (const tag of answers) expect(tag).toContain('disabled=""');
+  expect(buttons(html)).toContain('Try again');
+  expect(open(cardOf('ask-12'))).not.toContain('data-flow-old');
 });

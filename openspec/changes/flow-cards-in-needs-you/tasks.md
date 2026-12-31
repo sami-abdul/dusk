@@ -15,3 +15,10 @@
 
 - [x] 3.1 Try it in Chrome with 81 questions beside 8 other cards, on a phone, and in two windows at once.
 - [x] 3.2 Try it with a real list on this computer.
+
+## 4. What readers found
+
+- [x] 4.1 Break long words in every text of the list, and show each text letter by letter.
+- [x] 4.2 Take no press on a card that opened by itself for its first 700 ms.
+- [x] 4.3 Have a press wait for the newest list, and hold the answers when that cannot be read.
+- [x] 4.4 Bring an answer from Later back to Later with Undo.

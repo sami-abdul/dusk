@@ -19,6 +19,7 @@ const HOUR = 3_600_000;
 const ago = (hours: number) => new Date(NOW - hours * HOUR).toISOString();
 const own = { snapshot: { cards: [], voiceStatus: { available: true }, subscriptions: [], workstreams: [] } as unknown as DashboardSnapshot, onSnapshot: () => undefined, keysEnabled: true };
 const none = () => undefined;
+const current = { late: false, failed: null, loading: false, again: none };
 const words = (html: string) => html.replaceAll(/<[^>]+>/g, ' ').replaceAll('&#x27;', "'").replaceAll(/\s+/g, ' ');
 const render = (page: React.ReactNode) => renderToStaticMarkup(<FluidProvider>{page}</FluidProvider>);
 
@@ -27,7 +28,7 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('the page', () => {
   function page(change: (list: FlowList) => FlowList = (list) => list, { made = ago(0.1), answers = [] as FlowAnswer[], failed = null as string | null, shown = true, unread = [] as { id: string; why: string }[] } = {}) {
-    vi.mocked(useFlowList).mockReturnValue({ shown: shown ? { rev: 'r', list: placeList(change(flowShop(NOW))), unread, unreadCount: unread.length && 12 } : null, failed, loading: false, again: none });
+    vi.mocked(useFlowList).mockReturnValue({ shown: shown ? { rev: 'r', list: placeList(change(flowShop(NOW))), unread, unreadCount: unread.length && 12 } : null, late: false, failed, loading: false, again: none });
     return render(<FlowPage state={{ made, rev: 'r', answers }} nowMs={NOW} own={own} />);
   }
   const tabs = (html: string) => ['Master documents', 'Planned to live', 'Open changes'].filter((name) => html.includes(name));
@@ -99,7 +100,7 @@ describe('the page', () => {
 describe('the card', () => {
   const list = placeList({ ...flowShop(NOW), threads: [{ name: 'lead', id: 'one' }] });
   const card = (entry: Entry, answer?: FlowAnswer, more: Partial<Parameters<typeof FlowCard>[0]> = {}) =>
-    render(<FlowCard entry={entry} list={list} newest={list} held={null} answer={answer} nowMs={NOW} own={own} phone={false} onClose={none} onAnswered={none} answerOf={none} {...more} />);
+    render(<FlowCard entry={entry} list={list} newest={list} reading={current} held={null} answer={answer} nowMs={NOW} own={own} phone={false} onClose={none} onAnswered={none} answerOf={none} {...more} />);
   const asked = list.entries.get('cart-12')!;
   const answers = (html: string) => [...html.matchAll(/data-flow-answer="([^"]+)"/g)].map(([, label]) => label.replaceAll('&#x27;', "'"));
   const given: FlowAnswer = { id: 'one', ask: 'ask-12', answer: 'Both', words: 'Send a copy.', at: ago(1), state: 'sent' };
@@ -204,7 +205,7 @@ describe('the card', () => {
     const stoodFor = (name: string) => {
       vi.mocked(useSettled).mockClear();
       const now = placeList({ ...flowShop(NOW), threads: [{ name, id: name }] });
-      render(<FlowCard entry={now.entries.get('cart-12')!} list={now} newest={now} held={null} answer={undefined} nowMs={NOW} own={own} phone={false} onClose={none} onAnswered={none} answerOf={none} />);
+      render(<FlowCard entry={now.entries.get('cart-12')!} list={now} newest={now} reading={current} held={null} answer={undefined} nowMs={NOW} own={own} phone={false} onClose={none} onAnswered={none} answerOf={none} />);
       return vi.mocked(useSettled).mock.calls[0][0];
     };
     expect(stoodFor('lead')).toBe(stoodFor('lead'));

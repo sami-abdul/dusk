@@ -4,20 +4,20 @@ import {
   LEGEND_WORDS, LONG_TEXT, STATE_MEANS, answerKey, answerStands, forWords, hasGivenUp, isPoint, isWholeAsk, keyOf, linkWords, namedIn, numberOf, onTheWay, placeOf, questionOf,
   threadOf, titleOf, wholeOf, wordsOf, type Entry, type PlacedList, type Point,
 } from '@dusk/shared/flow';
-import { plainWords } from '@dusk/shared/markdown';
 import { ArrowLeft, ArrowUpRight, CornerDownRight, GitPullRequest, X } from 'lucide-react';
 import { Button } from '@/components/comms/controls';
 import { PromptComposer, type ComposerReply, type PromptComposerHandle } from '@/components/composer/PromptComposer';
 import { Recommended, RowButton } from '@/components/decision/RowButton';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useSettled } from '@/hooks/useSettled';
-import { fullMoment } from '@/lib/comms-words';
+import { fullMoment, startOf } from '@/lib/comms-words';
 import { useWordsToCome } from '@/lib/dictation';
 import { fieldOf, flowCardId, forget, moveNote, noteNow, placeOfField, sendAnswer, takeBack, useDraftNote, useIsTyped, useNotesOn, writeNote } from '@/lib/flow-sending';
 import { isTypingTarget } from '@/lib/key-scope';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { cn } from '@/lib/utils';
 import { StepRail } from './FlowParts';
+import type { Newest } from './useFlowList';
 import './flow.css';
 
 export interface FlowCardOwn {
@@ -121,6 +121,14 @@ const CameBack = ({ answer, words = answer.words, isBefore }: { answer: FlowAnsw
   </div>
 );
 
+/** All of a title of which the head of the card shows the start. */
+export const InFull = ({ text }: { text: string }) => (
+  <section>
+    <h3>In full</h3>
+    <p className="flow-full">{text}</p>
+  </section>
+);
+
 /** Takes words off this browser, and says that nothing brings them back. */
 const DeleteHere = ({ onClick }: { onClick: () => void }) => (
   <>
@@ -158,7 +166,7 @@ function LostAnswer({ of, entry, answer, onShow, onDelete }: { of: string; entry
   const came = answer?.state === 'back';
   return (
     <section data-flow-lost={of}>
-      <h3>{entry ? plainWords(titleOf(entry).slice(0, 400)) : `${ask ?? id} is not in the list any more`}</h3>
+      <h3>{entry ? startOf(titleOf(entry), 400) : `${ask ?? id} is not in the list any more`}</h3>
       <div className="mt-1.5">{came ? <CameBack answer={answer} words={note || answer.words} /> : answer ? (
         <>
           <div className="flow-notice"><b>You have answered it since.</b><Given {...answer} /></div>
@@ -220,10 +228,12 @@ function Question({ entry, asks, list, roomy, children }: { entry: Entry; asks: 
 }
 
 /** The card of an entry: its question with the answers, what is wrong, where it stands, and who gets what the person writes. */
-export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back to Flow', within = false, inList = false, above, notNow, held = null, showNow, newest, takesFocus = false, onField, onClose, onAnswered, answerOf }: Omit<Kept, 'showNow'> & {
+export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back to Flow', within = false, inList = false, above, notNow, held = null, showNow, newest, reading, takesFocus = false, onField, onClose, onAnswered, answerOf }: Omit<Kept, 'showNow'> & {
   showNow?: () => void;
   /** The list as it is now, where the card still shows the one before. */
   newest: PlacedList;
+  /** Whether that one is the newest there is. */
+  reading: Newest;
   /** The newest answer to it. */
   answer: FlowAnswer | undefined;
   nowMs: number;
@@ -297,18 +307,36 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
       requestAnimationFrame(() => composer.current?.focus());
       return true;
     }
-    if (!isOpen || !settled()) return false;
+    if (!isOpen || reading.failed !== null || !settled()) return false;
     const words = noteNow(field).trim();
     if (words.length > REPLY_MAX_CHARS) {
       toast.warning('Message is too long', { description: `Shorten your message to ${REPLY_MAX_CHARS.toLocaleString()} characters or fewer (currently ${words.length.toLocaleString()}).` });
       return false;
     }
     if (label === undefined && !words) return false;
+    if (reading.late) setWaits({ label, words, read: readIn(entry, list), thread: thread.id });
+    else goes(label, words);
+    return true;
+  };
+  const goes = (label: string | undefined, words: string) => {
     const reason = entry.why?.reason;
     sendAnswer({ ...(entry.ask ? { ask: entry.ask.id } : { entry: entry.id, ...(reason && { reason }) }), ...(label !== undefined && { answer: label }), ...(words && { words }) }, entry.id, titleOf(entry));
     onAnswered();
-    return true;
   };
+  /** A press on a list that is not the newest. It goes out once that one is here and asks the same of the same thread. */
+  const [waits, setWaits] = useState<{ label?: string; words: string; read: string; thread: string } | null>(null);
+  const waiting = useRef(false);
+  waiting.current = waits !== null;
+  useEffect(() => {
+    if (!waits || (reading.late && reading.failed === null)) return;
+    setWaits(null);
+    waiting.current = false;
+    const isSame = isOpen && !held && reading.failed === null && waits.read === readIn(entry, list) && waits.thread === thread.id;
+    if (isSame && waits.words === noteNow(field).trim()) goes(waits.label, waits.words);
+    // The card itself says the rest
+    else toast.warning('Nothing was sent', isSame ? { description: 'You wrote more since you pressed. Send it again.' } : reading.failed === null && !held && !stands ? { description: 'This has changed in the list. Look at it once more.' } : undefined);
+  });
+  useEffect(() => () => { if (waiting.current) toast.warning('Nothing was sent', { description: 'The card closed before the newest list was here.' }); }, []);
   const reply = useFlowReply(field, entry.id, send);
   // Without its field the next letters would be keys of the page
   const hasField = isOpen || isGone || reply.note !== '' || speaks;
@@ -329,6 +357,7 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
     return `${LEGEND_WORDS[entry.state]}. ${means}${time ? ` It last moved ${time} ago.` : ''}`;
   };
   const where = standsWords();
+  const isLong = !isWholeAsk(entry) && entry.title.length > LONG_TEXT;
 
   return (
     <div data-flow-card={entry.id} className="relative flex min-h-0 flex-1 flex-col">
@@ -336,7 +365,7 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
         <header data-card-header className={cn('flow-card-head', phone && 'gap-0.5! pl-1! pt-[max(6px,var(--edge-top,env(safe-area-inset-top)))]')}>
           {(phone || within || inList) && <Button type="button" size="icon-compact" variant="ghost" aria-label={back} className={cn('shrink-0', inList && !phone && 'lg:hidden')} onClick={onClose}><ArrowLeft /></Button>}
           <div className="min-w-0 flex-1">
-            <h2 ref={head} tabIndex={-1} data-long={entry.title.length > LONG_TEXT || undefined}>{isWholeAsk(entry) ? wholeOf(entry, list) : plainWords(entry.title)}</h2>
+            <h2 ref={head} tabIndex={-1} data-long={isLong || undefined}>{isWholeAsk(entry) ? wholeOf(entry, list) : entry.title}</h2>
             <p><span>{placeOf(entry, list)}</span>{numberOf(entry) && <span className="flow-number">{numberOf(entry)}</span>}</p>
           </div>
           {!phone && !within && !inList && <Button type="button" size="icon-compact" variant="ghost" aria-label="Close" className="shrink-0" onClick={onClose}><X /></Button>}
@@ -345,6 +374,12 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
         <div role="region" aria-label="The question and what is known of it" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-3 pt-3 pb-4">
           <div className="mx-auto w-full max-w-[820px]">
             {above}
+            {reading.failed !== null && (
+              <div role="alert" data-flow-old className="flow-notice flow-held">
+                <p><b>The newest list could not be read.</b> {reading.failed} You see the one before, so nothing can be sent.</p>
+                <Button type="button" size="compact" variant="secondary" loading={reading.loading} onClick={reading.again}>Try again</Button>
+              </div>
+            )}
             {answer?.state === 'back' && fieldOf(answer) === field && <CameBack answer={answer} />}
             {!isWholeAsk(entry) && <Before entry={entry} field={field} list={newest} answer={entry.ask ? answerOf({ ...entry, ask: undefined }) : answer} />}
             {answer && !stands && answer.state !== 'back' && (
@@ -360,7 +395,7 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
                     {!isGone && <p>Nothing happens until you answer.</p>}
                     <div className={cn('mt-2.5 flex flex-wrap items-center', phone ? 'gap-2' : 'gap-1.5')}>
                       {thread && [...asks.answers].sort((a, b) => Number(Boolean(b.recommended)) - Number(Boolean(a.recommended))).map(({ label, recommended }) => (
-                        <RowButton key={label} roomy={phone} wraps variant={recommended ? 'primary' : 'tertiary'} data-flow-answer={label} disabled={isGone} onClick={() => send(label)}>
+                        <RowButton key={label} roomy={phone} wraps variant={recommended ? 'primary' : 'tertiary'} data-flow-answer={label} disabled={isGone || reading.failed !== null} loading={waits?.label === label && waits !== null} onClick={() => send(label)}>
                           {label}{recommended && <Recommended />}
                         </RowButton>
                       ))}
@@ -393,7 +428,7 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
                     {points.map((point: Point) => (
                       <li key={point.id}>
                         <button type="button" className="focus-ring-on-top" onClick={(event) => { pressed.current = event.currentTarget; setSeen(point.id); }}>
-                          <i data-state={point.state} aria-hidden /><b>{plainWords(point.title.slice(0, 400))}</b><span>{LEGEND_WORDS[point.state]} · {point.id}</span>
+                          <i data-state={point.state} aria-hidden /><b>{startOf(point.title, 400)}</b><span>{LEGEND_WORDS[point.state]} · {point.id}</span>
                         </button>
                       </li>
                     ))}
@@ -416,12 +451,7 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
                   {isPoint(entry) && product && entry.step && product.steps.length > 1 && <StepRail steps={product.steps} at={entry.step} stuck={isStuck} />}
                 </section>
               )}
-              {entry.title.length > LONG_TEXT && !isWholeAsk(entry) && (
-                <section>
-                  <h3>In full</h3>
-                  <p className="flow-full">{plainWords(entry.title)}</p>
-                </section>
-              )}
+              {isLong && <InFull text={entry.title} />}
             </div>
           </div>
         </div>
@@ -446,7 +476,7 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
                 placeholder={asks ? 'Add a note, or answer in your own words' : 'Write to the thread'}
                 label={asks ? 'Your answer' : 'What you write'}
               />
-              {isOpen && <p className="flow-to"><CornerDownRight className="size-3.5 shrink-0" strokeWidth={1.8} aria-hidden />{asks ? 'Your answer' : 'What you write'} goes to the thread “{thread.name}”.</p>}
+              {isOpen && <p className="flow-to"><CornerDownRight className="size-3.5 shrink-0" strokeWidth={1.8} aria-hidden />{waits ? 'It goes out once the newest list is here.' : <>{asks ? 'Your answer' : 'What you write'} goes to the thread “{thread.name}”.</>}</p>}
             </div>
           </div>
         )}
@@ -454,7 +484,7 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
       </div>
       {seen && (
         <div className="absolute inset-0 z-10 flex flex-col bg-[var(--surface)]">
-          <FlowCard key={seen.entry.id} {...seen} newest={newest} onField={onField} answer={answerOf(seen.entry)} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} within takesFocus back="Back to the question" onClose={goBack} onAnswered={goBack} />
+          <FlowCard key={seen.entry.id} {...seen} newest={newest} reading={reading} onField={onField} answer={answerOf(seen.entry)} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} within takesFocus back="Back to the question" onClose={goBack} onAnswered={goBack} />
         </div>
       )}
     </div>

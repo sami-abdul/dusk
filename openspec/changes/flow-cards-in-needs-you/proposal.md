@@ -9,6 +9,9 @@ A question of the list has a card in Needs you, but nobody can answer it there. 
 - An answered question leaves the list at once and comes back with Undo, with the words that were typed.
 - A question that leaves the list says so and closes. It stays while somebody writes on it.
 - Four repairs of the page of Flow: Delete shows all that it takes and says that it is final, a late "Sent" names its question, and a question whose thread changed counts as another one.
+- Every text of the list is shown letter by letter, and a long word breaks.
+- A press waits for the newest list, and an old list takes no answer.
+- A card that opens by itself takes no press at first, so a double press answers one card and not two.
 
 ## Capabilities
 

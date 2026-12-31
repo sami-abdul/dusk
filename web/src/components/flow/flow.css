@@ -28,6 +28,11 @@
 [data-state="stuck"] { --fill: var(--flow-stuck); --on: var(--flow-on-stuck); }
 [data-state="not_started"] { --fill: var(--flow-not_started); --on: var(--flow-on-not_started); }
 
+/* A word of the list can be longer than the screen. It breaks, and pushes nothing out. The names of steps beside each other do not:
+   where one is too long for its place, the steps stand under each other. */
+.flow-top, .flow-head h2, .flow-asks, .flow-row-words, .flow-card-head, .flow-question, .flow-answer, .flow-notice, .flow-about, .flow-to, [data-flow-lost], .flow-way[data-stacked] { overflow-wrap: anywhere; }
+.flow-rail:not([data-stacked]) { overflow-wrap: normal; }
+
 .flow-scroll { container: flow / inline-size; min-width: 0; flex: 1; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 0 20px 48px; }
 
 /* What matters, and what the colors mean */
@@ -49,7 +54,8 @@
 .flow-as-of { margin-left: 10px; color: var(--ink-tertiary); font-size: 12.5px; white-space: nowrap; }
 
 /* The questions about a product as a whole stand first, under its name */
-.flow-asks { display: flex; width: fit-content; align-items: center; gap: 7px; height: 32px; margin: 0 -8px; padding: 0 8px; border-radius: 8px; color: var(--ink); font-size: 13px; line-height: 20px; cursor: pointer; outline: none; }
+.flow-asks { display: flex; width: fit-content; max-width: calc(100% + 16px); align-items: center; gap: 7px; min-height: 32px; margin: 0 -8px; padding: 6px 8px; border-radius: 8px; color: var(--ink); font-size: 13px; line-height: 20px; cursor: pointer; outline: none; }
+.flow-asks > svg, .flow-asks > span { flex-shrink: 0; }
 .flow-asks > span { color: var(--ink-tertiary); font-size: 12.5px; }
 .flow-asks > svg:last-child { color: var(--ink-tertiary); transition: rotate 0.16s; }
 .flow-asks[aria-expanded="true"] > svg:last-child { rotate: 180deg; }
@@ -127,7 +133,7 @@
 
 /* From planned to live */
 .flow-way-head { display: flex; align-items: baseline; gap: 10px; }
-.flow-way-head > span { color: var(--ink-tertiary); font-size: 12.5px; line-height: 20px; }
+.flow-way-head > span { flex-shrink: 0; color: var(--ink-tertiary); font-size: 12.5px; line-height: 20px; }
 .flow-way-head > .flow-stuck { color: var(--u-urgent-ink); }
 .flow-way { display: grid; grid-template-columns: repeat(var(--ways), minmax(0, 1fr) 88px) minmax(0, 1fr); align-items: end; }
 /* More than five steps: less room between them, and a long name takes two lines */

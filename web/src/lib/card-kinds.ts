@@ -84,7 +84,7 @@ export function cardHeadline(
 
 /** Who the card is from, as the queue and the detail header show it. An agent can name its thread with marks. */
 export function cardSource(card: Parameters<typeof cardFace>[0] & Pick<InboxCard, 'sender' | 'threadTitle'>): string {
-  if (isFlowCard(card) && card.metadata.flowPlace) return plainWords(card.metadata.flowPlace);
+  if (isFlowCard(card)) return card.metadata.flowPlace ?? card.sender ?? card.summary;
   return plainWords(card.sender ?? card.threadTitle ?? cardFace(card).kind);
 }
 

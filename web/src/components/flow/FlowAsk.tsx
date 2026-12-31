@@ -1,7 +1,6 @@
 import { useCallback, useState, type ReactNode } from 'react';
 import type { FlowState, InboxCard } from '@dusk/shared';
-import { answerKey, answerStands, askedIn, keyOf, placeList, type Entry, type OnFlowCard } from '@dusk/shared/flow';
-import { plainWords } from '@dusk/shared/markdown';
+import { LONG_TEXT, answerKey, answerStands, askedIn, keyOf, placeList, type Entry, type OnFlowCard } from '@dusk/shared/flow';
 import { ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/comms/controls';
 import { DayField, NotNowMenu, useDayField } from '@/components/decision/NotNow';
@@ -13,7 +12,7 @@ import { closedAt } from '@/lib/closed-reason';
 import { fullMoment, plannedWords } from '@/lib/comms-words';
 import { useFlowAnswers } from '@/lib/flow-sending';
 import { cn } from '@/lib/utils';
-import { FlowCard, useKept, type FlowCardOwn } from './FlowCard';
+import { FlowCard, InFull, useKept, type FlowCardOwn } from './FlowCard';
 import { useFlowList } from './useFlowList';
 import './flow.css';
 
@@ -42,7 +41,8 @@ export function FlowAsk({ state, ...props }: FlowAskProps) {
 
 function Listed({ state, ...props }: FlowAskProps & { state: FlowState }) {
   const { card, nowMs, phone, own, onBack } = props;
-  const { shown, failed, loading, again } = useFlowList(state.rev);
+  const { shown, ...newest } = useFlowList(state.rev);
+  const { failed, loading, again } = newest;
   const answers = useFlowAnswers(state);
   const answerOf = useCallback((entry: Entry) => answers.get(keyOf(entry)), [answers]);
   const key = answerKey({ ask: card.metadata.flowAsk });
@@ -54,7 +54,7 @@ function Listed({ state, ...props }: FlowAskProps & { state: FlowState }) {
   // also in the moment in which the question is closed already and the list without it is still on its way
   if (list && kept && (isOpen || kept.held || kept.has || (answer && answerStands(answer, nowMs)))) {
     return (
-      <FlowCard {...kept} newest={list} answer={answer} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} back={BACK_TO} inList onClose={onBack} onAnswered={nothing}
+      <FlowCard {...kept} newest={list} reading={newest} answer={answer} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} back={BACK_TO} inList onClose={onBack} onAnswered={nothing}
         above={card.status === 'snoozed' && <PutOff card={card} nowMs={nowMs} own={own} />}
         notNow={card.status === 'open' && <NotNow card={card} phone={phone} own={own} />} />
     );
@@ -75,14 +75,14 @@ function Listed({ state, ...props }: FlowAskProps & { state: FlowState }) {
 function Stored({ card, nowMs, phone, onBack, children }: Omit<FlowAskProps, 'state' | 'own'> & { children?: ReactNode }) {
   const { asks, rest } = askedIn(card.body || card.summary);
   const place = cardSource(card);
-  const title = plainWords(card.title);
+  const { title } = card;
   const [answer, ...words] = (card.status === 'done' && card.resolutionNote?.split('\n')) || [];
   return (
     <div data-flow-stored className="flex min-h-0 flex-1 flex-col">
       <header data-card-header className={cn('flow-card-head', phone && 'gap-0.5! pl-1! pt-[max(6px,var(--edge-top,env(safe-area-inset-top)))]')}>
         <Button type="button" size="icon-compact" variant="ghost" aria-label={BACK_TO} className={cn('shrink-0', !phone && 'lg:hidden')} onClick={onBack}><ArrowLeft /></Button>
         <div className="min-w-0 flex-1">
-          <h2 data-long>{title}</h2>
+          <h2 data-long={title.length > LONG_TEXT || undefined}>{title}</h2>
           {place !== title && <p>{place}</p>}
         </div>
       </header>
@@ -102,6 +102,7 @@ function Stored({ card, nowMs, phone, onBack, children }: Omit<FlowAskProps, 'st
               <p>{fullMoment(closedAt(card))}</p>
             </section>
           )}
+          {title.length > LONG_TEXT && <div className="flow-about"><InFull text={title} /></div>}
         </div>
       </div>
     </div>
