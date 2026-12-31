@@ -2,11 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { answerStands } from '@dusk/shared/flow';
+import { flowAnswerSchema } from '@dusk/shared/schemas';
 import type { FlowAnswerRequest, FlowList } from '@dusk/shared/types';
 import { Store } from '../db.js';
 import { createFlowAnswers, type Delivery, type FlowDelivery, UNCERTAIN } from '../flow/answers.js';
 
 const day = 86_400_000;
+const daysLater = (days: number) => vi.setSystemTime(Date.now() + days * day);
 const ask = { id: 'address', question: 'Whose address?', answers: [{ label: 'Both' }], to: 'constructor' };
 const press = { id: 'press', ask: ask.id, answer: 'Both', words: 'Send a copy.' };
 const standard = { id: 'second', entry: 'fix', reason: 'Red', answer: 'Try again' };
@@ -127,7 +130,7 @@ it('claims once across windows and servers and keeps order within a thread', asy
   server.take(press);
   const other = another();
   expect(other.take(press)).toEqual({ taken: true });
-  expect(other.take({ ...press, id: 'another' })).toHaveProperty('error');
+  expect(other.take({ ...press, id: 'another' })).toEqual({ error: 'You already answered this.' });
   expect(other.take({ ...press, words: 'Different' })).toHaveProperty('error');
   other.take({ ...press, id: 'later', ask: 'two-ask' });
   await tick(5100);
@@ -163,7 +166,7 @@ it('gives Undo five seconds again after sleep', async () => {
   expect(deliver).toHaveBeenCalledTimes(1);
 });
 
-it('retries with the same dispatch record for two minutes and preserves the words and doubt for a day', async () => {
+it('retries with the same dispatch record for two minutes and keeps the words and doubt after the question disappears', async () => {
   deliver.mockResolvedValue({ retry: true, why: UNCERTAIN });
   server.take(press);
   await tick(5000 + 119999);
@@ -173,8 +176,13 @@ it('retries with the same dispatch record for two minutes and preserves the word
   expect(new Set(deliver.mock.calls.map(([job]) => job.record)).size).toBe(1);
   expect(deliver.mock.calls.length).toBeGreaterThan(1);
   expect(server.store.listRecentAudit()).toHaveLength(0);
-  await tick(day);
+  list = { ...list, points: [] };
+  daysLater(6);
+  const uncertain = flowAnswerSchema.parse(server.snapshot()[0]);
+  expect(uncertain).toMatchObject({ state: 'back', words: press.words, why: UNCERTAIN, unsure: true });
+  daysLater(1);
   expect(server.snapshot()).toEqual([]);
+  list = fixture();
   expect(server.take({ ...press, id: 'again' })).toEqual({ taken: true });
 });
 
@@ -412,4 +420,189 @@ it('also gives the earlier press time when two servers take answers milliseconds
   expect(deliver).not.toHaveBeenCalled();
   await tick(1250);
   expect(other.snapshot().map(a => a.state)).toEqual(['sent', 'sent']);
+});
+
+it.each(['question', 'entry', 'reason', 'state', 'step', 'since'])('keeps the words when the %s changes before delivery', async what => {
+  const typed = { id: 'typed', entry: 'other', words: 'Make it blue.' };
+  const request = what === 'question' ? press : typed;
+  server.take(request);
+  list = fixture();
+  if (what === 'question') delete list.points[0].ask;
+  if (what === 'entry') list.points.pop();
+  if (what === 'reason') list.points[2].why = { reason: 'Red' };
+  if (what === 'state') list.points[2].state = 'waiting';
+  if (what === 'step') list.points[2].at = 'Plan';
+  if (what === 'since') list.points[2].since = '2027-03-01';
+  expect(server.snapshot()).toEqual([]);
+  await tick(5000);
+  expect(deliver).not.toHaveBeenCalled();
+  const [returned] = server.snapshot();
+  const why = what === 'question' || what === 'entry'
+    ? 'It is not in the list any more, so nothing went out.'
+    : 'This has changed since you answered. Look at it again.';
+  expect(returned).toMatchObject({ ...request, state: 'back', why });
+  expect(returned).not.toHaveProperty('unsure');
+  expect(answerStands(returned, Date.now())).toBe(false);
+  daysLater(6);
+  expect(server.snapshot()).toEqual([returned]);
+  daysLater(1);
+  expect(server.snapshot()).toEqual([]);
+});
+
+it('starts the seven days on Monday when a Friday press comes back at startup', async () => {
+  vi.setSystemTime(new Date('2027-03-05T18:00:00Z'));
+  server.take(press);
+  await tick(1000);
+  server.stop();
+  daysLater(3);
+  const monday = another();
+  const [returned] = monday.snapshot();
+  expect(returned).toMatchObject({ ...press, at: '2027-03-05T18:00:00.000Z', state: 'back', why: expect.stringContaining('Nothing went out') });
+  daysLater(6);
+  expect(another().snapshot()).toEqual([returned]);
+  daysLater(1);
+  expect(monday.snapshot()).toEqual([]);
+  expect(deliver).not.toHaveBeenCalled();
+  daysLater(81);
+  monday.snapshot();
+  expect(monday.store.db.prepare('SELECT id FROM flow_answers').all()).toEqual([]);
+});
+
+it('replaces a returned answer as soon as another press is accepted', async () => {
+  deliver.mockResolvedValueOnce({ why: 'T3 refused the message.' });
+  server.take(press);
+  await tick(5000);
+  expect(answerStands(server.snapshot()[0], Date.now())).toBe(false);
+  const again = { ...press, id: 'again', words: 'Another answer' };
+  expect(server.take(again)).toEqual({ taken: true });
+  expect(server.snapshot()).toEqual([expect.objectContaining({ ...again, state: 'waiting' })]);
+  await tick(5000);
+  expect(server.snapshot()).toEqual([expect.objectContaining({ ...again, state: 'sent' })]);
+});
+
+it('stops suggesting another look when a changed question later disappears', async () => {
+  server.take(press);
+  list = fixture();
+  list.points[0].ask = { ...ask, answers: [] };
+  await tick(5000);
+  expect(server.snapshot()[0].why).toContain('Look at it again.');
+  list = { ...list, points: [] };
+  expect(server.snapshot()[0].why).toBe('It is not in the list any more, so nothing went out.');
+});
+
+it('uses the press time for a returned answer from before the upgrade', async () => {
+  deliver.mockResolvedValueOnce({ why: UNCERTAIN });
+  server.take(press);
+  await tick(5000);
+  server.stop();
+  server.store.db.exec('ALTER TABLE flow_answers DROP COLUMN returned_at');
+  const upgraded = another();
+  daysLater(6);
+  expect(upgraded.snapshot()[0]).toMatchObject({ ...press, state: 'back', unsure: true });
+  await tick(day - 5000);
+  expect(upgraded.snapshot()).toEqual([]);
+});
+
+it('recovers one abandoned press within twenty seconds after the clock goes back an hour', async () => {
+  const survivor = another();
+  server.take(press);
+  await tick(1000);
+  server.stop();
+  vi.setSystemTime(Date.now() - 3600_000);
+  await tick(18_999);
+  expect(deliver).not.toHaveBeenCalled();
+  await tick(1);
+  expect(survivor.snapshot()[0].state).toBe('sent');
+  await tick(30_000);
+  expect(deliver).toHaveBeenCalledTimes(1);
+});
+
+it('retries a check that threw before dispatch and sends the command once', async () => {
+  const sent: string[] = [];
+  deliver.mockRejectedValueOnce(new Error('Database busy')).mockImplementation(async job => {
+    if (job.uncertain) return { why: UNCERTAIN, retry: true };
+    sent.push(job.words);
+    return 'sent';
+  });
+  server.take(press);
+  await tick(8000);
+  expect(sent).toEqual(['Answer from Flow to address, one (3.2)\nWhose address?\nBoth\nSend a copy.']);
+  expect(server.snapshot()[0].state).toBe('sent');
+});
+
+it('gives no advice to answer a question that disappeared while the server was off', async () => {
+  server.take(press);
+  server.stop();
+  daysLater(3);
+  list = { ...list, points: [] };
+  expect(another().snapshot()[0]).toMatchObject({ ...press, state: 'back',
+    why: 'It is not in the list any more, so nothing went out.' });
+});
+
+it.each(['waiting', 'going'])('keeps the reason and words when the entry changes while %s', async state => {
+  const original = { ...standard, words: 'Try the blue one.' };
+  const next = { ...standard, id: 'next', reason: 'Late' };
+  deliver.mockResolvedValueOnce({ why: 'Offline', retry: true });
+  server.take(original);
+  if (state === 'going') await tick(5000);
+  expect(server.snapshot()[0].state).toBe(state);
+  list = fixture();
+  list.changes[0].why = { reason: next.reason };
+  expect(server.take(next)).toEqual({ error: 'Your answer before this one is still on its way. Try again in a moment.' });
+  await tick(5000);
+  expect(flowAnswerSchema.parse(server.snapshot()[0])).toMatchObject({ ...original, state: 'back' });
+  expect(server.take(next)).toEqual({ taken: true });
+  expect(server.snapshot()[0]).toMatchObject(next);
+});
+
+it('opens an upgraded answer table while another server holds the write lock', () => {
+  const other = new Store(path.join(root, 'answers.sqlite'));
+  try {
+    other.db.exec('PRAGMA busy_timeout = 1');
+    server.store.transaction(() => {
+      const keeper = createFlowAnswers({ store: other, list: () => list, changed: vi.fn(), deliver });
+      keeper.stop();
+    });
+  } finally {
+    other.close();
+  }
+});
+
+it.each([false, true])('stops during a check and records only a confirmed send, sent %s', async sent => {
+  const first = Promise.withResolvers<Delivery>();
+  deliver.mockReturnValueOnce(first.promise);
+  server.take(press);
+  await tick(5000);
+  server.stop();
+  first.resolve(sent ? 'sent' : { why: 'This has changed since you answered. Look at it again.' });
+  await server.settled();
+  expect(server.snapshot()[0].state).toBe(sent ? 'sent' : 'going');
+  const restarted = another();
+  await tick(3000);
+  expect(restarted.snapshot()[0].state).toBe('sent');
+  expect(deliver).toHaveBeenCalledTimes(sent ? 1 : 2);
+});
+
+it.each([false, true])('clears only definite failures during shutdown, first try uncertain %s', async uncertain => {
+  const first = Promise.withResolvers<Delivery>();
+  const sent: string[] = [];
+  deliver.mockImplementationOnce(job => {
+    server.store.repeatDispatchedReply(job.record, 'first', null);
+    return first.promise;
+  }).mockImplementation(async job => {
+    if (job.uncertain) return { why: UNCERTAIN, retry: true };
+    sent.push(job.words);
+    return 'sent';
+  });
+  server.take(press);
+  await tick(5000);
+  server.stop();
+  first.resolve({ why: uncertain ? UNCERTAIN : 'T3 was shutting down.', retry: true });
+  await server.settled();
+  expect(server.snapshot()[0].state).toBe('going');
+  const restarted = another();
+  await tick(6000);
+  expect(deliver.mock.calls[1][0].uncertain).toBe(uncertain);
+  expect(sent).toEqual(uncertain ? [] : ['Answer from Flow to address, one (3.2)\nWhose address?\nBoth\nSend a copy.']);
+  expect(restarted.snapshot()[0].state).toBe(uncertain ? 'going' : 'sent');
 });
