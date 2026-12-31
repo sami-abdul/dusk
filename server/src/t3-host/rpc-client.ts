@@ -3,6 +3,7 @@ import type { Socket } from 'node:net';
 import WebSocket from 'ws';
 import { z } from 'zod';
 import type { SignInAnswer } from '@dusk/shared/t3-sign-ins';
+import { isOpenedByPerson } from '../config.js';
 import { linkOfRawItem, matchesSibling, siblingItemIds } from './approvals.js';
 import type { Launch } from './new-thread.js';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
@@ -24,6 +25,8 @@ interface Options {
   owner(thread: ShellThread): 'person' | 'agent' | null;
   /** Which threads T3's own command opened, as far as T3 was asked. It outlives the connection. */
   openers?: Map<string, boolean>;
+  byFlow?(id: string): boolean;
+  keepForFlow?: boolean;
   /** The threads the inbox holds, each with its last row, to keep up with one whose new row cannot be read. */
   held?(): ReadonlyMap<string, { row: ShellThread }>;
   onDiscovery?(hints: { kind: 'lan' | 'tailnet'; httpBaseUrl: string }[]): void;
@@ -203,7 +206,26 @@ export class RpcClient {
   /** A number of its own for each connection. */
   connection = 0;
 
-  constructor(private readonly options: Options) {}
+  /** Only the local link with a list needs to reconsider a row that belonged to an agent. */
+  private readonly agents?: Map<string, ShellThread>;
+  constructor(private readonly options: Options) {
+    if (options.keepForFlow) this.agents = new Map();
+  }
+
+  takeFlowThreads(ids: string[]): void {
+    if (!this.agents) return;
+    for (const id of ids) {
+      const row = this.agents.get(id);
+      if (!row) continue;
+      this.agents.delete(id);
+      // An answer already on the way can tell us that the person's command opened it.
+      if (this.unopened.has(id) && !this.resting.has(id)) continue;
+      this.unopened.delete(id);
+      const thread = { ...row, byFlow: true };
+      if (this.options.owner(thread) === 'person') this.take({ id, thread });
+    }
+    this.readIdleThreads();
+  }
   get ready() { return this.shellReady && this.configReady && this.open; }
   /** Whether T3 tells what happens in this thread. It does so of those at work, queued or waiting for an answer. */
   follows(threadId: string) { return this.following.has(threadId); }
@@ -249,6 +271,7 @@ export class RpcClient {
     this.following.clear();
     this.forgetReads();
     this.unopened.clear();
+    this.agents?.clear();
     this.resting.clear();
     this.linkListRefused = this.hasNoSearch = false;
     for (const pending of this.requests.values()) pending.reject(offline());
@@ -412,17 +435,19 @@ export class RpcClient {
    * Reads a row of T3's list. With neither `thread` nor `left`, it cannot be read, or T3 has yet to say who opened the
    * thread. Then `id` still says which one it is, unless not even that can be read.
    */
-  private row(raw: unknown, sequence?: number): Row {
+  private row(raw: unknown, sequence?: number, tried = false): Row {
     const read = shellThread.safeParse(raw).data;
     const part = read ?? rowPart.safeParse(raw).data;
     const id = part?.id;
-    if (id) this.unopened.delete(id);
+    if (id) { this.unopened.delete(id); this.agents?.delete(id); }
     if (part?.archivedAt || part?.settledAt || part?.deletedAt) return { id, left: true };
     if (!read) return { id };
-    const thread = { ...read, byCommand: this.options.openers?.get(read.id) };
+    const thread = { ...read, byCommand: this.options.openers?.get(read.id), ...(this.options.byFlow?.(read.id) && { byFlow: true }) };
     const owner = this.options.owner(thread);
-    if (owner === 'person') return { id, thread };
-    const open = owner === 'agent' && thread.byCommand === undefined && leavesOpen(thread);
+    // Even one already on the list by a person's later word can have earlier drafts.
+    if (this.agents && owner && !isOpenedByPerson(thread)) this.agents.set(read.id, thread);
+    const open = owner && !tried && (owner === 'agent' || thread.byFlow) && thread.byCommand === undefined && leavesOpen(thread);
+    if (owner === 'person' && !open) return { id, thread };
     if (open) this.unopened.set(read.id, { raw, sequence, refused: 0 });
     // What T3 itself waits for is for the person, whoever opened the thread.
     if (owner === 'agent' && thread.pendingRuntimeRequest) return { id, thread: { ...thread, isAgents: true } };
@@ -465,8 +490,8 @@ export class RpcClient {
     const row = this.unopened.get(id);
     // It has left, or a newer row says by itself whose it is.
     if (!row) return;
-    if (typeof answer === 'boolean') {
-      try { this.take(this.row(row.raw, row.sequence), row.sequence); }
+    if (typeof answer === 'boolean' || this.options.byFlow?.(id)) {
+      try { this.take(this.row(row.raw, row.sequence, true), row.sequence); }
       // As with any news that cannot be taken in, a new connection brings it again.
       catch { this.disconnected(); }
     } else if (answer === null) {
@@ -512,9 +537,11 @@ export class RpcClient {
       }
       case 'thread.updated': {
         const row = this.row(item.thread, item.sequence);
+        if (item.location === 'archive' && row.id) this.agents?.delete(row.id);
         return this.take(item.location === 'archive' ? { ...row, left: true } : row, item.sequence);
       }
       case 'thread.removed':
+        if (item.threadId) this.agents?.delete(item.threadId);
         return item.threadId ? this.remove(item.threadId) : this.unread();
       case 'project.updated': {
         const row = project.safeParse(item.project).data;
@@ -558,6 +585,7 @@ export class RpcClient {
    */
   private list(raw: readonly unknown[]) {
     this.unopened.clear();
+    this.agents?.clear();
     const rows = raw.map((row) => this.row(row));
     const threads = rows.flatMap((row) => row.thread ?? []);
     const unread = rows.flatMap((row) => (row.id && !row.thread && !row.left ? [row.id] : []));
