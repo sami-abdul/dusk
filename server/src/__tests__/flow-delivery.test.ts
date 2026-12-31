@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { accountsBench, type AccountsBench } from './fakes/bench.js';
+import { FlowFile } from '../adapters/flow.js';
 import { UNCERTAIN } from '../flow/answers.js';
 
 const history = vi.hoisted(() => ({ state: 'open' }));
@@ -28,9 +29,25 @@ let server: AccountsBench;
 let dir: string;
 const post = (payload: object, undo = false) =>
   server.app.inject({ method: 'POST', url: url + (undo ? '/undo' : ''), headers, payload });
-const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+// Let real file checks finish between steps of the simulated retry clock.
+let reads: ReturnType<typeof trackReads>;
+const trackReads = () => vi.spyOn(FlowFile.prototype, 'latest');
+async function tick(ms: number) {
+  while (ms > 0) {
+    const step = Math.min(ms, 1000);
+    await vi.advanceTimersByTimeAsync(step);
+    ms -= step;
+    while (reads.mock.results.length) {
+      const pending = reads.mock.results.map(result => result.value);
+      reads.mockClear();
+      await Promise.all(pending);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  }
+}
 
 beforeEach(() => {
+  reads = trackReads();
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-delivery-'));
   history.state = 'open';
 });
@@ -63,6 +80,64 @@ async function start(enabled = true) {
   vi.spyOn(server.environments, 'openAsk').mockReturnValue('open-ask');
   return vi.spyOn(server.environments, 'localReply').mockResolvedValue(sent);
 }
+
+function replaceThread() {
+  const file = path.join(dir, 'flow.json');
+  const list = JSON.parse(fs.readFileSync(file, 'utf8'));
+  list.threads.lead = 'thread-2';
+  fs.writeFileSync(file + '.next', JSON.stringify(list));
+  fs.renameSync(file + '.next', file);
+}
+
+it('answers the new ID when the program replaces the file before the next poll', async () => {
+  const send = await start();
+  replaceThread();
+  await post(press);
+  expect(server.sync.flow!.list!.threads[0].id).toBe('thread-1');
+  await tick(5000);
+  expect(send).toHaveBeenCalledExactlyOnceWith('thread-2', 'Answer from Flow to one\nRun it?\nRetry\nOn Tuesday.');
+  expect(outcome().state).toBe('sent');
+});
+
+it('returns the answer when the ID changes during the last T3 check', async () => {
+  const send = await start();
+  vi.mocked(server.environments.hangs).mockImplementation(async () => {
+    replaceThread();
+    return false;
+  });
+  await post(press);
+  await tick(5000);
+  expect(send).not.toHaveBeenCalled();
+  expect(outcome()).toMatchObject({ state: 'back', words: press.words, why: 'This has changed since you answered. Look at it again.' });
+});
+
+it('waits when the file disappears after claim and sends once after it returns', async () => {
+  const send = await start();
+  const file = path.join(dir, 'flow.json');
+  vi.mocked(server.environments.hangs).mockImplementationOnce(async () => {
+    fs.renameSync(file, file + '.away');
+    return false;
+  });
+  await post(press);
+  await tick(5000);
+  expect(send).not.toHaveBeenCalled();
+  expect(outcome()).toMatchObject({ state: 'going', words: press.words });
+  fs.renameSync(file + '.away', file);
+  await tick(3000);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(outcome().state).toBe('sent');
+});
+
+it('does not use the last good file while the replacement is broken', async () => {
+  const send = await start();
+  await post(press);
+  fs.writeFileSync(path.join(dir, 'flow.json'), '{');
+  await tick(125_000);
+  const problem = server.sync.flow!.health!.summary.split(' Flow still shows')[0];
+  expect(problem).toContain('JSON');
+  expect(outcome()).toMatchObject({ state: 'back', words: press.words, why: 'Nothing went out. ' + problem });
+  expect(send).not.toHaveBeenCalled();
+});
 
 it('does not start a keeper or send without a setting', async () => {
   const send = await start(false);

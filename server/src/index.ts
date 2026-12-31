@@ -1274,7 +1274,9 @@ export async function createApp(opts?: {
    * hangs finishes later what it was sent. Only the connection reaches another machine. `askId` is the ask that the
    * note answers, which its ID says to other computers. Null when it answers none, and then the ID names none that there is.
    */
-  async function postNote(threadId: string, words: string, record: string, open: NoteTry | null, askId: string | null, current?: () => boolean) {
+  async function postNote(threadId: string, words: string, record: string, open: NoteTry | null, askId: string | null,
+    flowCheck?: { current: () => boolean; ready: () => Promise<boolean> }) {
+    const current = flowCheck?.current;
     const plain = replyIds('note', record);
     const first = open?.replyId;
     const ids = first && isSameReply(first, plain.messageId) ? { ...plain, messageId: first } : forAsk(plain, askId ?? record);
@@ -1310,6 +1312,7 @@ export async function createApp(opts?: {
       if (elsewhere || environments.namesReplies()) {
         const known = named ? null : await lookAgain();
         if (known) return known;
+        if (flowCheck && !await flowCheck.ready()) return notSent('This answer has changed.');
         if (!keep(named)) return notSent('This answer has changed.');
         const res = elsewhere ? await environments.note(threadId, words, ids)
           : await environments.localReply(threadId, words, { ids, settled: true });
@@ -1324,6 +1327,7 @@ export async function createApp(opts?: {
       const known = await lookAgain();
       if (known) return known;
       // The command gives no ID, so the next look needs the words of this try, which can differ from the first.
+      if (flowCheck && !await flowCheck.ready()) return notSent('This answer has changed.');
       if (!keep(null, hashReplyText(words))) return notSent('This answer has changed.');
       const res = outcomeOf(await environments.localReply(threadId, words), open);
       if (res.sentNothing) keep(named, open?.messageHash);
@@ -1394,7 +1398,7 @@ export async function createApp(opts?: {
     return blockNote(reply, threadId, null);
   }
 
-  async function deliverFlow({ thread, words, record, uncertain, current }: FlowDelivery): Promise<Delivery> {
+  async function deliverFlow({ thread, words, record, uncertain, refresh, current }: FlowDelivery): Promise<Delivery> {
     if (!isValidThreadId(thread)) return { why: 'The thread ID is not valid.' };
     const later = { why: uncertain ? UNCERTAIN : NOT_TAKEN, retry: true };
     const refused = { why: uncertain ? UNCERTAIN : 'This thread cannot take an answer. Check it in T3.' };
@@ -1428,8 +1432,16 @@ export async function createApp(opts?: {
     }
     const blocked = await noteRefusal(thread, live);
     if (blocked) return blocked.status === 503 ? later : { why: uncertain ? UNCERTAIN : T3_ASKS };
-    if (!current()) return { why: uncertain ? UNCERTAIN : 'This has changed since you answered. Look at it again.' };
-    const res = await postNote(thread, words, record, prior, null, current);
+    // Even the command fallback can wait for T3. Check after that wait, before either transport.
+    let stopped: Delivery | undefined;
+    const ready = async () => {
+      const problem = await refresh();
+      if (problem) stopped = { why: uncertain ? UNCERTAIN : problem, retry: true };
+      else if (!current()) stopped = { why: uncertain ? UNCERTAIN : 'This has changed since you answered. Look at it again.' };
+      return !stopped;
+    };
+    const res = await postNote(thread, words, record, prior, null, { current, ready });
+    if (stopped) return stopped;
     if (res.ok) {
       keepNote({ id: record, messageId: res.messageId });
       return 'sent';
@@ -2891,7 +2903,7 @@ export async function createApp(opts?: {
   });
 
   const flowAnswers = flow && createFlowAnswers({
-    store, list: () => flow.list, changed: () => sync.announce(), deliver: deliverFlow,
+    store, list: () => flow.list, refresh: () => flow.latest(), changed: () => sync.announce(), deliver: deliverFlow,
   });
   if (flowAnswers) {
     sync.flowAnswers = flowAnswers.snapshot;
