@@ -33,14 +33,14 @@ async function until(what, read, ms = 45_000, every = 250) {
 }
 
 /** Check every machine, including archived threads. A copy in the wrong place also counts. */
-async function deliveries(rig, to, expected) {
+async function deliveries(rig, to, expected, previous) {
   for (const machine of rig.machines) {
     const client = await rig.client(machine);
     const { threads, archivedThreads } = await client.threads();
     for (const { id } of [...threads, ...archivedThreads]) {
       const { messages } = await client.thread(id);
       const sent = messages.filter((m) => m.role === 'user' && m.text.startsWith('Answer from Flow to ')).map((m) => m.text);
-      const wanted = machine === 'laptop' && id === to ? expected : [];
+      const wanted = machine !== 'laptop' ? [] : id === to ? expected : id === previous?.to ? previous.expected : [];
       check(JSON.stringify(sent) === JSON.stringify(wanted),
         `On ${machine} in ${id}, expected ${JSON.stringify(wanted)}, read ${JSON.stringify(sent)}.`);
     }
@@ -430,6 +430,33 @@ export async function run({ report, rig, scene, out }) {
       await sent({ ...big, place: 'p0' });
       await deliveries(rig, list.threads.design, received);
       return 'The card closed and its answer reached the agent once.';
+    });
+
+    await report.point('Answer before Dusk has read the new ID for the same thread name', async () => {
+      const one = list.points[1].ask;
+      const previous = { to: list.threads.design, expected: [...received] };
+      const next = await rig.thread('laptop', { title: 'Paint the new shop', steps: [{ say: 'The new palette is ready.' }] });
+      const button = `[data-flow-ask="${one.id}"] [data-flow-answer="Blue"]:enabled`;
+      // Leave room for Undo before the next 30-second poll, even on a busy machine.
+      let s;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        s = await read();
+        const readAt = Date.now();
+        await page.card(card(s, one).id);
+        await cdp.waitFor(find(button), 'the next Blue answer', 15_000);
+        await sleep(850);
+        if (Date.now() - readAt <= 15_000) break;
+        check(attempt < 3, 'The card took over 15 seconds to open after each of three reads.');
+      }
+      list.threads.design = next;
+      prepare(one);
+      write();
+      await cdp.click(button);
+      const waiting = await when('the press before the next read', (s) => answer(s, one)?.state === 'waiting');
+      check(waiting.flow.made === s.flow.made, 'Dusk had already read the new ID before the press.');
+      await sent({ ...one, place: 'p1' });
+      await deliveries(rig, next, [received.at(-1)], previous);
+      return 'The new design thread received the answer once. The old one received no more messages.';
     });
   } finally {
     await page.close();

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { REPLY_UNDO_MS } from '@dusk/shared/comms-people';
 import { answerKey, answerPlace, answerStands, asRead, placeList, type PlacedList } from '@dusk/shared/flow';
 import { FLOW_ANSWER_STANDS_MS as DAY, type FlowAnswer, type FlowAnswerFate, type FlowAnswerRequest, type FlowList } from '@dusk/shared/types';
+import { FLOW_FILE_WAITING } from '../adapters/flow.js';
 import { answeredInFlow } from '../activity.js';
 import { hashReplyText } from '../collectors/t3.js';
 import type { Store } from '../db.js';
@@ -10,6 +11,8 @@ import { closeMissingQuestion } from './cards.js';
 const LATE = 30_000;
 const STALL = 1_500;
 const RETRY = 3_000;
+const UNREADABLE = 'Nothing went out, because the newest list could not be read. ';
+const FILE_TIMEOUT = UNREADABLE + FLOW_FILE_WAITING;
 const GIVE_UP = 120_000;
 const CHANGED = 'This has changed since you answered. Look at it again.';
 const LATE_WORDS = 'The answer waited too long. Nothing went out. Answer again when you are ready.';
@@ -29,13 +32,15 @@ export interface FlowDelivery {
   words: string;
   record: string;
   uncertain: boolean;
-  /** Recheck after waiting on T3, before committing the send. */
+  /** Read the file after waiting on T3, then verify ownership in the dispatch transaction. */
+  refresh: () => Promise<string | undefined>;
   current: () => boolean;
 }
 
 interface Dependencies {
   store: Store;
   list: () => FlowList | undefined;
+  refresh: () => Promise<string | undefined>;
   changed: () => void;
   deliver: (note: FlowDelivery) => Promise<Delivery>;
 }
@@ -78,7 +83,7 @@ function check(place: Place | null, press: FlowAnswerRequest) {
  * The database decides who can take back or send a press. A timer only asks it to look again.
  * A server can stop with a timer pending, and two servers can start with the same pending rows.
  */
-export function createFlowAnswers({ store, list, changed, deliver }: Dependencies) {
+export function createFlowAnswers({ store, list, refresh, changed, deliver }: Dependencies) {
   const db = store.db;
   db.exec(`
     CREATE TABLE IF NOT EXISTS flow_answers (
@@ -175,8 +180,8 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
     return record?.reply_id !== null;
   }
 
-  /** Claim this try before doing any asynchronous work. A second server can see the claim but cannot dispatch it. */
-  function claim(id: string, expectedDue?: number) {
+  /** Undo or a second server can win while the file opens. Read the row again under the lock. */
+  function claim(id: string, started: number, fileProblem: string | undefined, expectedDue?: number) {
     const row = get(id);
     if (!row || (row.state !== 'waiting' && row.state !== 'going')) return;
     const now = Date.now();
@@ -190,13 +195,22 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
       db.prepare('UPDATE flow_answers SET until = ? WHERE id = ?').run(row.until, id);
     }
     const uncertain = mayHaveLeft(row);
-    if (row.until && row.until <= now) return back(row, uncertain ? UNCERTAIN : row.why ?? NOT_TAKEN);
+    if (row.until && row.until <= now) return back(row, uncertain ? UNCERTAIN : fileProblem ?? row.why ?? NOT_TAKEN);
     if (row.state === 'waiting') {
       if (now - row.at > REPLY_UNDO_MS + LATE) return back(row, LATE_WORDS);
-      if (now - row.due > STALL) {
+      if (started - row.due > STALL) {
         db.prepare('UPDATE flow_answers SET due = ? WHERE id = ?').run(now + REPLY_UNDO_MS, id);
         return schedule(id, REPLY_UNDO_MS, now + REPLY_UNDO_MS);
       }
+    }
+    const until = row.until ?? Math.min(started, now) + GIVE_UP;
+    // T3 may still confirm a lost reply. Each transport checks the file again before it can send.
+    if (fileProblem && !uncertain) {
+      const due = Math.min(now + RETRY, until);
+      db.prepare("UPDATE flow_answers SET state = 'going', owner = NULL, until = ?, due = ?, why = ? WHERE id = ?")
+        .run(until, due, fileProblem, id);
+      schedule(id, due - now, due);
+      return 'queued' as const;
     }
     // The server starts without waiting for an optional file on a sleeping share.
     if (!list()) return schedule(id, row.until ? Math.min(500, row.until - now) : 500);
@@ -210,7 +224,6 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
     // Look up waiting presses again too. The list can give two questions the same new thread.
     const earlier = db.prepare(`SELECT * FROM flow_answers WHERE rowid < (SELECT rowid FROM flow_answers WHERE id = ?)
       AND state IN ('waiting', 'going')`).all(id) as Row[];
-    const until = row.until ?? now + GIVE_UP;
     const first = earlier.find(other => (other.thread ?? where(request(other))?.thread?.id) === thread);
     if (first) {
       // Even two presses in one thread can have their timers on different servers.
@@ -234,7 +247,35 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
   }
 
   async function go(id: string, expectedDue?: number) {
-    const job = store.transaction(() => claim(id, expectedDue));
+    const started = Date.now();
+    const row = get(id);
+    if (!row || (row.state !== 'waiting' && row.state !== 'going')) return changed();
+    // Never hold the database lock while waiting for a folder or the worker.
+    active.add(id);
+    let checking = false;
+    async function readFile() {
+      checking = true;
+      const problem = await refresh();
+      checking = false;
+      return problem && UNREADABLE + problem;
+    }
+    let problem: string | undefined;
+    try {
+      if (row.until === null) problem = await readFile();
+      else if (row.until <= started) problem = row.why ?? NOT_TAKEN;
+      else {
+        const remaining = Math.min(GIVE_UP, row.until - started);
+        let timer: NodeJS.Timeout;
+        const limit = new Promise<string>(resolve => {
+          timer = setTimeout(() => resolve(FILE_TIMEOUT), remaining);
+        });
+        problem = await Promise.race([readFile(), limit]).finally(() => clearTimeout(timer));
+      }
+    } finally {
+      active.delete(id);
+    }
+    if (stopped) return;
+    const job = store.transaction(() => claim(id, started, problem, expectedDue));
     if (!job) {
       if (!stopped && !timers.has(id)) changed();
       return;
@@ -254,7 +295,7 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
     const timeout = new Promise<'timeout'>(resolve => {
       limit = setTimeout(() => resolve('timeout'), Math.min(GIVE_UP, job.until - Date.now()));
     });
-    const outcome = await Promise.race([Promise.resolve().then(() => deliver(job)), timeout])
+    const outcome = await Promise.race([Promise.resolve().then(() => deliver({ ...job, refresh: readFile })), timeout])
       .catch(() => 'failed' as const).finally(() => {
         clearTimeout(limit);
         clearInterval(renew);
@@ -265,7 +306,7 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
       if (row?.owner !== job.owner) return;
       // A failed check before dispatch leaves the command safe to try again.
       const result = outcome === 'failed' || outcome === 'timeout'
-        ? { why: job.uncertain || mayHaveLeft(row) ? UNCERTAIN : NOT_TAKEN, retry: outcome === 'failed' }
+        ? { why: job.uncertain || mayHaveLeft(row) ? UNCERTAIN : checking ? FILE_TIMEOUT : NOT_TAKEN, retry: outcome === 'failed' }
         : outcome;
       if (result === 'sent') {
         db.prepare("UPDATE flow_answers SET state = 'sent', owner = NULL WHERE id = ?").run(id);

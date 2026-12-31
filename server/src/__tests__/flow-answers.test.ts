@@ -29,11 +29,12 @@ const fixture = (): FlowList => ({
 });
 let list: FlowList;
 let root: string;
+const refresh = vi.fn<() => Promise<string | undefined>>();
 const deliver = vi.fn<(job: FlowDelivery) => Promise<Delivery>>();
 const servers: ReturnType<typeof start>[] = [];
 function start(read: () => FlowList | undefined = () => list) {
   const store = new Store(path.join(root, 'answers.sqlite'));
-  const keeper = createFlowAnswers({ store, list: read, changed: vi.fn(), deliver });
+  const keeper = createFlowAnswers({ store, list: read, changed: vi.fn(), refresh, deliver });
   keeper.resume();
   return { ...keeper, store };
 }
@@ -48,6 +49,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   list = fixture();
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-answers-'));
+  refresh.mockReset().mockResolvedValue(undefined);
   deliver.mockReset().mockResolvedValue('sent');
   server = another();
 });
@@ -85,6 +87,118 @@ it.each<[FlowAnswerRequest, string, string]>([
 
 const changed = 'This has changed since you answered. Look at it again.';
 const seen = () => flowAnswerRequestSchema.parse({ ...press, asRead: asRead(list.points[0].ask!, list.threads[1].name) });
+
+const missing = 'There is no file at this location.';
+
+it('checks after Undo before choosing a thread, even when the read takes longer than a stall', async () => {
+  const pending = Promise.withResolvers<undefined>();
+  refresh.mockReturnValueOnce(pending.promise);
+  server.take(seen());
+  await tick(4999);
+  expect(refresh).not.toHaveBeenCalled();
+  await tick(1901);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(deliver).not.toHaveBeenCalled();
+  list = fixture();
+  list.threads[1].id = 'new-id';
+  pending.resolve(undefined);
+  await tick(1);
+  expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ thread: 'new-id' }));
+});
+
+it('returns the words when the read after Undo finds a new question', async () => {
+  server.take(seen());
+  refresh.mockImplementationOnce(async () => {
+    list = fixture();
+    list.points[0].ask = { ...ask, question: 'Whose order?' };
+    return undefined;
+  });
+  await tick(5000);
+  expect(server.snapshot()[0]).toMatchObject({ ...press, state: 'back', why: changed });
+  expect(deliver).not.toHaveBeenCalled();
+});
+
+it.each(['undo', 'stop', 'new server'])('honours %s during the read before claim', async action => {
+  const pending = Promise.withResolvers<undefined>();
+  refresh.mockReturnValueOnce(pending.promise);
+  server.take(press);
+  await tick(5000);
+  if (action === 'stop') server.stop();
+  else if (action === 'undo') expect(server.undo(press.id)).toBe('undone');
+  else another();
+  pending.resolve(undefined);
+  await tick(1);
+  expect(deliver).not.toHaveBeenCalled();
+  if (action === 'new server') {
+    await tick(4999);
+    expect(deliver).toHaveBeenCalledTimes(1);
+  }
+});
+
+it('waits for the file before choosing a destination, including through a restart', async () => {
+  refresh.mockResolvedValue(missing);
+  server.take(seen());
+  await tick(8000);
+  expect(server.snapshot()[0].state).toBe('going');
+  expect(server.store.db.prepare('SELECT thread, record FROM flow_answers').get()).toMatchObject({ thread: null, record: null });
+  server.stop();
+  const restarted = another();
+  await tick(30_000);
+  expect(deliver).not.toHaveBeenCalled();
+  list = fixture();
+  list.threads[1].id = 'new-id';
+  refresh.mockResolvedValue(undefined);
+  await tick(3000);
+  expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ thread: 'new-id' }));
+  expect(restarted.snapshot()[0].state).toBe('sent');
+});
+
+it('returns every word and the file problem at the original deadline', async () => {
+  refresh.mockResolvedValue(missing);
+  server.take(seen());
+  await tick(124_999);
+  expect(server.snapshot()[0].state).toBe('going');
+  await tick(1);
+  expect(server.snapshot()[0]).toMatchObject({ ...press, state: 'back', why: 'Nothing went out, because the newest list could not be read. ' + missing });
+  expect(deliver).not.toHaveBeenCalled();
+});
+
+it.each(['claim', 'dispatch'])('bounds a last file check at %s by the remaining retry time', async phase => {
+  const stalled = Promise.withResolvers<undefined>();
+  if (phase === 'claim') {
+    deliver.mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 116_000));
+      refresh.mockReturnValueOnce(stalled.promise);
+      return { retry: true, why: 'Offline' };
+    });
+  } else {
+    deliver.mockImplementationOnce(async job => {
+      await new Promise(resolve => setTimeout(resolve, 119_000));
+      refresh.mockReturnValueOnce(stalled.promise);
+      await job.refresh();
+      return 'sent';
+    });
+  }
+  server.take(seen());
+  await tick(5000);
+  await tick(120_000);
+  expect(server.snapshot()[0]).toMatchObject({ ...press, state: 'back',
+    why: 'Nothing went out, because the newest list could not be read. The file is not answering. Flow is still waiting for it.' });
+  stalled.resolve(undefined);
+  await tick(1);
+  expect(server.snapshot()[0].state).toBe('back');
+});
+
+it('keeps the warning and record when the file disappears after a possible send', async () => {
+  deliver.mockResolvedValue({ why: UNCERTAIN, retry: true });
+  server.take(seen());
+  await tick(5000);
+  refresh.mockResolvedValue(missing);
+  await tick(120_000);
+  expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ uncertain: true, thread: 'thread-2' }));
+  expect(server.snapshot()[0]).toMatchObject({ ...press, state: 'back', why: UNCERTAIN, unsure: true });
+  expect(server.store.db.prepare('SELECT 1 FROM dispatched_replies').get()).toBeDefined();
+});
 
 it('refuses a changed question before accepting the press and keeps the old error for no thread', () => {
   const request = seen();
@@ -675,7 +789,7 @@ it('opens an upgraded answer table while another server holds the write lock', (
   try {
     other.db.exec('PRAGMA busy_timeout = 1');
     server.store.transaction(() => {
-      const keeper = createFlowAnswers({ store: other, list: () => list, changed: vi.fn(), deliver });
+      const keeper = createFlowAnswers({ store: other, list: () => list, changed: vi.fn(), refresh, deliver });
       keeper.stop();
     });
   } finally {

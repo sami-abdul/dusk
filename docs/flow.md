@@ -4,7 +4,21 @@ Flow shows what your program plans to do, how far each point has come and which 
 
 ## Write the file
 
-Add `"flowFile": "~/plans/flow.json"` to [workspaces.json](settings.md) on the computer that runs Dusk and restart Dusk. Use a folder that both programs can read. Anyone who can open your Dusk can read the list. Leave out passwords and other secrets.
+On the computer that runs Dusk, look for [`~/.config/command-inbox/workspaces.json`](settings.md). If it does not exist yet, create it with these contents.
+
+```json
+{ "flowFile": "~/plans/flow.json" }
+```
+
+If the file already exists, add `"flowFile": "~/plans/flow.json"` inside its braces, with a comma between entries.
+
+Restart Dusk.
+
+```sh
+sh ~/dusk/scripts/keep-running.sh start
+```
+
+Use a folder that both programs can read. Anyone who can open your Dusk can read the list. Leave out passwords and other secrets.
 
 Have your program write the whole list as UTF-8 JSON to a new file beside `flow.json`. Close it, then rename it over `flow.json`. That way Dusk never sees half a list. Dusk checks for changes every 30 seconds. It follows a link to a file and reads no other file from that folder.
 
@@ -80,7 +94,7 @@ Dusk shows Flow in its navigation once it has read a list. A view that would be 
 
 A point stuck at `Reviewed` stands between that step and the next one, because `at` names the step it reached. Steps of up to 21 letters fit on every screen.
 
-Dusk puts the choices as buttons under a question, the recommended one first. It shows every text letter by letter as your file has it. An answer waits five seconds for **Undo** and then goes out once. If your program has written a newer list, an answer first waits until Dusk has read it, and goes out only if the question, its advice, the choices, the recommendation and the thread name are still the same. While Dusk cannot read the newest list, the card says so and holds its buttons. The question counts as answered for a day. If the list still has it then, it opens again. An answer that did not get through stays on the page for seven days with what you wrote, also when your program has taken the question off the list. A line at the top then leads to it, and to words you typed for such a question in this browser. **Delete** there is final and counts for this browser alone. When the list names no thread, the page shows the question and offers no answer. Entries that Dusk left out stand at the bottom of the page. Point at one, or move to it with the keyboard, to see why.
+Dusk puts the choices as buttons under a question, the recommended one first. It shows every text letter by letter as your file has it. An answer waits five seconds for **Undo** and then goes out once. If your program has written a newer list, an answer first waits until Dusk has read it, and goes out only if the question, its advice, the choices, the recommendation and the thread name are still the same. While Dusk cannot read the newest list, the card says so and holds its buttons. Dusk retries a pending answer for up to two minutes, then gives you back your words and tells you what went wrong. The question counts as answered for a day. If the list still has it then, it opens again. An answer that did not get through stays on the page for seven days with what you wrote, also when your program has taken the question off the list. A line at the top then leads to it, and to words you typed for such a question in this browser. **Delete** there is final and counts for this browser alone. When the list names no thread, the page shows the question and offers no answer. Entries that Dusk left out stand at the bottom of the page. Point at one, or move to it with the keyboard, to see why.
 
 ## Questions in Needs you
 

@@ -8,6 +8,7 @@ import type { FlowReading, FlowState, HealthCheck } from '../types.js';
 import { createGuardedOpen, isRefusal } from './guarded-open.js';
 
 const EVERY_MS = 30_000;
+export const FLOW_FILE_WAITING = 'The file is not answering. Flow is still waiting for it.';
 const LIMIT = 20 * 1024 * 1024;
 const TOO_BIG = 'The file is larger than 20 MB.';
 
@@ -41,6 +42,8 @@ export class FlowFile {
   private retryChange = false;
   private closed = false;
   private reading?: Promise<void>;
+  private requested?: Promise<string | undefined>;
+  private problem?: string;
   private key?: string;
   private good?: { reading: FlowReading; body: string };
   private made?: string;
@@ -53,16 +56,17 @@ export class FlowFile {
     openFile = () => open(path, constants.O_RDONLY | constants.O_NONBLOCK), private readonly platform = process.platform) {
     this.guarded = createGuardedOpen(async () => {
       // The answer to a Mac prompt can arrive after the check returned "asking".
-      const file = await openFile().catch(error => {
-        this.failure(error);
-        throw error;
-      });
-      this.slow = setTimeout(() => this.report('The file is not answering. Flow is still waiting for it.', 'waiting'), 10_000);
-      this.reading = this.read(file).catch(error => this.failure(error)).finally(() => {
+      const opening = openFile();
+      this.reading = opening.then(file => {
+        this.slow = setTimeout(() => this.report(FLOW_FILE_WAITING, 'waiting'), 10_000);
+        return this.read(file);
+      }).catch(error => this.failure(error)).finally(() => {
         clearTimeout(this.slow);
         this.reading = undefined;
         this.next();
       });
+      // Only the open belongs to the Mac permission guard.
+      await opening;
     });
   }
 
@@ -77,6 +81,29 @@ export class FlowFile {
     await this.poll();
   }
 
+  /** Undefined means the list is current. A previous read may have opened a file since replaced. */
+  latest(): Promise<string | undefined> {
+    if (!this.requested) {
+      let timer: NodeJS.Timeout;
+      const timeout = new Promise<string>(resolve => {
+        timer = setTimeout(() => resolve(FLOW_FILE_WAITING), 2000);
+      });
+      // Keep sharing the timeout until the stuck read finishes, even across retries.
+      const check = this.recheck().finally(() => {
+        clearTimeout(timer);
+        this.requested = undefined;
+      });
+      this.requested = Promise.race([check, timeout]);
+    }
+    return this.requested;
+  }
+
+  private async recheck() {
+    if (this.reading) await this.reading;
+    if (!this.closed) await this.poll();
+    return !this.closed && this.health?.state === 'ok' ? undefined : this.problem ?? FLOW_FILE_WAITING;
+  }
+
   private next() {
     clearTimeout(this.timer);
     if (this.repeat && !this.closed) this.timer = setTimeout(() => void this.poll(), EVERY_MS);
@@ -88,7 +115,7 @@ export class FlowFile {
     const result = await this.guarded();
     if (result === 'asking') this.report(this.platform === 'darwin'
       ? `macOS is asking whether ${BRAND.name} may read this folder.` : 'Waiting for the folder to open.', 'waiting');
-    if (this.reading) await this.reading;
+    if (result !== 'asking' && this.reading) await this.reading;
     else this.next();
   }
 
@@ -144,6 +171,7 @@ export class FlowFile {
   private report(problem?: string, change?: 'revised' | 'waiting') {
     if (this.closed) return;
     if (change !== 'waiting') this.hasRead = true;
+    this.problem = problem;
     if (problem) this.key = undefined;
     const summary = problem
       ? problem + (this.made ? ` Flow still shows the list written ${written(this.made)}.` : '')

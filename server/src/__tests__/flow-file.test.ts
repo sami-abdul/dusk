@@ -51,6 +51,7 @@ it('keeps the good list through a partial file, removal, folder, refusal and ove
   expect(kept).toContain('Northwind');
   async function fails(reason: RegExp) {
     await flow.start(false);
+    expect(await flow.latest()).toMatch(reason);
     expect(flow.health?.summary).toMatch(reason);
     expect(flow.health?.summary).toContain('still shows');
     expect(flow.body).toBe(kept);
@@ -100,6 +101,39 @@ it('reads a new file number with identical size and time, and accepts older date
   expect(flow.body).toBe(body);
   await flow.start(false);
   expect(changed).toHaveBeenCalledTimes(3);
+});
+
+it('shares one open and stat for simultaneous answers without rereading an unchanged file', async () => {
+  fs.writeFileSync(name, file());
+  const lookup = vi.fn(() => open(name));
+  flow = new FlowFile(name, changed, lookup);
+  await flow.start(false);
+  const handle = await open(name);
+  const stat = vi.spyOn(handle, 'stat');
+  const read = vi.spyOn(handle, 'read');
+  lookup.mockResolvedValueOnce(handle);
+  expect(await Promise.all([flow.latest(), flow.latest()])).toEqual([undefined, undefined]);
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(stat).toHaveBeenCalledTimes(1);
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('waits for an earlier open, then checks the replacement at the same path', async () => {
+  fs.writeFileSync(name, file());
+  const old = await open(name);
+  const pending = Promise.withResolvers<typeof old>();
+  const lookup = vi.fn(() => open(name)).mockReturnValueOnce(pending.promise);
+  flow = new FlowFile(name, changed, lookup);
+  const earlier = flow.start(false);
+  fs.writeFileSync(name + '.new', file('Shop'));
+  fs.renameSync(name + '.new', name);
+  const fresh = flow.latest();
+  expect(lookup).toHaveBeenCalledTimes(1);
+  pending.resolve(old);
+  await earlier;
+  expect(await fresh).toBeUndefined();
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(flow.list?.from).toBe('Shop');
 });
 
 it('checks once in 30 seconds despite a write every second and skips unchanged contents', async () => {
@@ -189,11 +223,18 @@ it('keeps the good reading through a stalled replacement and takes it when the r
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const pending = flow.start(false);
   await began.promise;
-  await vi.advanceTimersByTimeAsync(10_001);
+  const fresh = flow.latest();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(await fresh).toContain('not answering');
+  expect(await flow.latest()).toContain('not answering');
+  expect(lookup).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(8001);
   expect(flow.health?.summary).toContain('still shows');
   expect(flow.list?.from).toBe('Northwind');
   proceed.resolve();
   await pending;
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(3));
+  await vi.waitFor(async () => expect(await flow.latest()).toBeUndefined());
   expect(flow.list?.from).toBe('Harbour Lane');
   expect(flow.health?.state).toBe('ok');
 });
