@@ -8,7 +8,9 @@ import {
   type FlowList, type FlowPoint, type FlowPointState, type FlowProduct, type FlowQuestion, type FlowStandardQuestion,
 } from './contracts/flow.js';
 
-export function isFlowCard(card: { metadata?: Record<string, unknown> }): card is { metadata: { flowAsk: string } } {
+/** What the card of a question carries for its row, so that no list has to be there for it. A card from an earlier server has only the ID. */
+export interface OnFlowCard { flowAsk: string; flowPlace?: string; flowTitle?: string; flowSince?: string }
+export function isFlowCard(card: { metadata?: Record<string, unknown> }): card is { metadata: Record<string, unknown> & OnFlowCard } {
   return typeof card.metadata?.flowAsk === 'string';
 }
 

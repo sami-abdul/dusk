@@ -30,6 +30,10 @@ interface NotNowMenuProps {
   /** The person wants another day than those of the menu. */
   onOtherDay: () => void;
   onTakeBack: () => void;
+  /** What it does with this one. */
+  does?: string;
+  /** It has to come back on a day. */
+  needsDay?: boolean;
   /** The keyboard is back at the button once the menu is gone. */
   onFocus: () => void;
 }
@@ -38,13 +42,12 @@ interface NotNowMenuProps {
  * The button that puts a question off. It asks until when, in a menu, so that nothing on the card moves. What was picked stands
  * on the button until it is sent.
  */
-export function NotNowMenu({ until, open, onOpenChange, buttonRef, roomy, loading, disabled, onPick, onOtherDay, onTakeBack, onFocus }: NotNowMenuProps) {
+export function NotNowMenu({ until, open, onOpenChange, buttonRef, roomy, loading, disabled, onPick, onOtherDay, onTakeBack, does = NOT_NOW_DOES, needsDay = false, onFocus }: NotNowMenuProps) {
   const isChosen = until !== undefined;
   const days = nearDays();
   const near = days.findIndex(({ day }) => day === until);
   const other = until && near < 0 ? until : null;
   const checked = near >= 0 ? near : other ? days.length : until === null ? days.length + 1 : undefined;
-  const does = `Asks until when. ${NOT_NOW_DOES}`;
   return (
     <Menu open={open && !disabled} onOpenChange={onOpenChange}>
       <DropdownTrigger
@@ -55,7 +58,7 @@ export function NotNowMenu({ until, open, onOpenChange, buttonRef, roomy, loadin
             variant={isChosen ? 'primary' : 'ghost'}
             data-choice-button="hold"
             aria-pressed={isChosen}
-            title={does}
+            title={`Asks until when. ${does}`}
             loading={loading}
             disabled={disabled}
             onFocus={onFocus}
@@ -70,10 +73,10 @@ export function NotNowMenu({ until, open, onOpenChange, buttonRef, roomy, loadin
           <MenuItem key={label} index={index} label={label} hint={dateOf(day)} checked={checked === index} data-not-now={day} onSelect={() => onPick(day)} />
         ))}
         <MenuItem index={days.length} label="Pick a day" hint={other ? dateOf(other) : undefined} checked={other !== null} data-not-now="other" onSelect={onOtherDay} />
-        <MenuItem index={days.length + 1} label="Without a day" checked={until === null} data-not-now="none" onSelect={() => onPick(null)} />
+        {!needsDay && <MenuItem index={days.length + 1} label="Without a day" checked={until === null} data-not-now="none" onSelect={() => onPick(null)} />}
         <DropdownSeparator />
         {isChosen && <MenuItem index={days.length + 2} label="Take this answer back" data-not-now="back" onSelect={onTakeBack} />}
-        <p className="px-2.5 pt-1 pb-1.5 text-[12px] leading-[17px] text-[var(--ink-tertiary)]">{NOT_NOW_DOES}</p>
+        <p className="px-2.5 pt-1 pb-1.5 text-[12px] leading-[17px] text-[var(--ink-tertiary)]">{does}</p>
       </MenuContent>
     </Menu>
   );

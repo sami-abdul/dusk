@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FlowAnswer, FlowState } from '@dusk/shared';
+import type { DashboardSnapshot, FlowAnswer, FlowState } from '@dusk/shared';
 import { installSessionStorage } from '@/components/composer/__tests__/card-harness';
 
 const ask = 'ask-12';
@@ -407,5 +407,45 @@ describe('an answer that did not get through', () => {
     await later(60_000);
     expect(undone()).toEqual([]);
     expect(toast.success).toHaveBeenCalledOnce();
+  });
+});
+
+describe('the cards of Needs you', () => {
+  const card = (id: string, status: string, more = {}) => ({ id, status, metadata: { flowAsk: id }, resolvedAt: null, resolutionNote: null, ...more });
+  const other = { id: 'other', status: 'open', metadata: {} };
+  const snapshot = (...cards: object[]) => ({ cards }) as unknown as DashboardSnapshot;
+  const state = (...answers: FlowAnswer[]): FlowState => ({ made: '2027-03-02T09:00:00Z', rev: 'r', answers });
+
+  it('loses the question at the press, and has it again at Undo, before the server says so', async () => {
+    const page = await loadWindow();
+    const asked = snapshot(other, card(ask, 'open'), card('ask-13', 'open'));
+    expect(page.withAnswers(asked, state())).toBe(asked);
+    let heard = 0;
+    const stop = page.subscribeAnswers(() => { heard += 1; });
+    page.sendAnswer(press);
+    expect(heard).toBeGreaterThan(0);
+    const pressed = page.withAnswers(asked, state()).cards;
+    expect(pressed.map(({ status }) => status)).toEqual(['open', 'done', 'open']);
+    expect(pressed[1]).toMatchObject({ resolutionNote: 'Both\nSend a copy to Dana Reyes.', resolvedAt: new Date().toISOString() });
+    await later(100);
+    const sent = kept(answersSent()[0].body.id, 'waiting');
+    const closed = snapshot(other, card(ask, 'done', { resolvedAt: sent.at, resolutionNote: 'Both' }), card('ask-13', 'open'));
+    expect(page.withAnswers(closed, state(sent))).toBe(closed);
+    toast.success.mock.calls[0][1].action.onAction();
+    await later(100);
+    expect(page.withAnswers(closed, state(sent)).cards[1]).toMatchObject({ status: 'open', resolutionNote: null, resolvedAt: null });
+    expect(page.withAnswers(asked, state())).toBe(asked);
+    stop();
+  });
+
+  it('leaves alone what another window, a day or an older answer settled', async () => {
+    const page = await loadWindow();
+    const cards = snapshot(card(ask, 'done', { resolutionNote: 'Both' }), card('ask-13', 'open'), card('ask-14', 'snoozed'));
+    // Closed and with no answer that is known here, opened again after a day, and came back
+    const old = new Date(Date.now() - 25 * 3_600_000).toISOString();
+    expect(page.withAnswers(cards, state(kept('two', 'sent', { ask: 'ask-13', at: old }), kept('three', 'back', { ask: 'ask-14' })))).toBe(cards);
+    expect(page.withAnswers(cards, state(kept('four', 'waiting', { ask: 'ask-14' }))).cards[2]).toMatchObject({ status: 'done' });
+    const none = snapshot(other);
+    expect(page.withAnswers(none, state(kept('one', 'waiting')))).toBe(none);
   });
 });

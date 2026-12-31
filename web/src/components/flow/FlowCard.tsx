@@ -66,6 +66,8 @@ export interface Kept {
   list: PlacedList;
   /** Something is typed for it, and the newest list asks something else there or does not have it any more. */
   held: 'changed' | 'gone' | null;
+  /** Something is typed or spoken for it. */
+  has?: boolean;
   /** Shows what the newest list has there, with the words in its field. */
   showNow: () => void;
 }
@@ -75,7 +77,8 @@ export function useKept(key: string | null, found: Entry | undefined, list: Plac
   const before = useRef<{ key: string; entry: Entry; list: PlacedList; isGone: boolean; named: string | undefined } | null>(null);
   const [, draw] = useState(0);
   const last = key !== null && before.current?.key === key ? before.current : null;
-  const place = last && fieldAt(last.entry);
+  const at = last?.entry ?? found;
+  const place = at ? fieldAt(at) : null;
   const typed = useIsTyped(place);
   const speaks = useWordsToCome(place === null ? '' : flowCardId(place));
   const has = typed || speaks;
@@ -92,7 +95,7 @@ export function useKept(key: string | null, found: Entry | undefined, list: Plac
     if (held === 'changed') moveNote(place!, fieldAt(found), found.id);
     draw((count) => count + 1);
   };
-  return { entry: shown.entry, list: shown.list, held, showNow };
+  return { entry: shown.entry, list: shown.list, held, has, showNow };
 }
 
 /** How many days ago, by the calendar. An answer that does not stand any more is a day old at least. */
@@ -217,7 +220,7 @@ function Question({ entry, asks, list, roomy, children }: { entry: Entry; asks: 
 }
 
 /** The card of an entry: its question with the answers, what is wrong, where it stands, and who gets what the person writes. */
-export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back to Flow', within = false, held = null, showNow, newest, takesFocus = false, onField, onClose, onAnswered, answerOf }: Omit<Kept, 'showNow'> & {
+export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back to Flow', within = false, inList = false, above, notNow, held = null, showNow, newest, takesFocus = false, onField, onClose, onAnswered, answerOf }: Omit<Kept, 'showNow'> & {
   showNow?: () => void;
   /** The list as it is now, where the card still shows the one before. */
   newest: PlacedList;
@@ -229,6 +232,12 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
   back?: string;
   /** It lies on the card of a question that names it. */
   within?: boolean;
+  /** It is the card of the list beside it, which has no place without one. Only where the list makes room for it there is a way back. */
+  inList?: boolean;
+  /** Stands before all else. */
+  above?: ReactNode;
+  /** Puts the question off. It stands after the answers. */
+  notNow?: ReactNode;
   /** The keyboard goes on here. */
   takesFocus?: boolean;
   /** Hears which field opened here, and which one closed. */
@@ -325,16 +334,17 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
     <div data-flow-card={entry.id} className="relative flex min-h-0 flex-1 flex-col">
       <div inert={seen !== null} className="isolate flex min-h-0 flex-1 flex-col [container-type:inline-size]">
         <header data-card-header className={cn('flow-card-head', phone && 'gap-0.5! pl-1! pt-[max(6px,var(--edge-top,env(safe-area-inset-top)))]')}>
-          {(phone || within) && <Button type="button" size="icon-compact" variant="ghost" aria-label={back} className="shrink-0" onClick={onClose}><ArrowLeft /></Button>}
+          {(phone || within || inList) && <Button type="button" size="icon-compact" variant="ghost" aria-label={back} className={cn('shrink-0', inList && !phone && 'lg:hidden')} onClick={onClose}><ArrowLeft /></Button>}
           <div className="min-w-0 flex-1">
             <h2 ref={head} tabIndex={-1} data-long={entry.title.length > LONG_TEXT || undefined}>{isWholeAsk(entry) ? wholeOf(entry, list) : plainWords(entry.title)}</h2>
             <p><span>{placeOf(entry, list)}</span>{numberOf(entry) && <span className="flow-number">{numberOf(entry)}</span>}</p>
           </div>
-          {!phone && !within && <Button type="button" size="icon-compact" variant="ghost" aria-label="Close" className="shrink-0" onClick={onClose}><X /></Button>}
+          {!phone && !within && !inList && <Button type="button" size="icon-compact" variant="ghost" aria-label="Close" className="shrink-0" onClick={onClose}><X /></Button>}
         </header>
 
         <div role="region" aria-label="The question and what is known of it" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-3 pt-3 pb-4">
           <div className="mx-auto w-full max-w-[820px]">
+            {above}
             {answer?.state === 'back' && fieldOf(answer) === field && <CameBack answer={answer} />}
             {!isWholeAsk(entry) && <Before entry={entry} field={field} list={newest} answer={entry.ask ? answerOf({ ...entry, ask: undefined }) : answer} />}
             {answer && !stands && answer.state !== 'back' && (
@@ -345,18 +355,21 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
             )}
             {asks && (
               <Question entry={entry} asks={asks} list={list} roomy={phone}>
-                {thread && !stands && (
+                {(thread || notNow) && !stands && (
                   <>
                     {!isGone && <p>Nothing happens until you answer.</p>}
                     <div className={cn('mt-2.5 flex flex-wrap items-center', phone ? 'gap-2' : 'gap-1.5')}>
-                      {[...asks.answers].sort((a, b) => Number(Boolean(b.recommended)) - Number(Boolean(a.recommended))).map(({ label, recommended }) => (
+                      {thread && [...asks.answers].sort((a, b) => Number(Boolean(b.recommended)) - Number(Boolean(a.recommended))).map(({ label, recommended }) => (
                         <RowButton key={label} roomy={phone} wraps variant={recommended ? 'primary' : 'tertiary'} data-flow-answer={label} disabled={isGone} onClick={() => send(label)}>
                           {label}{recommended && <Recommended />}
                         </RowButton>
                       ))}
-                      <RowButton roomy={phone} variant={asks.answers.length > 0 ? 'ghost' : 'tertiary'} data-flow-own-words onClick={() => composer.current?.focus()}>
-                        {asks.answers.length > 0 ? 'Something else' : 'Answer'}
-                      </RowButton>
+                      {thread && (
+                        <RowButton roomy={phone} variant={asks.answers.length > 0 ? 'ghost' : 'tertiary'} data-flow-own-words onClick={() => composer.current?.focus()}>
+                          {asks.answers.length > 0 ? 'Something else' : 'Answer'}
+                        </RowButton>
+                      )}
+                      {!isGone && notNow}
                     </div>
                   </>
                 )}

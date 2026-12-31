@@ -1,7 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react';
-import { REPLY_UNDO_MS, type FlowAnswer, type FlowAnswerFate, type FlowAnswerRequest, type FlowState } from '@dusk/shared';
+import { REPLY_UNDO_MS, type DashboardSnapshot, type FlowAnswer, type FlowAnswerFate, type FlowAnswerRequest, type FlowState } from '@dusk/shared';
 import { BRAND } from '@dusk/shared/brand';
-import { answerKey, answerPlace, type PlacedList } from '@dusk/shared/flow';
+import { answerKey, answerPlace, answerStands, isFlowCard, type PlacedList } from '@dusk/shared/flow';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { newTryId } from './access-api';
 import { excerptOf } from './comms-words';
@@ -373,9 +373,32 @@ export function answersNow(of: readonly FlowAnswer[]): Map<string, FlowAnswer> {
   return now;
 }
 
+/**
+ * The cards of Needs you with what was pressed here a moment ago. The server closes and opens them too, and until it has said so
+ * a question that somebody answered would stand there on, and one that they took back would be gone.
+ */
+export function withAnswers(snapshot: DashboardSnapshot, { answers: of }: FlowState): DashboardSnapshot {
+  if (!snapshot.cards.some(isFlowCard)) return snapshot;
+  const now = answersNow(of);
+  const takenBack = new Set(of.filter(({ id }) => gone.has(id)).map(answerKey));
+  let isSame = true;
+  const cards = snapshot.cards.map((card) => {
+    if (!isFlowCard(card)) return card;
+    const key = answerKey({ ask: card.metadata.flowAsk });
+    const answer = now.get(key);
+    const isOpen = card.status === 'open' || card.status === 'snoozed';
+    if (isOpen ? !answer || !answerStands(answer, Date.now()) : answer || !takenBack.has(key)) return card;
+    isSame = false;
+    return isOpen ? { ...card, status: 'done' as const, resolvedAt: answer!.at, resolutionNote: [answer!.answer, answer!.words].filter(Boolean).join('\n') }
+      : { ...card, status: 'open' as const, resolvedAt: null, resolutionNote: null };
+  });
+  return isSame ? snapshot : { ...snapshot, cards };
+}
+
 let version = 0;
-const subscribe = (reader: () => void) => subscribeShared(KEPT, () => { version += 1; reader(); });
+export const answersVersion = (): number => version;
+export const subscribeAnswers = (reader: () => void) => subscribeShared(KEPT, () => { version += 1; reader(); });
 export function useFlowAnswers({ answers: of }: FlowState): Map<string, FlowAnswer> {
-  const at = useSyncExternalStore(subscribe, () => version, () => version);
+  const at = useSyncExternalStore(subscribeAnswers, answersVersion, answersVersion);
   return useMemo(() => answersNow(of), [of, at]);
 }

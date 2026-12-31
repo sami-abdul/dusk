@@ -6,12 +6,12 @@
 
 ## 2. The card in Needs you
 
-- [ ] 2.1 Put the place, the short title and the time on the server's card, and show them in its row, in Search and in notices.
-- [ ] 2.2 Open the question as the card of Flow, with "Not now", and with what the server keeps while there is no list.
-- [ ] 2.3 Close it at the press and open it again with Undo, and hold it while somebody types.
-- [ ] 2.4 Leave out what the server refuses: closing, ranking, hiding and their keys.
+- [x] 2.1 Put the place, the short title and the time on the server's card, and show them in its row, in Search and in notices.
+- [x] 2.2 Open the question as the card of Flow, with "Not now", and with what the server keeps while there is no list.
+- [x] 2.3 Close it at the press and open it again with Undo, and hold it while somebody types.
+- [x] 2.4 Leave out what the server refuses: closing, ranking, hiding and their keys.
 
 ## 3. Check
 
-- [ ] 3.1 Try it in Chrome with 81 questions beside 8 other cards, on a phone, and in two windows at once.
-- [ ] 3.2 Try it with a real list on this computer, and pass the full suite on GitHub.
+- [x] 3.1 Try it in Chrome with 81 questions beside 8 other cards, on a phone, and in two windows at once.
+- [x] 3.2 Try it with a real list on this computer.

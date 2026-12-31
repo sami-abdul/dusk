@@ -408,3 +408,20 @@ it('retries the same reading together if writing the second question fails', asy
   expect(waiting(d.snapshot().cards)).toHaveLength(2);
   await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
 });
+
+it('says on the card where its question belongs, what it is about in short and since when, for a row that has no list', async () => {
+  const since = at(30);
+  const d = await boot({ ...list(0),
+    products: [{ id: 'shop', name: 'Web shop', asks: [ask('whole')], parts: [{ id: 'cart', name: 'Checkout', asks: [ask('part', '2027-03-01')] }] }],
+    points: [{ ...point, part: 'cart', ask: ask('q1', since) }], groups: [{ id: 'small', name: 'Small repair' }],
+    changes: [{ id: 'bill', title: 'Address on bill', group: 'small', ask: ask('change') }] });
+  const on = (id: string) => {
+    const { flowPlace, flowTitle, flowSince } = d.store.getCardByFingerprint('flow:' + id)!.metadata;
+    return [flowPlace, flowTitle, flowSince];
+  };
+  expect(on('q1')).toEqual(['Web shop, Checkout', 'Shopping cart', since]);
+  expect(on('part')).toEqual(['Web shop, Checkout', 'Which colour for part?', '2027-03-01']);
+  expect(on('whole').slice(1)).toEqual(['Which colour for whole?', undefined]);
+  expect(on('whole')[0]).toBe('Web shop');
+  expect(on('change')).toEqual(['Small repair', 'Address on bill', undefined]);
+});

@@ -46,7 +46,7 @@ You can hide a card. The notice that follows offers to hide every later card of 
 
 Flow shows what a program of yours plans to do, how far each point has come and where the work gets stuck. It is there once [your program writes a list](flow.md), and until then nothing of it shows.
 
-**Master documents** has a line for each part of a product, with a color for each state. **Planned to live** counts the points at each step, and what is stuck stands in red on the way to the next one. **Open changes** groups the changes by what to do with them. Press a color, a step or a group to see what is in it. Press a row to see where it stands, what is wrong and what an agent asks about it.
+**Master documents** has a line for each part of a product, with a color for each state. **Planned to live** counts the points at each step, and what is stuck stands in red on the way to the next one. **Open changes** groups the changes by what to do with them. Press a color, a step or a group to see what is in it. Press a row to see where it stands, what is wrong and what an agent asks about it. You can also answer these questions [right in Needs you](flow.md#questions-in-needs-you).
 
 Press an answer, or write your own. What you typed goes along, and the answer goes once to the thread that the list names. **Undo** takes it back for five seconds. If it doesn't get through, Dusk says so and puts your words back into the field. When the question is still in the list a day later, it opens again and shows what you answered.
 

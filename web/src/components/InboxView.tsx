@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle } from 'lucide-react';
 import { isFlowCard } from '@dusk/shared/flow';
-import { inGroup, isHostAlert, onlyClosesByItself } from '@dusk/shared';
+import { inGroup, isHostAlert, onlyClosesByItself, type FlowState } from '@dusk/shared';
 import { groupOf } from '@dusk/shared/groups';
 import { plainWords } from '@dusk/shared/markdown';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
@@ -38,17 +38,21 @@ import { useSteadyPlaces } from '@/hooks/useSteadyPlaces';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { isPutAway, moveCards } from '@/lib/card-moves';
 import { linkedCard } from '@/lib/card-request';
+import { cardHeadline } from '@/lib/card-kinds';
 import { cardText } from '@/lib/card-search';
 import { cardToastRef } from '@/lib/cardToast';
 import {
   peekChunkReloadCardId,
   persistChunkReloadCardId,
+  lazyPart,
   setActiveChunkRecoveryCardId,
 } from '@/lib/chunk-recovery';
 import { byClosing, byReturn, endedHere, isOver } from '@/lib/closed-reason';
 import { useAwaitsWords } from '@/lib/dictation';
 import { onDuskComputer } from '@/lib/dusk-computer';
 import type { Source } from '@/lib/environments-api';
+import { typedUnder } from '@/lib/finished-card';
+import { flowThere } from '@/lib/flow-there';
 import { groupNamer, resolveFilter } from '@/lib/groups';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import { showsNow } from '@/lib/maintenance-chat';
@@ -63,6 +67,9 @@ import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
 import { groupOpenCards, openPlacesOf, rowKey, rowsOfCard, sortOpenCards, type CardPart, type CardRow } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
 
+/** The card of a question of Flow. Without a list nobody loads it. */
+const FlowAsk = lazyPart(() => import('@/components/flow/FlowAsk').then((m) => ({ default: m.FlowAsk })), () => flowThere.is);
+
 /** A link to a card, or to the row of it that has this question. */
 export interface InboxJump {
   cardId: string;
@@ -72,6 +79,8 @@ export interface InboxJump {
 
 interface InboxViewProps {
   snapshot: DashboardSnapshot;
+  /** The list of Flow, whose questions have cards here. */
+  flow?: FlowState;
   workspaceFilter: string;
   selectedCardId: string | null;
   jumpRequest: InboxJump | null;
@@ -315,6 +324,7 @@ export function BackToList({ onBack }: { onBack: () => void }) {
 
 export function InboxView({
   snapshot,
+  flow,
   workspaceFilter,
   selectedCardId,
   jumpRequest,
@@ -417,9 +427,9 @@ export function InboxView({
   const { contextVisibility, workspaces } = snapshot;
   const groupScope = useMemo(() => ({ contextVisibility, workspaces }), [contextVisibility, workspaces]);
   const groupNames = useMemo(() => groupNamer(groupScope), [groupScope]);
-  // An alert is about what every group runs on, so it names none.
+  // An alert is about what every group runs on, so it names none, and a question of Flow stands in its list.
   const groupLabel = (card: InboxCard) =>
-    ((workspaceFilter === 'all' || !inGroup(card, workspaceFilter)) && !isHostAlert(card) ? groupNames(card) : null);
+    ((workspaceFilter === 'all' || !inGroup(card, workspaceFilter)) && !isHostAlert(card) && !isFlowCard(card) ? groupNames(card) : null);
 
   /** The rows of the tab. */
   const statusScopedCards = useMemo((): CardRow[] => {
@@ -527,13 +537,17 @@ export function InboxView({
   const cardShown = isLargeViewport || mobileDetailOpen;
   useEffect(() => onCardShown?.(cardShown), [cardShown, onCardShown]);
 
+  /** The open question of Flow, once the list does not ask it any more. The state has no card for it then. */
+  const lastQuestion = useRef<InboxCard | null>(null);
+  const wasOpen = lastQuestion.current?.id === selectedCardId ? lastQuestion.current : null;
+  const goneQuestion = useMemo(() => wasOpen && { ...wasOpen, status: 'done' as const }, [wasOpen]) ?? undefined;
   // The tab follows the open card when something outside the queue leads to it, such as a link, a
   // notification, the command palette or Workstreams, and when the card comes back to Open in front
   // of the person: they reopened it, or its time has come. Not while they tick cards, which another
   // tab would clear.
   const chosenCard = jumpRequest
     ? linkedCard(snapshot.cards, jumpRequest.cardId)
-    : snapshot.cards.find((c) => c.id === selectedCardId);
+    : snapshot.cards.find((c) => c.id === selectedCardId) ?? goneQuestion;
   if (
     chosenCard &&
     tabOf(chosenCard) !== statusTab &&
@@ -569,16 +583,16 @@ export function InboxView({
   const openRef = useRef<{ id: string; row: SeenRow | null; part?: CardPart; mount: number; list: string; came: CameAs | null; stays: boolean } | null>(null);
   const before = openRef.current?.list === placeKey ? openRef.current : null;
   const here = cardShown && chosenCard && before?.id === chosenCard.id ? chosenCard : null;
-  const speaks = useAwaitsWords(here?.id ?? '');
+  const speaks = useAwaitsWords(here ? typedUnder(here) : '');
   const atCard = useIsAtIt(here?.id ?? '');
-  if (here && (speaks || hasEditedDraft(here) || unsentOn(here.id) !== null)) chosenRef.current = true;
+  if (here && (speaks || hasEditedDraft(here) || unsentOn(typedUnder(here)) !== null)) chosenRef.current = true;
   // One whose thread went to another group has left the list. It stays open until the person goes on.
   const movedCard = here && tabOf(here) === statusTab && !inGroup(here, workspaceFilter) ? here : null;
   // So does one that closed under the person's hands. What they wrote is on it, unless it goes along to the next ask.
   const staysClosed = (card: InboxCard, stayed: boolean) => {
     const theirs = isPutAway(card);
     if (!theirs && (speaks || hasEditedDraft(card))) return true;
-    return !nextAskOf(card, snapshot.cards) && (stayed || (!theirs && unsentOn(card.id) !== null));
+    return !nextAskOf(card, snapshot.cards) && (stayed || (!theirs && unsentOn(typedUnder(card)) !== null));
   };
   const closedCard = here && before && statusTab === 'open' && here.status !== 'open' && staysClosed(here, before.stays) ? here : null;
   const place = listPlaces.get(placeKey) ?? (lastPlaceRef.current?.key === placeKey ? lastPlaceRef.current.place : undefined);
@@ -719,6 +733,14 @@ export function InboxView({
       toast.success('Card closed, its cause is gone', { description: `“${plainWords(before.title)}”` });
     }
   }, [snapshot.cards, activeCard, cardShown]);
+
+  // So does a question once the list does not ask it any more.
+  useEffect(() => {
+    const before = lastQuestion.current;
+    lastQuestion.current = activeCard && isFlowCard(activeCard) ? snapshot.cards.find(({ id }) => id === activeCard.id) ?? before : null;
+    if (!before || !flow || !cardShown || before.status !== 'open' || before.id === activeCard?.id || snapshot.cards.some(({ id }) => id === before.id)) return;
+    toast('Question closed', { description: `“${plainWords(cardHeadline(before))}” is not in the list of Flow any more.` });
+  }, [snapshot.cards, activeCard, cardShown, flow]);
 
   // Leaving the view would drop a batch selection, attached files or an edited draft.
   const busy = selectMode || detailBusy;
@@ -911,6 +933,10 @@ export function InboxView({
                 onOpenTidyingPlan={onOpenTidyingPlan}
                 onBack={() => setMobileDetailOpen(false)}
               />
+            ) : isFlowCard(activeCard) ? (
+              <Suspense fallback={null}>
+                <FlowAsk card={activeCard} state={flow} nowMs={nowMs} phone={phone} own={{ snapshot, onSnapshot, keysEnabled }} onBack={() => setMobileDetailOpen(false)} />
+              </Suspense>
             ) : (
               <CardDetail
                 card={activeCard}

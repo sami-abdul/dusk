@@ -82,9 +82,11 @@ Dusk puts the choices as buttons under a question, the recommended one first. An
 
 ## Questions in Needs you
 
-With all groups selected, open questions from agents appear under **Flow** at the end of **Needs you**. Each counts towards today's badge. **Not now** puts the question aside even if your program changes the wording. A standard question stays on the Flow page.
+With all groups selected, open questions from agents appear under **Flow** at the end of **Needs you**. Each counts towards today's badge. A row says where the question belongs, what it is about and since when it waits. A standard question stays on the Flow page.
 
-Answer in Flow. The card closes and shows your answer in **Closed**. If you undo the answer or it fails to reach the thread, the card comes back. After a day it comes back quietly if your program still lists the question.
+Press a row to answer right there, on the same card as in Flow. Words you typed on one stand on the other. The card closes at your press, the next one opens, and **Closed** keeps the question with your answer. If you press **Undo** or the answer fails to reach the thread, the card comes back. After a day it comes back quietly if your program still lists the question.
+
+**Not now** puts a question into **Later** until 09:00 on the day you pick, even if your program changes the wording. The agent hears nothing of it. The card also closes when your program takes the question off the list, unless you are typing. Then it stays with your words and says that nothing can be sent.
 
 The first list brings no alerts. Later, new questions from one reading share an alert. An answer that fails to reach the thread also alerts you. The same settings and quiet hours apply as for other decisions.
 
