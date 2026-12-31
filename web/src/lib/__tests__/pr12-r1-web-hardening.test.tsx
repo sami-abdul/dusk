@@ -3634,6 +3634,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     // User clicks Retry on slow-read banner -> supersedes hung GET immediately
     await ctrl.retry();
     expect(fetchPage).toHaveBeenCalledTimes(2);
+    expect(fetchPage).toHaveBeenLastCalledWith('th-slow-read', 16, undefined, undefined, true);
     expect(ctrl.getState().state).toBe('ready');
     expect(ctrl.getState().messages.map((m) => m.id)).toEqual(['msg-fresh']);
 

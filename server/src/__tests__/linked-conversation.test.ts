@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as history from '../adapters/t3-history.js';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { CONVERSATION_BOUNDS } from '../t3-host/conversation.js';
+import { replyIds } from '../t3-host/reply-ids.js';
 import type { InboxCard, ThreadMessageItem, TimelineUpdatedEvent } from '../types.js';
 import { askPlan, item } from './fixtures/asks.js';
 import {
@@ -13,7 +14,7 @@ import {
 afterEach(cleanUp);
 const usual = { ...CONVERSATION_BOUNDS };
 // Each look reads, unless a test is about how often that may be.
-beforeEach(() => { Object.assign(CONVERSATION_BOUNDS, { everyMs: 0 }); });
+beforeEach(() => { Object.assign(CONVERSATION_BOUNDS, { everyMs: 0, keepMs: 0 }); });
 afterEach(() => { Object.assign(CONVERSATION_BOUNDS, usual); });
 
 type Dusk = Awaited<ReturnType<typeof dusk>>;
@@ -386,6 +387,70 @@ describe('The conversation of a thread on another machine', () => {
     expect(news.messages.at(-1)!.text).toBe('There is more.');
     expect(t3.state.talk).toEqual(['newest', 'newest']);
     expect(performance.now() - from).toBeGreaterThanOrEqual(400);
+  });
+
+  it.each([true, false])('shares page reads until the followed thread changes, local %s', async (local) => {
+    Object.assign(CONVERSATION_BOUNDS, usual, { everyMs: 0, spacing: 0 });
+    const t3 = await anotherMachine();
+    const running = { status: 'running', activeRunId: 'run:launch:1', latestRunCompletedAt: null };
+    const { messages, runs } = hold(t3, 'launch', 1, 1, running);
+    Object.assign(runs[0], { status: 'running', completedAt: null });
+    const d = await dusk(t3, undefined, local ? { t3EnvironmentId: 'studio' } : {});
+    await d.shows('Launch the site');
+    const name = local ? 'launch' : '@studio/launch';
+    const reader = d.environments.threadReader(name);
+    const page = () => read(d, name);
+    await vi.waitFor(() => expect(reader.news()?.active).toBe(true));
+    expect((await page()).messages).toHaveLength(2);
+    const counter = reader.counter();
+    expect(counter).toBeTypeOf('number');
+    t3.live('launch', 'turn-item.updated', { type: 'command_execution', status: 'completed' });
+    t3.send(t3.updated({ ...t3.rows.get('launch')!, updatedAt: at(3), itemCount: 5 }));
+    await later();
+    expect((await page()).messages).toHaveLength(2);
+    expect(t3.state.talk.filter((kind) => kind === 'newest')).toHaveLength(1);
+    messages.pop();
+    t3.live('launch', 'message.removed', { id: part(1, 1) });
+    await vi.waitFor(async () => expect((await page()).messages).toHaveLength(1));
+    expect(reader.counter()).not.toBe(counter);
+    expect(t3.state.talk.filter((kind) => kind === 'newest')).toHaveLength(2);
+  });
+
+  it('checks once after T3 accepts a reply even if a poll already saw the receipt', async () => {
+    Object.assign(CONVERSATION_BOUNDS, usual);
+    const t3 = await anotherMachine();
+    const { messages, runs } = hold(t3, 'launch', 1, 1, { status: 'running', activeRunId: 'run:launch:1', latestRunCompletedAt: null });
+    Object.assign(runs[0], { status: 'running', completedAt: null });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+    const name = `@${t3.id}/launch`;
+    await vi.waitFor(() => expect(d.environments.threadReader(name).news()?.active).toBe(true));
+    const ids = replyIds('more');
+    d.store.recordDispatchedReply(name, null, 'hash', at(2), ids.messageId);
+    let accept!: () => void;
+    t3.state.says = new Promise((resolve) => { accept = resolve; });
+    const sent = d.environments.tell(t3.id, 'launch', 'One more.', ids);
+    await vi.waitFor(() => expect(t3.state.commands).toHaveLength(1));
+    expect((await read(d, name)).messages).toHaveLength(2);
+    messages.push(said(ids.messageId, 'user', 'One more.', 2));
+    accept();
+    await sent;
+    for (let i = 0; i < 2; i++) expect((await read(d, name)).messages.at(-1)?.text).toBe('One more.');
+    expect(t3.state.talk.filter((kind) => kind === 'newest')).toHaveLength(2);
+  });
+
+  it('lets Retry restart a failed walk while automatic polls still wait', async () => {
+    Object.assign(CONVERSATION_BOUNDS, usual);
+    const t3 = await anotherMachine();
+    const { messages } = hold(t3, 'silent', 1);
+    t3.state.work.set(messages.at(-1)!.id, 10);
+    Object.assign(t3.state, { window: 6, failParts: 1 });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+    const url = `/threads/${encodeURIComponent('@studio/silent')}/messages?limit=16`;
+    expect((await d.call('GET', url)).status).toBe(502);
+    expect((await d.call('GET', url)).status).toBe(502);
+    expect((await d.call('GET', url + '&retry=1')).body.messages).toHaveLength(messages.length);
   });
 
   it('looks once for all pages of a long run that works', async () => {

@@ -32,7 +32,7 @@ function rig(count = 26_000) {
   const calls: { thread: string; before: number; start: number; end: number }[] = [];
   const plans: string[] = [];
   const done: string[] = [];
-  const state = { count, ms: 100, pick: false, full: false, local: false, news: undefined as number | undefined, unlisted: false, online: true, allowed: true, fail: (_before: number) => false, entry: message };
+  const state = { count, ms: 100, pick: false, full: false, local: false, counter: undefined as number | undefined, unlisted: false, online: true, allowed: true, fail: (_before: number) => false, entry: message };
   const source = (name: string) => linkedThread({
     shared: { cache, name, link: name === 'other' ? otherLink : link }, marked: (lines) => lines,
     newest: async () => {
@@ -42,7 +42,7 @@ function rig(count = 26_000) {
       await new Promise((resolve) => setTimeout(resolve, state.ms));
       return {} as never;
     },
-    news: () => state.news,
+    counter: () => state.counter,
     online: () => state.online,
     allowed: async () => {
       if (!state.allowed) throw new Error('Thread unavailable.');
@@ -283,14 +283,14 @@ it('paces the permission check for an unlisted thread and honours a later exclus
 
 it('checks the newest part after a change during a long read, even if the agent keeps writing', async () => {
   const { looker, state, done, plans, check } = rig(500);
-  state.news = 1;
+  state.counter = 1;
   state.entry = (n) => message(n, n === 490 ? 'Kim has the old timetable.' : undefined);
   looker.want([wanted('shop')]);
   await wait(3_000);
-  state.news++;
+  state.counter++;
   state.entry = (n) => message(n, n === 490 ? 'Kim has the corrected timetable.' : undefined);
   await wait(2_100);
-  state.news++;
+  state.counter++;
   await wait(2_000);
   expect(done).toEqual(['ask']);
   expect(plans[0]).toContain('corrected timetable');

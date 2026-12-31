@@ -116,21 +116,32 @@ const withoutEndMarks = (link: string) => link.replace(/(?<![.,;:!])[.,;:!]+$/, 
 
 const linksIn = (text: string): string[] => (text.match(HTTPS_LINK) ?? []).map(withoutEndMarks);
 
-/** One bounded read for all masked URLs on this page. Never return a raw CLI message or error. Calls `missing` when T3 could not be asked. */
-export async function restoreThreadLinks(
-  config: RuntimeConfig, threadId: string, texts: string[], runIds: (string | null | undefined)[] = [], missing?: () => void
-): Promise<string[]> {
-  if (!isValidThreadId(threadId) || WORKER_ID.test(threadId) ||
-      !texts.some((text) => text.includes(MASK) && linksIn(text).some((url) => url.includes(MASK)))) {
-    return texts;
-  }
+const maskedQuery = (text: string) => text.includes(MASK) && linksIn(text).some((url) =>
+  url.includes('?') && url.slice(url.indexOf('?')).includes(MASK));
+const maskedPath = (text: string) => (text.match(HTTP_LINK) ?? []).some((url) => url.split(/[?#]/, 1)[0].includes(MASK));
+
+async function linkTitle(config: RuntimeConfig, threadId: string, missing?: () => void) {
   const eligible = await runT3Sql<{ title: string }>(config, `SELECT title
     FROM orchestration_v2_projection_threads t
     WHERE thread_id = '${threadId}' AND archived_at IS NULL AND deleted_at IS NULL
       AND ${TOP_THREAD_SQL} LIMIT 1`);
   if (eligible.error) missing?.();
   const title = eligible.rows[0]?.title;
-  if (eligible.error || typeof title !== 'string' || !eligibleThread(config, threadId, title)) return texts;
+  return !eligible.error && typeof title === 'string' && eligibleThread(config, threadId, title) ? title : null;
+}
+
+/** The command can restore only masked query fields. A masked path needs the paired link. */
+export async function restoreThreadLinks(
+  config: RuntimeConfig, threadId: string, texts: string[], runIds: (string | null | undefined)[] = [], missing?: () => void
+): Promise<string[]> {
+  if (!isValidThreadId(threadId) || WORKER_ID.test(threadId) || !texts.some(maskedQuery) ||
+      await linkTitle(config, threadId, missing) === null) return texts;
+  return restoreQueries(config, threadId, texts, runIds, missing);
+}
+
+async function restoreQueries(
+  config: RuntimeConfig, threadId: string, texts: string[], runIds: (string | null | undefined)[], missing?: () => void
+): Promise<string[]> {
   const response = await getT3ThreadMessages(config, threadId, 50);
   if (!response.ok) {
     missing?.();
@@ -177,6 +188,8 @@ export async function unmaskThreadLinksViaCli(
 export interface LocalLinkSource {
   /** Whether this device is paired with its own T3. */
   paired?(): boolean;
+  /** Changes with this thread and its connection, while T3 tells us what happens. */
+  news?(threadId: string): string | undefined;
   /** Whole thread title from T3's live list for an eligible thread, or null when unpaired/ineligible/unknown. */
   threadTitle(threadId: string): string | null;
   /** Whole assistant text of a message only if already held in memory (sync, never blocks). */
@@ -918,40 +931,78 @@ export function cleanMaskedCommsItem(item: CommsItem, wholeBody?: string | null)
   };
 }
 
-export async function restoreTimelineLinks(
-  config: RuntimeConfig, threadId: string, messages: ThreadMessageItem[], missing?: () => void, localLinks?: LocalLinkSource
-): Promise<ThreadMessageItem[]> {
-  const cliTexts = await restoreThreadLinks(
-    config, threadId, messages.map((m) => m.role === 'assistant' ? m.text : ''), messages.map((m) => m.runId), missing
-  );
-  const merged = messages.map(({ runId: _runId, ...message }, index) =>
-    message.role === 'assistant' ? { ...message, text: cliTexts[index] } : message);
+/** Keep only what a page could show. A new message version, even under the same ID, starts over. */
+type LinkAnswer = { text: string; again: number; news?: string; failed: boolean; expires: NodeJS.Timeout };
+const keptLinks = new WeakMap<RuntimeConfig, Map<string, LinkAnswer>>();
 
-  if (localLinks && isValidThreadId(threadId) && !WORKER_ID.test(threadId)) {
-    // Only restore assistant messages (never user messages, which may hold secrets the person typed).
-    const targets = merged
-      .map((m, index) => ({ m, index }))
-      .filter(({ m }) => m.role === 'assistant' && hasMaskedLink(m.text) && m.text.includes(MASK));
-    if (targets.length > 0) {
-      const eligible = await runT3Sql<{ title: string }>(config, `SELECT title
-        FROM orchestration_v2_projection_threads t
-        WHERE thread_id = '${threadId}' AND archived_at IS NULL AND deleted_at IS NULL
-          AND ${TOP_THREAD_SQL} LIMIT 1`);
-      if (eligible.error) missing?.();
-      const title = eligible.rows[0]?.title;
-      if (!eligible.error && typeof title === 'string' && eligibleThread(config, threadId, title)) {
-        const { texts, timedOut } = await localLinks.messageTexts(threadId, targets.map(({ m }) => m.id), 3_000);
-        if (timedOut && localLinks.paired?.()) missing?.();
-        for (const { m, index } of targets) {
-          const whole = texts.get(m.id);
-          if (whole) {
-            const next = restoreSafeLinksFromText(m.text, whole);
-            if (next !== m.text) merged[index] = { ...m, text: next };
-          } else if (!timedOut && localLinks.paired?.()) {
-            missing?.();
-          }
-        }
+function remember(kept: Map<string, LinkAnswer>, key: string, answer: Omit<LinkAnswer, 'expires'>) {
+  clearTimeout(kept.get(key)?.expires);
+  kept.delete(key);
+  if (kept.size >= 320) {
+    const oldest = kept.keys().next().value!;
+    clearTimeout(kept.get(oldest)?.expires);
+    kept.delete(oldest);
+  }
+  const expires = setTimeout(() => kept.delete(key), 10 * 60_000).unref();
+  kept.set(key, { ...answer, expires });
+}
+
+export async function restoreTimelineLinks(
+  config: RuntimeConfig, threadId: string, messages: ThreadMessageItem[], missing?: (retryAt?: number) => void, localLinks?: LocalLinkSource,
+  mode: 'page' | 'single' = 'page'
+): Promise<ThreadMessageItem[]> {
+  const merged = messages.map(({ runId: _runId, ...message }) => message);
+  const targets = messages.flatMap((m, i) => m.role === 'assistant' && hasMaskedLink(m.text) && m.text.includes(MASK) ? [i] : []);
+  const title = targets.length && isValidThreadId(threadId) && !WORKER_ID.test(threadId)
+    ? await linkTitle(config, threadId, missing) : null;
+  if (title !== null) {
+    // A single message, including a reply target, always gets a fresh lookup.
+    const kept = (mode === 'page' && keptLinks.get(config)) || new Map<string, LinkAnswer>();
+    if (mode === 'page') keptLinks.set(config, kept);
+    // Check the history title above and the paired list below even for a hit. Never store raw answers from T3.
+    const restore = async (source: string, needs: (text: string) => boolean,
+      read: (indices: number[], failed: () => void) => Promise<string[]>, news?: string) => {
+      const began = performance.now();
+      const due = new Map<number, string>();
+      for (const i of targets) {
+        const { id, runId, createdAt, finishedAt, text } = messages[i];
+        if (!needs(merged[i].text)) continue;
+        const key = sha256Hex(JSON.stringify([config.t3EnvironmentId, threadId, title, id, runId, createdAt, finishedAt, text, source, merged[i].text]));
+        const last = kept.get(key);
+        if (last && (began < last.again || (news && last.news === news))) {
+          last.expires.refresh();
+          merged[i].text = last.text;
+          if (last.failed) missing?.(last.again);
+        } else due.set(i, key);
       }
+      if (!due.size) return;
+      const indices = [...due.keys()];
+      let failed = false;
+      const results = await read(indices, () => { failed = true; });
+      const again = began + Math.max(30_000, 10 * (performance.now() - began));
+      indices.forEach((i, j) => {
+        const text = results[j];
+        merged[i].text = text;
+        const unresolved = needs(text);
+        // Only a completed search can rule out a match until the thread changes.
+        if (failed && unresolved) missing?.(again);
+        if (mode === 'page') remember(kept, due.get(i)!, {
+          text, news: failed ? undefined : news, again: unresolved ? again : Infinity, failed: failed && unresolved,
+        });
+      });
+    };
+    await restore('command', maskedQuery, (indices, failed) => restoreQueries(config, threadId,
+      indices.map((i) => messages[i].text), indices.map((i) => messages[i].runId), failed));
+    const pairedTitle = localLinks?.threadTitle(threadId);
+    if (localLinks && pairedTitle != null) {
+      await restore('paired/' + pairedTitle, maskedPath, async (indices, failed) => {
+        const { texts, timedOut } = await localLinks.messageTexts(threadId, indices.map((i) => messages[i].id), 3_000);
+        if (timedOut) failed();
+        return indices.map((i) => {
+          const whole = texts.get(messages[i].id);
+          return whole ? restoreSafeLinksFromText(merged[i].text, whole) : merged[i].text;
+        });
+      }, localLinks.news?.(threadId));
     }
   }
 

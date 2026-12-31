@@ -734,7 +734,7 @@ export const api = {
     }).then(assertMutationResult),
 
   /** Oldest first. `before` is an ISO time: pass the oldest loaded message's time to page back. */
-  getThreadMessages: (threadId: string, limit = 16, before?: string, beforeId?: string) =>
+  getThreadMessages: (threadId: string, limit = 16, before?: string, beforeId?: string, retry = false) =>
     apiFetch<{
       ok: boolean;
       threadId: string;
@@ -747,7 +747,7 @@ export const api = {
     }>(
       `/api/threads/${encodeURIComponent(threadId)}/messages?limit=${limit}${
         before ? `&before=${encodeURIComponent(before)}` : ''
-      }${before && beforeId ? `&beforeId=${encodeURIComponent(beforeId)}` : ''}`
+      }${before && beforeId ? `&beforeId=${encodeURIComponent(beforeId)}` : ''}${retry ? '&retry=1' : ''}`
     ),
 
   /** One message in full, for a timeline row the list endpoint returned truncated. */
