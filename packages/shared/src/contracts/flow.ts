@@ -157,6 +157,8 @@ export interface FlowAnswerRequest {
   /** Exactly one of the two, as in `FlowAnswer`. */
   ask?: string;
   entry?: string;
+  /** With `entry`: the reason that stood there, if there was one. A standard question is known by it, so an answer to one never counts for another. */
+  reason?: string;
   answer?: string;
   words?: string;
 }
