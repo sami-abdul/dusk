@@ -7,6 +7,10 @@ The web app SHALL show Flow as a page of its own while the snapshot names a list
 - **WHEN** the snapshot has no Flow data
 - **THEN** there is no tab, the phone's bar has five places, `?view=flow` leads to Needs you, nothing asks for the list and the code of the page is not loaded
 
+#### Scenario: Dusk starts again
+- **WHEN** a list was there and the snapshot names none for a moment, as after a start of the server
+- **THEN** the page, its tab, the open card and the typed words stay for 30 seconds, and a page that opens at `?view=flow` waits five seconds with a quiet line before it leads to Needs you
+
 #### Scenario: Another reading
 - **WHEN** the snapshot names another revision than the page holds
 - **THEN** the page reads the list again, shows the old one meanwhile, and keeps what is open and what is typed
@@ -42,7 +46,7 @@ A press on an answer SHALL send it together with what is typed in the field, exa
 - **THEN** the page says that nothing was sent and why, and the question is open with the typed words in the field
 
 #### Scenario: No answer from the server
-- **WHEN** a press gets no answer, or its page closes
+- **WHEN** a press gets no answer, its page closes, or the server has no list yet after a start
 - **THEN** the page tries the same press again or takes it back, so that it goes out once or not at all, and no typed word is lost
 
 #### Scenario: Did not get through

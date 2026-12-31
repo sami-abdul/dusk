@@ -14,6 +14,9 @@
  */
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { BRAND, brandPageTitle } from '../packages/shared/dist/brand.js';
 import { dashboardSnapshotSchema, healthResponseSchema } from '../packages/shared/dist/schemas.js';
 import { answersFor, questionsMark, readQuestions, toldAnswers } from '../packages/shared/dist/t3-asks.js';
@@ -2513,6 +2516,127 @@ async function main() {
         equal(visible, labels, `each answer fits at ${viewport.width}px`);
       }
     });
+
+    await section('without a list there is no Flow', async () => {
+      await cdp.setViewport({ width: 390, height: 844, mobile: true });
+      await browser.navigate(`${synthetic.baseUrl}/?view=flow`);
+      await until(`document.querySelectorAll('[data-queue-row]').length > 0`, 'the link leads to Needs you');
+      equal(await js(`[...document.querySelectorAll('[data-nav]')].filter((n) => n.getClientRects().length > 0).map((n) => n.dataset.nav).join()`),
+        'inbox,workstreams,comms,health,settings', 'the bar of a phone has its five places');
+      // The other pages are loaded ahead by then
+      await until(`performance.getEntriesByType('resource').some(({ name }) => /CommsView/.test(name))`, 'the other pages came ahead');
+      equal(await js(`performance.getEntriesByType('resource').filter(({ name }) => /api.flow|assets.(flow-|Flow)/.test(name)).map(({ name }) => name)`), [], 'nothing of Flow is asked for');
+    });
+
+    // A second made-up computer, whose Dusk reads the list of a made-up shop
+    const { flowShop } = await import('../packages/shared/src/__tests__/fixtures/flow-shop.ts');
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'dusk-flow-'));
+    const file = path.join(folder, 'flow.json');
+    /** The steps have the longest names that a list may bring. */
+    const writeList = (change = (list) => list) => fs.writeFileSync(file, JSON.stringify({ version: 1, ...change(flowShop(Date.now())), threads: { lead: 'thread-e2e-1', store: 'thread-e2e-2' } })
+      .replaceAll('"Live"', '"Live and seen to work"'));
+    writeList();
+    const shop = await bootSyntheticApp({ flowFile: file });
+    try {
+      const row = (id) => `[data-flow-entry="entry:${id}"]`;
+      const field = '[data-flow-dock] textarea';
+      const boxHas = (words) => `document.querySelector(${q(field)})?.value === ${q(words)}`;
+      const answers = () => requestsTo('/api/flow/answers').map(({ body }) => body);
+      const flowAt = async (viewport) => {
+        await cdp.setViewport(viewport);
+        await browser.navigate(`${shop.baseUrl}/?view=flow`);
+        await until(`Boolean(document.querySelector('[data-flow-scroll]'))`, 'the page of Flow');
+      };
+      const openStuck = async (part) => {
+        await cdp.click(`[data-flow-line="part:${part}"] [data-state="stuck"]`, `what is stuck in ${part}`);
+        await until(`document.querySelectorAll('[data-flow-line="part:${part}"] [data-flow-entry]').length > 0`, 'its rows');
+      };
+      const openAsked = async () => {
+        await openStuck('cart');
+        await cdp.click(row('cart-12'), 'the point with a question');
+        await until(`Boolean(document.querySelector('[data-flow-card="cart-12"] [data-flow-answer="Both"]'))`, 'its card with the answers');
+      };
+
+      await section('Flow shows the list, and keeps what is open and typed when a new one comes', async () => {
+        await flowAt({ width: 1440, height: 900 });
+        check((await text('.flow-says')).startsWith('11 points are stuck.'), 'the page says what is stuck');
+        await openAsked();
+        await cdp.click(field, 'the field');
+        await focusOn(field);
+        await cdp.send('Input.insertText', { text: 'Send a copy.' });
+        await until(boxHas('Send a copy.'), 'the words are in the field');
+        writeList((list) => ({ ...list, points: list.points.map((point) => (point.id === 'cart-17' ? { ...point, title: 'A cart is kept for a month' } : point)) }));
+        await shop.sync.flow.start(false);
+        await until(`document.querySelector(${q(row('cart-17'))})?.innerText.includes('for a month')`, 'the new list is on the page');
+        check(await js(`Boolean(document.querySelector('[data-flow-card="cart-12"]')) && ${boxHas('Send a copy.')}`), 'the card is open with the words');
+        equal(await js(`document.activeElement === document.querySelector(${q(field)})`), true, 'the keyboard is where it was');
+      });
+
+      await section('an answer from Flow goes out once, and Undo takes it back', async () => {
+        await cdp.click('[data-flow-answer="Both"]', 'the answer');
+        await until(`document.querySelector(${q(row('cart-12'))})?.innerText.includes('Answered')`, 'the row says so at once');
+        await cdp.clickText('Undo');
+        await until(`Boolean(document.querySelector('[data-flow-card="cart-12"] [data-flow-answer="Both"]')) && ${boxHas('Send a copy.')}`, 'Undo leads back to the question with the words');
+        equal(await js(`document.querySelector(${q(row('cart-12'))}).innerText.includes('Answered')`), false, 'the row waits again');
+        await cdp.click('[data-flow-answer="Both"]', 'the answer again');
+        const sent = () => shop.sentMessages().filter(({ text }) => text.includes('Whose address is on the bill?'));
+        for (let i = 0; i < 200 && sent().length === 0; i += 1) await sleep(50);
+        equal(sent().map(({ threadId }) => threadId), ['thread-e2e-1'], 'it went to its thread once');
+        check(sent()[0].text.includes('Both') && sent()[0].text.includes('Send a copy.'), 'with the answer and the words');
+        equal(answers().map(({ ask, answer, words }) => [ask, answer, words]), [['ask-12', 'Both', 'Send a copy.'], ['ask-12', 'Both', 'Send a copy.']], 'one request for each press');
+        // Another page load shows the same
+        await flowAt({ width: 1440, height: 900 });
+        await openStuck('cart');
+        await until(`document.querySelector(${q(row('cart-12'))})?.innerText.includes('Answered')`, 'every window shows it');
+        equal(await js(`performance.getEntriesByType('resource').filter(({ name }) => /history|conversation|timeline/i.test(name) && name.includes('/api/')).map(({ name }) => name)`), [], 'nothing asks T3 for a conversation');
+      });
+
+      await section('Flow works with the keyboard alone', async () => {
+        await flowAt({ width: 1100, height: 760 });
+        await focusOn('[data-flow-line="part:pay"] [data-state="stuck"]');
+        await cdp.press('Enter');
+        await until(`Boolean(document.querySelector(${q(row('pay-4'))}))`, 'the color opened');
+        await focusOn(row('pay-4'));
+        await cdp.press('Enter');
+        await until(`Boolean(document.activeElement?.closest('[data-flow-card="pay-4"]'))`, 'the card has the keyboard');
+        await cdp.press('Escape');
+        await until(`document.activeElement === document.querySelector(${q(row('pay-4'))})`, 'Escape leads back to the row');
+      });
+
+      await section('seven steps with long names fit everywhere', async () => {
+        /** The names that are cut, or whose words are broken. */
+        const broken = `[...document.querySelectorAll('[data-step-name]')].filter((name) => {
+          const words = document.createRange();
+          const node = name.firstChild;
+          let at = 0;
+          return name.scrollWidth > name.clientWidth + 1 || name.textContent.split(' ').some((word) => {
+            words.setStart(node, at);
+            words.setEnd(node, at += word.length);
+            at += 1;
+            return words.getClientRects().length > 1;
+          });
+        }).map((name) => name.textContent)`;
+        for (const viewport of [{ width: 1440, height: 900 }, { width: 1100, height: 760 }, { width: 390, height: 844, mobile: true }]) {
+          await flowAt(viewport);
+          await noOverflow(`Flow at ${viewport.width}px`);
+          await openStuck('cart');
+          await cdp.click(row('cart-14'), 'a stuck point');
+          await until(`document.querySelectorAll('[data-flow-card="cart-14"] [data-step-name]').length === 7`, 'its seven steps');
+          equal(await js(broken), [], `the steps of the card at ${viewport.width}px`);
+          check((await text('[data-flow-card="cart-14"]')).includes('on the way to “In the test version”'), 'where it is stuck');
+          await cdp.press('Escape');
+          await until(`!document.querySelector('[data-flow-card]')`, 'the card closed');
+          await cdp.selectTab('Planned to live', '[data-flow-page]');
+          await until(`document.querySelectorAll('[data-step-name]').length > 7`, 'the steps of each product');
+          equal(await js(broken), [], `the steps of the page at ${viewport.width}px`);
+          if (viewport.mobile) equal(await js(`[...document.querySelectorAll('[data-nav]')].filter((n) => n.getClientRects().length > 0).length`), 6, 'the bar of a phone has six places');
+        }
+      });
+    } finally {
+      await browser.navigate('about:blank');
+      await shop.stop();
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');
     equal(browser.pageErrors, [], 'no uncaught page errors');

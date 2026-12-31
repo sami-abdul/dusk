@@ -38,6 +38,8 @@
 .flow-go { display: inline; border-radius: 4px; font: inherit; text-align: start; color: var(--ink); text-decoration: underline; text-decoration-color: var(--hairline-strong); text-underline-offset: 3px; cursor: pointer; outline: none; }
 .flow-go:hover { text-decoration-color: currentColor; }
 .flow-go:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+/* As high as a finger needs, and no line of the sentence moves for it */
+@media (pointer: coarse) { .flow-go { margin-block: -12px; } }
 .flow-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; padding-top: 10px; color: var(--ink-secondary); font-size: 12px; line-height: 16px; }
 .flow-legend li { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .flow-legend i { width: 10px; height: 10px; border-radius: 3px; background: var(--fill); }
@@ -182,9 +184,9 @@
 .flow-group[aria-expanded="true"] { border-radius: 12px 12px 0 0; background: var(--flow-ground); }
 @media (hover: hover) { .flow-group:not([aria-expanded="true"]):hover { background: var(--hover); } }
 .flow-group-words { min-width: 0; }
-.flow-group-words > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-group-words > * { display: block; overflow-wrap: anywhere; }
 .flow-group-words > b { color: var(--ink); font-size: 13.5px; line-height: 20px; font-weight: inherit; font-variation-settings: "wght" 560; }
-.flow-group-words > span { color: var(--ink-secondary); font-size: 12.5px; line-height: 17px; white-space: normal; text-wrap: pretty; }
+.flow-group-words > span { color: var(--ink-secondary); font-size: 12.5px; line-height: 17px; text-wrap: pretty; }
 .flow-group-bar { display: block; }
 .flow-group-bar > i { display: block; min-width: 4px; height: 12px; border-radius: 4px; background: color-mix(in srgb, var(--brand) 62%, var(--surface)); transition: width 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .flow-group-count { color: var(--ink); font-size: 14px; line-height: 20px; font-variant-numeric: tabular-nums; font-variation-settings: "wght" 600; text-align: right; }
