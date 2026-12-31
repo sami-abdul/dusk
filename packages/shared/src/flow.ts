@@ -261,13 +261,14 @@ export const answersWords = ({ ask }: Entry): string => ask?.answers.map(({ labe
 /** What is longer than this hides what it says. A title then stands in full at the end of the card, and a question has what it asks on top. */
 export const LONG_TEXT = 160;
 
-/** The number of a point, unless its title begins with it already. */
-export const numberOf = ({ number, title }: Entry): string | undefined => (number && !title.startsWith(number) ? number : undefined);
+/** The number of a point, unless its title begins with it already. A title such as "30 days to pay" does not begin with the number 3. */
+export const numberOf = ({ number, title }: Entry): string | undefined =>
+  (number && !(title.startsWith(number) && !/^\.?[\p{L}\p{N}]/u.test(title.slice(number.length))) ? number : undefined);
 
 /** Of a long question, the first sentence with a question mark stands on its own, and the rest under it in its order. */
 export function askedIn(question: string): { asks: string; rest: string } {
   if (question.length <= LONG_TEXT) return { asks: question, rest: '' };
-  const sentences = question.split(/(?<=[.?!])\s+(?=[A-Z"“])/);
+  const sentences = question.split(/(?<=[.?!])\s+(?=[\p{Lu}"“])|(?<=[?!])\s+(?=\p{N})/u);
   const at = sentences.findIndex((one) => one.endsWith('?') && one.length <= LONG_TEXT);
   if (at < 0) return { asks: question, rest: '' };
   return { asks: sentences[at], rest: sentences.filter((_, index) => index !== at).join(' ') };
@@ -287,7 +288,7 @@ export const titleOf = (entry: Entry): string => (isWholeAsk(entry) && entry.ofP
     In `text`, more than three in a row are only "…", because the list has them all. */
 export function namedIn(text: string, entry: Entry, { entries }: PlacedList): { text: string; groups: { words: string; points: Point[] }[] } {
   const runs: { from: number; to: number; points: Point[] }[] = [];
-  for (const { 0: found, index } of text.matchAll(/[^\s,;()"“”]+/g)) {
+  for (const { 0: found, index } of text.matchAll(/[^\s,;()[\]`"“”]+/g)) {
     // A word such as "checkout" can be an ID as well, and says nothing of that point
     if (!/\d/.test(found)) continue;
     const id = entries.has(found) ? found : found.replace(/[.:?!]+$/, '');
@@ -306,13 +307,13 @@ export function namedIn(text: string, entry: Entry, { entries }: PlacedList): { 
     const words = /:\s*$/.test(before) ? before.trim().slice(0, -1).split(/(?<=[.?!])\s+/).at(-1)!.replace(/^[^\p{L}\p{N}]+/u, '') : '';
     groups.set(words, new Set([...(groups.get(words) ?? []), ...points]));
     const cut = points.length > 3;
-    short += cut ? `${before.trimEnd()}\u00a0…` : before + text.slice(from, to);
+    // A line never breaks inside an ID such as "cart-12": a sign without width stands behind each hyphen
+    short += cut ? `${before.trimEnd()}\u00a0…` : before + text.slice(from, to).replace(/-(?=\S)/g, '-\u2060');
     at = cut && text[to] === '.' ? to + 1 : to;
   }
   const under = new Set([...groups].flatMap(([words, points]) => (words ? [...points] : [])));
   return {
-    // A line never breaks inside an ID such as "cart-12": a sign without width stands behind its hyphen
-    text: (short + text.slice(at)).replace(/(?<=\p{L}-)(?=\d)/gu, '\u2060'),
+    text: short + text.slice(at),
     groups: [...groups].map(([words, points]) => ({ words, points: [...points].filter((point) => words || (point !== entry && !under.has(point))) }))
       .filter(({ points }) => points.length > 0).sort((a, b) => Number(!a.words) - Number(!b.words)),
   };

@@ -197,6 +197,7 @@ describe('the words', () => {
     expect(['https://github.com/northwind/shop/pull/12', 'https://github.com/northwind/shop/issues/3#top', 'https://tasks.example.com/9'].map(linkWords)).toEqual(['Pull request 12', 'Issue 3', 'Open its page']);
     expect(numberOf(point('cart-12'))).toBe('3.2');
     expect(numberOf(small([{ number: '3.2', title: '3.2 Two can pay' }]).points[0])).toBeUndefined();
+    expect(small([{ number: '3', title: '30 days to pay' }, { number: '3.2', title: '3.2.1 Two can pay' }, { number: '3', title: '3. Pay' }]).points.map(numberOf)).toEqual(['3', '3.2', undefined]);
   });
 
   it('puts what a long question asks on top and loses no letter of the rest', () => {
@@ -205,6 +206,9 @@ describe('the words', () => {
     const { asks, rest } = askedIn(long);
     expect(asks).toBe('Whose address is on the bill?');
     expect(rest).toBe(long.replace(`${asks} `, ''));
+    const names = `5 of them read an address: ${'orders-101, '.repeat(14)}orders-115.`;
+    expect(askedIn(`Go on or stop? ${names}`)).toEqual({ asks: 'Go on or stop?', rest: names });
+    expect(askedIn(`${'Es geht um die Rechnung. '.repeat(7)}Änderst du sie? Danach nicht mehr.`).asks).toBe('Änderst du sie?');
     const none = 'a'.repeat(LONG_TEXT + 1);
     expect(askedIn(none)).toEqual({ asks: none, rest: '' });
     expect(wordsOf(point('cart-12'), { question: 'Whose address (Two people can pay for one order) is on the bill?', answers: [] }).asks).toBe('Whose address is on the bill?');
@@ -239,6 +243,13 @@ describe('the points that a question names', () => {
 
   it('never lets a line break inside an ID', () => {
     expect(namedIn('Is s-1 done?', list.points[6], list).text).toBe('Is s-\u20601 done?');
+    expect(namedIn('Is cart-item-1 done?', list.points[6], small([{ id: 'cart-item-1' }])).text).toBe('Is cart-\u2060item-\u20601 done?');
+  });
+
+  it('leaves an address as it is, and finds an ID in marks of code', () => {
+    const address = 'See https://example.com/s-1 for it.';
+    expect(namedIn(address, list.points[6], list).text).toBe(address);
+    expect(read('Is `s-1` done?')).toEqual(['Is `s-1` done?', ': s-1']);
   });
 });
 

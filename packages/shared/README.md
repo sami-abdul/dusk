@@ -6,7 +6,7 @@ Types and rules that the server and the web app have to agree on.
 |---|---|
 | `@dusk/shared` | Everything below except the schemas, the reader of Markdown and the rules for Flow |
 | `@dusk/shared/brand` | Product name, links, colours, logo, install manifest |
-| `@dusk/shared/types` | API types, live events, host capabilities, and the contracts for access, asks, environments, onboarding, alerts in open pages, connectors, contexts, tracker workstreams, found workstreams, the maintenance agent and the people in Comms |
+| `@dusk/shared/types` | API types, live events, host capabilities, and the contracts for access, asks, environments, onboarding, alerts in open pages, connectors, contexts, tracker workstreams, found workstreams, the maintenance agent, the people in Comms and Flow |
 | `@dusk/shared/schemas` | A Zod schema for each type, and the request bodies the server accepts |
 | `@dusk/shared/groups` | Under which groups of Workstreams a card, a thread or a message shows |
 | `@dusk/shared/hide-target` | What a rule goes by that hides later cards like one |
