@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { open } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { alertKind } from '@dusk/shared/alerts';
 import { isActionableHealthCheck } from '@dusk/shared/sorting';
@@ -182,4 +183,38 @@ it('keeps the good reading through a stalled replacement and takes it when the r
   await pending;
   expect(flow.list?.from).toBe('Harbour Lane');
   expect(flow.health?.state).toBe('ok');
+});
+
+it('retries a listener after a database lock without reporting a file error or needing another write', async () => {
+  const db = path.join(dir, 'threads.sqlite');
+  const holder = new DatabaseSync(db);
+  const writer = new DatabaseSync(db);
+  try {
+    holder.exec('CREATE TABLE seen (id TEXT); BEGIN IMMEDIATE');
+    writer.exec('PRAGMA busy_timeout = 1');
+    flow = new FlowFile(name, () => {
+      writer.prepare('INSERT INTO seen VALUES (?)').run(flow.list!.threads[0].id);
+    });
+    fs.writeFileSync(name, JSON.stringify({ version: 1, made, threads: { lead: 'cart' } }));
+    await flow.start(false);
+    expect(flow.health?.state).toBe('ok');
+    expect(writer.prepare('SELECT id FROM seen').all()).toEqual([]);
+    holder.exec('COMMIT');
+    await flow.start(false);
+    await flow.start(false);
+    expect(writer.prepare('SELECT id FROM seen').all()).toEqual([{ id: 'cart' }]);
+  } finally {
+    writer.close();
+    holder.close();
+  }
+});
+
+it('retries a listener that rejects after the read', async () => {
+  fs.writeFileSync(name, file());
+  changed.mockRejectedValueOnce(new Error('Busy'));
+  await flow.start(false);
+  await flow.start(false);
+  await flow.start(false);
+  expect(flow.health?.state).toBe('ok');
+  expect(changed).toHaveBeenCalledTimes(2);
 });
