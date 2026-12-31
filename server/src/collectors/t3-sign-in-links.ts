@@ -116,21 +116,32 @@ const withoutEndMarks = (link: string) => link.replace(/(?<![.,;:!])[.,;:!]+$/, 
 
 const linksIn = (text: string): string[] => (text.match(HTTPS_LINK) ?? []).map(withoutEndMarks);
 
-/** One bounded read for all masked URLs on this page. Never return a raw CLI message or error. Calls `missing` when T3 could not be asked. */
-export async function restoreThreadLinks(
-  config: RuntimeConfig, threadId: string, texts: string[], runIds: (string | null | undefined)[] = [], missing?: () => void
-): Promise<string[]> {
-  if (!isValidThreadId(threadId) || WORKER_ID.test(threadId) ||
-      !texts.some((text) => text.includes(MASK) && linksIn(text).some((url) => url.includes(MASK)))) {
-    return texts;
-  }
+const maskedQuery = (text: string) => text.includes(MASK) && linksIn(text).some((url) =>
+  url.includes('?') && url.slice(url.indexOf('?')).includes(MASK));
+const maskedPath = (text: string) => (text.match(HTTP_LINK) ?? []).some((url) => url.split(/[?#]/, 1)[0].includes(MASK));
+
+async function linkTitle(config: RuntimeConfig, threadId: string, missing?: () => void) {
   const eligible = await runT3Sql<{ title: string }>(config, `SELECT title
     FROM orchestration_v2_projection_threads t
     WHERE thread_id = '${threadId}' AND archived_at IS NULL AND deleted_at IS NULL
       AND ${TOP_THREAD_SQL} LIMIT 1`);
   if (eligible.error) missing?.();
   const title = eligible.rows[0]?.title;
-  if (eligible.error || typeof title !== 'string' || !eligibleThread(config, threadId, title)) return texts;
+  return !eligible.error && typeof title === 'string' && eligibleThread(config, threadId, title) ? title : null;
+}
+
+/** The command can restore only masked query fields. A masked path needs the paired link. */
+export async function restoreThreadLinks(
+  config: RuntimeConfig, threadId: string, texts: string[], runIds: (string | null | undefined)[] = [], missing?: () => void
+): Promise<string[]> {
+  if (!isValidThreadId(threadId) || WORKER_ID.test(threadId) || !texts.some(maskedQuery) ||
+      await linkTitle(config, threadId, missing) === null) return texts;
+  return restoreQueries(config, threadId, texts, runIds, missing);
+}
+
+async function restoreQueries(
+  config: RuntimeConfig, threadId: string, texts: string[], runIds: (string | null | undefined)[], missing?: () => void
+): Promise<string[]> {
   const response = await getT3ThreadMessages(config, threadId, 50);
   if (!response.ok) {
     missing?.();
@@ -177,6 +188,8 @@ export async function unmaskThreadLinksViaCli(
 export interface LocalLinkSource {
   /** Whether this device is paired with its own T3. */
   paired?(): boolean;
+  /** Changes with this thread and its connection, while T3 tells us what happens. */
+  news?(threadId: string): string | undefined;
   /** Whole thread title from T3's live list for an eligible thread, or null when unpaired/ineligible/unknown. */
   threadTitle(threadId: string): string | null;
   /** Whole assistant text of a message only if already held in memory (sync, never blocks). */
@@ -918,40 +931,56 @@ export function cleanMaskedCommsItem(item: CommsItem, wholeBody?: string | null)
   };
 }
 
+/** Keep only what a page could show. A new message version, even under the same ID, starts over. */
+type LinkAnswer = { text: string; again: number; news?: string };
+const keptLinks = new WeakMap<RuntimeConfig, Map<string, LinkAnswer>>();
+
 export async function restoreTimelineLinks(
   config: RuntimeConfig, threadId: string, messages: ThreadMessageItem[], missing?: () => void, localLinks?: LocalLinkSource
 ): Promise<ThreadMessageItem[]> {
-  const cliTexts = await restoreThreadLinks(
-    config, threadId, messages.map((m) => m.role === 'assistant' ? m.text : ''), messages.map((m) => m.runId), missing
-  );
-  const merged = messages.map(({ runId: _runId, ...message }, index) =>
-    message.role === 'assistant' ? { ...message, text: cliTexts[index] } : message);
-
-  if (localLinks && isValidThreadId(threadId) && !WORKER_ID.test(threadId)) {
-    // Only restore assistant messages (never user messages, which may hold secrets the person typed).
-    const targets = merged
-      .map((m, index) => ({ m, index }))
-      .filter(({ m }) => m.role === 'assistant' && hasMaskedLink(m.text) && m.text.includes(MASK));
-    if (targets.length > 0) {
-      const eligible = await runT3Sql<{ title: string }>(config, `SELECT title
-        FROM orchestration_v2_projection_threads t
-        WHERE thread_id = '${threadId}' AND archived_at IS NULL AND deleted_at IS NULL
-          AND ${TOP_THREAD_SQL} LIMIT 1`);
-      if (eligible.error) missing?.();
-      const title = eligible.rows[0]?.title;
-      if (!eligible.error && typeof title === 'string' && eligibleThread(config, threadId, title)) {
-        const { texts, timedOut } = await localLinks.messageTexts(threadId, targets.map(({ m }) => m.id), 3_000);
-        if (timedOut && localLinks.paired?.()) missing?.();
-        for (const { m, index } of targets) {
-          const whole = texts.get(m.id);
-          if (whole) {
-            const next = restoreSafeLinksFromText(m.text, whole);
-            if (next !== m.text) merged[index] = { ...m, text: next };
-          } else if (!timedOut && localLinks.paired?.()) {
-            missing?.();
-          }
-        }
+  const merged = messages.map(({ runId: _runId, ...message }) => message);
+  const targets = messages.flatMap((m, i) => m.role === 'assistant' && hasMaskedLink(m.text) && m.text.includes(MASK) ? [i] : []);
+  const title = targets.length && isValidThreadId(threadId) && !WORKER_ID.test(threadId)
+    ? await linkTitle(config, threadId, missing) : null;
+  if (title !== null) {
+    const kept = keptLinks.get(config) ?? new Map<string, LinkAnswer>();
+    keptLinks.set(config, kept);
+    // Check the history title above and the paired list below even for a hit. Never store raw answers from T3.
+    const restore = async (source: string, needs: (text: string) => boolean, read: (indices: number[]) => Promise<string[]>, news?: string) => {
+      const began = performance.now();
+      const due = new Map<number, string>();
+      for (const i of targets) {
+        const { id, runId, createdAt, finishedAt, text } = messages[i];
+        if (!needs(merged[i].text)) continue;
+        const key = sha256Hex(JSON.stringify([config.t3EnvironmentId, threadId, title, id, runId, createdAt, finishedAt, text, source, merged[i].text]));
+        const last = kept.get(key);
+        if (last && (began < last.again || (news && last.news === news))) merged[i].text = last.text;
+        else due.set(i, key);
       }
+      if (!due.size) return;
+      const indices = [...due.keys()];
+      const results = await read(indices);
+      const again = began + Math.max(30_000, 10 * (performance.now() - began));
+      indices.forEach((i, j) => {
+        const text = results[j];
+        merged[i].text = text;
+        const key = due.get(i)!;
+        kept.delete(key);
+        kept.set(key, { text, news, again: needs(text) ? again : Infinity });
+        if (kept.size > 320) kept.delete(kept.keys().next().value!);
+      });
+    };
+    await restore('command', maskedQuery, (indices) => restoreQueries(config, threadId,
+      indices.map((i) => messages[i].text), indices.map((i) => messages[i].runId)));
+    const pairedTitle = localLinks?.threadTitle(threadId);
+    if (localLinks && pairedTitle != null) {
+      await restore('paired/' + pairedTitle, maskedPath, async (indices) => {
+        const { texts } = await localLinks.messageTexts(threadId, indices.map((i) => messages[i].id), 3_000);
+        return indices.map((i) => {
+          const whole = texts.get(messages[i].id);
+          return whole ? restoreSafeLinksFromText(merged[i].text, whole) : merged[i].text;
+        });
+      }, localLinks.news?.(threadId));
     }
   }
 

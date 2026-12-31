@@ -193,6 +193,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   };
   const localLinks: LocalLinkSource = {
     paired: () => localAdapter()?.paired === true,
+    news: (id) => localAdapter()?.reader(id).news()?.key,
     threadTitle(id: string): string | null {
       return eligibleLocal(id)?.held.row.title ?? null;
     },

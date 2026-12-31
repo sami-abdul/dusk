@@ -23,3 +23,8 @@ The server SHALL keep the page when the paired search cannot restore a masked li
 - **WHEN** the history reader shows the same masked link again
 - **THEN** a new search waits for thread news when available and at least 30 seconds or ten times the last search duration, whichever is longer
 - **AND** the page shows the usual fallback until restoration succeeds
+
+#### Scenario: A page includes a sign-in link
+- **WHEN** the command or paired link restored a message and the page asks for the same masked text of that same message again
+- **THEN** the server checks the thread is still eligible before using the result
+- **AND** a failed command waits at least 30 seconds and ten times its duration before another attempt
