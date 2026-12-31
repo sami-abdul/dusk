@@ -189,7 +189,8 @@ it('remembers a question across a gap for a day and drops history after 90 days'
   expect(server.snapshot()[0].state).toBe('sent');
   expect(server.take({ ...press, id: 'again' })).toEqual({ taken: true });
   expect(server.snapshot().map(row => row.id)).toEqual(['again']);
-  await tick(91 * day);
+  await tick(5000);
+  vi.setSystemTime(Date.now() + 91 * day);
   expect(server.snapshot()).toEqual([]);
   expect(another().snapshot()).toEqual([]);
 });
@@ -254,4 +255,118 @@ it.each(['one minute offline', 'five minutes offline', 'slow delivery'])('keeps 
     expect(arrived).toEqual(requests.map(row => row.words));
     expect(server.snapshot().every(row => row.state === 'sent')).toBe(true);
   }
+});
+
+it('bounds Undo and retries when the clock goes back an hour each time', async () => {
+  deliver.mockResolvedValue({ retry: true, why: 'Offline.' });
+  server.take(press);
+  vi.setSystemTime(Date.now() - 3600_000);
+  await tick(4999);
+  expect(deliver).not.toHaveBeenCalled();
+  await tick(1);
+  expect(deliver).toHaveBeenCalledTimes(1);
+  vi.setSystemTime(Date.now() - 3600_000);
+  await tick(3000);
+  expect(deliver).toHaveBeenCalledTimes(2);
+  await tick(117_000);
+  expect(server.snapshot()[0].state).toBe('back');
+});
+
+it('does not send after the clock jumps forward by an hour', async () => {
+  server.take(press);
+  vi.setSystemTime(Date.now() + 3600_000);
+  await tick(5000);
+  expect(server.snapshot()[0].state).toBe('back');
+  expect(deliver).not.toHaveBeenCalled();
+});
+
+it('finds a press abandoned after one second even when nobody else answers', async () => {
+  const survivor = another();
+  server.take(press);
+  await tick(1000);
+  server.stop();
+  await tick(34_000);
+  expect(survivor.snapshot()[0].state).toBe('sent');
+  expect(deliver).toHaveBeenCalledTimes(1);
+});
+
+it('notices a lost server before a second press can block behind it', async () => {
+  const survivor = another();
+  server.take(press);
+  await tick(1000);
+  server.stop();
+  survivor.take({ ...press, id: 'later', ask: 'two-ask' });
+  await tick(5500);
+  expect(survivor.snapshot().map(a => a.state)).toEqual(['sent', 'sent']);
+  expect(deliver.mock.calls.map(([job]) => job.words.split(',')[0])).toEqual(['Answer from Flow to address', 'Answer from Flow to two-ask']);
+});
+
+it.each(['already running', 'newly started'])('recovers an interrupted attempt on a %s server', async mode => {
+  const alive = mode === 'already running' ? another() : null;
+  const interrupted = Promise.withResolvers<Delivery>();
+  deliver.mockReturnValueOnce(interrupted.promise);
+  server.take(press);
+  await tick(5000);
+  const first = deliver.mock.calls[0][0];
+  server.stop();
+  const survivor = alive ?? another();
+  survivor.take({ ...press, id: 'later', ask: 'two-ask' });
+  await tick(9000);
+  interrupted.resolve({ why: 'A stale refusal.' });
+  await tick(1);
+  expect(survivor.snapshot().map(a => a.state)).toEqual(['sent', 'sent']);
+  expect(deliver.mock.calls[1][0]).toMatchObject({ record: first.record, uncertain: false });
+  expect(first.current()).toBe(false);
+  expect(survivor.store.listRecentAudit()).toHaveLength(2);
+});
+
+it('keeps a live claim while another server waits for it', async () => {
+  const pending = Promise.withResolvers<Delivery>();
+  deliver.mockReturnValueOnce(pending.promise);
+  server.take(press);
+  await tick(5000);
+  const other = another();
+  other.take({ ...press, id: 'later', ask: 'two-ask' });
+  await tick(30_000);
+  const tries = deliver.mock.calls.length;
+  pending.resolve('sent');
+  await tick(500);
+  expect(tries).toBe(1);
+  expect(other.snapshot().map(a => a.state)).toEqual(['sent', 'sent']);
+});
+
+it('explains that the first reading is pending', () => {
+  const reading = another(() => undefined);
+  expect(reading.take(press)).toEqual({ error: 'Flow has not read the list yet. Nothing was sent. Try again in a moment.' });
+});
+
+it('names a question or a title in Activity without the answer', async () => {
+  const title = 'a'.repeat(199) + '☀' + 'long';
+  list.points[2].title = title;
+  server.take(press);
+  server.take({ id: 'typed', entry: 'other', words: 'Private words' });
+  await tick(5500);
+  expect(server.store.listRecentAudit().map(a => a.summary).sort()).toEqual([
+    'Answered in Flow: Whose address?', 'Answered in Flow: ' + title.slice(0, 200),
+  ]);
+});
+
+it('does not wait a second retry interval behind a slow answer after the clock goes back', async () => {
+  const first = Promise.withResolvers<Delivery>();
+  deliver.mockReturnValueOnce(first.promise);
+  server.take(press);
+  server.take({ ...press, id: 'later', ask: 'two-ask' });
+  vi.setSystemTime(Date.now() - 3600_000);
+  await tick(7000);
+  first.resolve('sent');
+  await tick(250);
+  expect(server.snapshot().map(a => a.state)).toEqual(['sent', 'sent']);
+});
+
+it('drops the record after a timeout before either transport could send', async () => {
+  deliver.mockImplementation(async () => new Promise(() => {}));
+  server.take(press);
+  await tick(125_000);
+  expect(server.snapshot()[0]).toMatchObject({ state: 'back', why: expect.stringContaining('T3 did not take') });
+  expect(server.store.db.prepare('SELECT 1 FROM dispatched_replies').get()).toBeUndefined();
 });

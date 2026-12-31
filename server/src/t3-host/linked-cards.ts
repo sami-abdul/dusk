@@ -255,6 +255,10 @@ export class LinkedCards {
     }
     // What the history reader said on the card is of the approval before this one.
     let words = this.words(ask, threadId, card && isNewUnderItsId(ask, card) ? null : card);
+    if (ask.kind !== 'request' && this.config.flowThreads?.has(threadId)) {
+      const from = this.evidence(ask)?.otherwiseFrom;
+      if (from !== undefined) Object.assign(words.metadata, this.config.flowThreads.quietPast(threadId, time(ask.askAt), from));
+    }
     const read = this.read(ask);
     if (read?.answered) Object.assign(words.metadata, { answeredDecisions: read.answered, ...(read.askReading && { askReading: read.askReading }) });
     if (read?.closed) words.metadata.closedByWords = read.closed;

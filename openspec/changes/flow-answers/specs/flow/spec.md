@@ -39,3 +39,11 @@ The server SHALL start even when a file opens and never answers a read.
 #### Scenario: A sleeping share
 - **WHEN** a read stalls
 - **THEN** Health explains the delay and the API keeps the last reading or returns 404 until the first one arrives
+
+### Requirement: Recover an interrupted delivery
+A surviving server SHALL pick up waiting and interrupted answers. A clock change SHALL NOT make an Undo or retry timer longer than its original interval or grant more than two minutes to deliver.
+
+#### Scenario: A server dies as the message leaves
+- **WHEN** another server finds an interrupted attempt
+- **THEN** it checks T3 for a message that may have left, repeats only a named send under the same identity, and sends a try that had never left
+- **AND** only a definite refusal removes its dispatch record

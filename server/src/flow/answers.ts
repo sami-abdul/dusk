@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { REPLY_UNDO_MS } from '@dusk/shared/comms-people';
 import { answerKey, answerPlace, answerStands, placeList, type PlacedList } from '@dusk/shared/flow';
 import { FLOW_ANSWER_STANDS_MS as DAY, type FlowAnswer, type FlowAnswerFate, type FlowAnswerRequest, type FlowList } from '@dusk/shared/types';
+import { answeredInFlow } from '../activity.js';
 import { hashReplyText } from '../collectors/t3.js';
 import type { Store } from '../db.js';
 
@@ -16,7 +18,7 @@ export const UNCERTAIN = 'T3 did not answer, so nobody knows whether it arrived.
 type Place = NonNullable<ReturnType<typeof answerPlace>>;
 type Row = {
   id: string; press: string; stamp: string; at: number; due: number; state: FlowAnswer['state'] | 'undone';
-  thread: string | null; record: string | null; until: number | null; why: string | null;
+  owner: string | null; thread: string | null; record: string | null; until: number | null; why: string | null;
 };
 
 export type Delivery = 'sent' | { why: string; retry?: boolean };
@@ -73,10 +75,13 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
   db.exec(`
     CREATE TABLE IF NOT EXISTS flow_answers (
       id TEXT PRIMARY KEY, subject TEXT, press TEXT, stamp TEXT, at INTEGER NOT NULL,
-      state TEXT NOT NULL, due INTEGER, until INTEGER, thread TEXT, record TEXT, why TEXT
+      state TEXT NOT NULL, due INTEGER, until INTEGER, thread TEXT, record TEXT, why TEXT, owner TEXT
     );
     CREATE INDEX IF NOT EXISTS flow_by_subject ON flow_answers(subject);
   `);
+  const pending = db.prepare("SELECT * FROM flow_answers WHERE state IN ('waiting', 'going')");
+  const active = new Set<string>();
+  let sweep: NodeJS.Timeout;
   const byId = db.prepare('SELECT * FROM flow_answers WHERE id = ?');
   const get = (id: string) => byId.get(id) as Row | undefined;
   const timers = new Map<string, NodeJS.Timeout>();
@@ -112,32 +117,56 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
     });
   }
 
-  function schedule(id: string, ms: number) {
+  function schedule(id: string, ms: number, expectedDue?: number) {
     clearTimeout(timers.get(id));
     if (stopped) return;
     timers.set(id, setTimeout(() => {
       timers.delete(id);
-      const task = go(id).catch(() => schedule(id, 1000)).finally(() => sending.delete(task));
+      const task = go(id, expectedDue).catch(() => schedule(id, 1000)).finally(() => sending.delete(task));
       sending.add(task);
     }, Math.max(0, ms)));
   }
 
-  function back(id: string, why: string) {
-    db.prepare("UPDATE flow_answers SET state = 'back', why = ? WHERE id = ?").run(why, id);
+  // An elapsed timer counts even after a clock adjustment, unless another server moved the due time.
+  function watch(row: Row) {
+    if (active.has(row.id) || timers.has(row.id)) return;
+    const limit = row.state === 'waiting' ? REPLY_UNDO_MS : RETRY;
+    schedule(row.id, Math.min(limit, row.due - Date.now()), row.due);
+  }
+
+  function back(row: Row, why: string) {
+    if (row.record && why !== UNCERTAIN) store.deleteDispatchedReply(row.record);
+    db.prepare("UPDATE flow_answers SET state = 'back', owner = NULL, why = ? WHERE id = ?").run(why, row.id);
+  }
+
+  // postNote writes reply_id before either transport can send. A command can have no message_id.
+  function mayHaveLeft(row: Row) {
+    if (!row.record || row.why !== null) return row.why === UNCERTAIN;
+    const record = db.prepare('SELECT reply_id FROM dispatched_replies WHERE id = ?').get(row.record);
+    return record?.reply_id !== null;
   }
 
   /** Claim this try before doing any asynchronous work. A second server can see the claim but cannot dispatch it. */
-  function claim(id: string) {
+  function claim(id: string, expectedDue?: number) {
     const row = get(id);
     if (!row || (row.state !== 'waiting' && row.state !== 'going')) return;
     const now = Date.now();
-    if (row.due > now) return schedule(id, row.due - now);
-    if (row.state === 'going' && row.until! <= now) return back(id, row.why ?? UNCERTAIN);
+    if (row.due > now && row.due !== expectedDue) return watch(row);
+    if (row.due > now) {
+      // This timer has elapsed. Do not wait for the same time again behind an earlier answer.
+      db.prepare('UPDATE flow_answers SET due = ?, at = min(at, ?) WHERE id = ?').run(now, now, id);
+    }
+    if (row.until && row.until > now + GIVE_UP) {
+      row.until = now + GIVE_UP - RETRY;
+      db.prepare('UPDATE flow_answers SET until = ? WHERE id = ?').run(row.until, id);
+    }
+    const uncertain = mayHaveLeft(row);
+    if (row.until && row.until <= now) return back(row, uncertain ? UNCERTAIN : row.why ?? NOT_TAKEN);
     if (row.state === 'waiting') {
-      if (now - row.at > REPLY_UNDO_MS + LATE) return back(id, LATE_WORDS);
+      if (now - row.at > REPLY_UNDO_MS + LATE) return back(row, LATE_WORDS);
       if (now - row.due > STALL) {
         db.prepare('UPDATE flow_answers SET due = ? WHERE id = ?').run(now + REPLY_UNDO_MS, id);
-        return schedule(id, REPLY_UNDO_MS);
+        return schedule(id, REPLY_UNDO_MS, now + REPLY_UNDO_MS);
       }
     }
     // The server starts without waiting for an optional file on a sleeping share.
@@ -145,15 +174,17 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
     const press = request(row);
     const place = where(press);
     const problem = check(place, press);
-    if (problem || !place?.thread || row.stamp !== stamp(place)) return back(id, row.why === UNCERTAIN ? UNCERTAIN : problem ?? CHANGED);
+    if (problem || !place?.thread || row.stamp !== stamp(place)) return back(row, uncertain ? UNCERTAIN : problem ?? CHANGED);
     const thread = place.thread.id;
     const words = note(place, press);
-    if (row.thread && row.thread !== thread) return back(id, row.why === UNCERTAIN ? UNCERTAIN : CHANGED);
+    if (row.thread && row.thread !== thread) return back(row, uncertain ? UNCERTAIN : CHANGED);
     // Look up waiting presses again too. The list can give two questions the same new thread.
     const earlier = db.prepare(`SELECT * FROM flow_answers WHERE rowid < (SELECT rowid FROM flow_answers WHERE id = ?)
       AND state IN ('waiting', 'going')`).all(id) as Row[];
     const until = row.until ?? now + GIVE_UP;
-    if (earlier.some(other => (other.thread ?? where(request(other))?.thread?.id) === thread)) {
+    const first = earlier.find(other => (other.thread ?? where(request(other))?.thread?.id) === thread);
+    if (first) {
+      watch(first);
       // Undo has ended. Give this answer its own deadline, but choose its thread only when it can leave.
       schedule(id, Math.min(250, until - now));
       if (row.state === 'going') return;
@@ -161,41 +192,58 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
       return 'queued' as const;
     }
     const record = row.record ?? store.recordDispatchedReply(thread, null, hashReplyText(words));
-    db.prepare(`UPDATE flow_answers SET state = 'going', thread = ?, record = ?, due = ?, until = ?, why = NULL WHERE id = ?`)
-      .run(thread, record, until, until, id);
-    return { record, thread, words, until, uncertain: row.why === UNCERTAIN, current: () => {
+    const owner = randomUUID();
+    const summary = answeredInFlow(place.question?.question ?? place.entry?.title ?? place.about);
+    db.prepare(`UPDATE flow_answers SET state = 'going', owner = ?, thread = ?, record = ?, due = ?, until = ?, why = NULL WHERE id = ?`)
+      .run(owner, thread, record, Math.min(now + RETRY, until), until, id);
+    return { record, thread, words, until, owner, summary, uncertain, current: () => {
       const next = where(press);
-      return !stopped && Date.now() < until && next?.thread?.id === thread && !check(next, press) &&
+      return !stopped && get(id)?.owner === owner && Date.now() < until && next?.thread?.id === thread && !check(next, press) &&
         row.stamp === stamp(next) && note(next, press) === words;
     } };
   }
 
-  async function go(id: string) {
-    const job = store.transaction(() => claim(id));
+  async function go(id: string, expectedDue?: number) {
+    const job = store.transaction(() => claim(id, expectedDue));
     if (!job) {
       if (!stopped && !timers.has(id)) changed();
       return;
     }
     changed();
     if (job === 'queued') return;
-    // A connection can go silent even after accepting the message. Never start a parallel send.
+    // Renew this claim while delivery is in progress. A crash leaves at most one retry interval.
+    active.add(id);
+    const renew = setInterval(() => {
+      if (stopped) return;
+      try {
+        db.prepare('UPDATE flow_answers SET due = ? WHERE id = ? AND owner = ?')
+          .run(Math.min(Date.now() + RETRY, job.until), id, job.owner);
+      } catch { /* If the database stays locked, another server can recover the claim. */ }
+    }, 1000);
     let limit: NodeJS.Timeout;
-    const timeout = new Promise<Delivery>(resolve => {
-      limit = setTimeout(() => resolve({ why: UNCERTAIN }), job.until - Date.now());
+    const timeout = new Promise<'timeout'>(resolve => {
+      limit = setTimeout(() => resolve('timeout'), Math.min(GIVE_UP, job.until - Date.now()));
     });
     const result = await Promise.race([deliver(job), timeout])
-      .catch(() => ({ why: UNCERTAIN, retry: true })).finally(() => clearTimeout(limit));
+      .catch(() => ({ why: UNCERTAIN, retry: true })).finally(() => {
+        clearTimeout(limit);
+        clearInterval(renew);
+        active.delete(id);
+      });
     store.transaction(() => {
-      if (get(id)?.state !== 'going') return;
+      const row = get(id);
+      if (row?.owner !== job.owner) return;
       if (result === 'sent') {
-        db.prepare("UPDATE flow_answers SET state = 'sent' WHERE id = ?").run(id);
+        db.prepare("UPDATE flow_answers SET state = 'sent', owner = NULL WHERE id = ?").run(id);
         store.recordAudit({ action: 'flow_answer', targetType: 'thread', targetId: job.thread,
-          summary: 'You answered in Flow.', detail: null });
+          summary: job.summary, detail: null });
+      } else if (result === 'timeout') {
+        back(row, job.uncertain || mayHaveLeft(row) ? UNCERTAIN : NOT_TAKEN);
       } else if (result.retry && Date.now() < job.until) {
         const due = Math.min(job.until, Date.now() + RETRY);
-        db.prepare('UPDATE flow_answers SET due = ?, why = ? WHERE id = ?').run(due, result.why, id);
-        schedule(id, due - Date.now());
-      } else back(id, result.why);
+        db.prepare('UPDATE flow_answers SET due = ?, owner = NULL, why = ? WHERE id = ?').run(due, result.why, id);
+        schedule(id, due - Date.now(), due);
+      } else back(row, result.why);
     });
     if (!stopped) changed();
   }
@@ -206,6 +254,7 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
       const known = get(press.id);
       if (known?.state === 'undone') return { error: 'You took this answer back. Nothing went out.' };
       if (known) return known.press === JSON.stringify(press) ? { taken: true } : { error: 'This press already has a different answer.' };
+      if (!list()) return { error: 'Flow has not read the list yet. Nothing was sent. Try again in a moment.' };
       const place = where(press);
       const problem = check(place, press);
       if (problem || !place) return { error: problem ?? CHANGED };
@@ -215,10 +264,10 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
       if (last && stamp(place) === last.stamp && answerStands(answer(last), now)) return { error: 'You already answered this.' };
       db.prepare(`INSERT INTO flow_answers(id, subject, press, stamp, at, state, due) VALUES (?, ?, ?, ?, ?, 'waiting', ?)`)
         .run(press.id, subject, JSON.stringify(press), stamp(place), now, now + REPLY_UNDO_MS);
-      return { taken: true, added: true };
+      return { taken: true, due: now + REPLY_UNDO_MS };
     });
     if ('error' in result) return { error: result.error! };
-    if (result.added) { schedule(press.id, REPLY_UNDO_MS); changed(); }
+    if (result.due) { schedule(press.id, REPLY_UNDO_MS, result.due); changed(); }
     return { taken: true };
   }
 
@@ -242,21 +291,29 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
     const now = Date.now();
     store.transaction(() => {
       prune(now);
-      for (const row of db.prepare("SELECT * FROM flow_answers WHERE state IN ('waiting', 'going')").all() as Row[]) {
-        if (row.state === 'going') schedule(row.id, row.due - now);
-        else if (now - row.at > REPLY_UNDO_MS + LATE) back(row.id, LATE_WORDS);
+      for (const row of pending.all() as Row[]) {
+        if (row.state === 'going') watch(row);
+        else if (now - row.at > REPLY_UNDO_MS + LATE) back(row, LATE_WORDS);
         else {
           db.prepare('UPDATE flow_answers SET due = ? WHERE id = ?').run(now + REPLY_UNDO_MS, row.id);
-          schedule(row.id, REPLY_UNDO_MS);
+          schedule(row.id, REPLY_UNDO_MS, now + REPLY_UNDO_MS);
         }
       }
     });
+    // Another server may have accepted a press and died without leaving a timer here.
+    sweep = setInterval(() => {
+      try {
+        for (const row of pending.all() as Row[]) watch(row);
+      } catch { /* A busy database gets another look on the next pass. */ }
+    }, 15_000);
+    sweep.unref();
   }
 
   return {
     take, undo, snapshot, resume,
     stop() {
       stopped = true;
+      clearInterval(sweep);
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
     },

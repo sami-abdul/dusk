@@ -95,6 +95,47 @@ describe('an ask for a later day', () => {
     expect([await look(), await look(`${TUESDAY}T23:00:00Z`), await look('2026-12-30T10:00:00Z')]).toEqual([[], [], []]);
   });
 
+  it.each([
+    [on('2026-12-23'), on(TUESDAY), TUESDAY + 'T09:00:00Z'],
+    [null, on(TUESDAY, '08:00'), '2026-12-28T18:00:00Z'],
+  ] as const)('keeps the later alert on a card first seen in Flow with %j', async (early, later, due) => {
+    store.setMeta('alerts_on_its_day_since', '2026-12-20T12:00:00Z');
+    startAgain();
+    ask('a', [early, later], { askCreatedAt: '2026-12-21T12:00:00Z', metadata: { flowQuietUntil: Date.parse(FRIDAY) } });
+    expect(await look()).toEqual([]);
+    expect(await look(new Date(Date.parse(due) - 1).toISOString())).toEqual([]);
+    expect(await look(due)).toHaveLength(1);
+    expect(await look(TUESDAY + 'T12:00:00Z')).toEqual([]);
+  });
+
+  it('still tells of a default time after a snooze and a new question on the same card', async () => {
+    const metadata = { flowQuietUntil: Date.parse(FRIDAY), runId: 'run-1' };
+    const at = TUESDAY + 'T14:00:00.000Z';
+    ask('a', [], { metadata, dueAt: at, defaultDeadlinePkt: 'Tuesday', items: [itemOf(null, { deadlineAt: at })] });
+    expect(await look()).toEqual([]);
+    store.updateCardStatus('a', 'snoozed', { snoozedUntil: '2026-12-28T10:00:00Z' });
+    vi.setSystemTime(new Date('2026-12-28T10:01:00Z'));
+    store.wakeSnoozedCards();
+    expect(await look()).toEqual([]);
+    expect(await look(TUESDAY + 'T09:00:00Z')).toHaveLength(1);
+    ask('a', [null], { metadata: { ...metadata, runId: 'run-2' }, askMessageId: 'message-2' });
+    expect(await look()).toHaveLength(1);
+    expect(await look()).toEqual([]);
+  });
+
+  it('keeps the reminder a person set for a question in the first list', async () => {
+    const item = itemOf(null);
+    const movedAt = '2026-12-26T09:00:00Z';
+    ask('a', [], { items: [item], metadata: { flowQuietUntil: Date.parse(FRIDAY) } });
+    expect(await look()).toEqual([]);
+    store.updateCardMetadata('a', { flowQuietUntil: Date.parse(FRIDAY), answeredDecisions: {
+      askMessageId: 'message-a', items: {}, revisions: { 0: movedAt },
+      moved: { 0: { ...on(TUESDAY), saidBy: 'person', movedAt, itemHash: hashDecisionItem(item) } },
+    } });
+    expect(await look(movedAt)).toEqual([]);
+    expect(await look(TUESDAY + 'T09:00:00Z')).toHaveLength(1);
+  });
+
   describe('from an agent that goes on or is done', () => {
     const [LIST, COLOUR, SIGN_IN] = ['Approve the price list', 'Pick a colour', 'Sign in to the Copper account'];
     const NOON = `${TUESDAY}T12:00:00Z`;

@@ -9,7 +9,7 @@ const history = vi.hoisted(() => ({ state: 'open' }));
 vi.mock('../collectors/t3.js', async importOriginal => ({
   ...await importOriginal<typeof import('../collectors/t3.js')>(),
   checkThreadExclusionStatus: async () => history.state === 'excluded' ? 'excluded' : 'allowed',
-  findOwnT3Message: async () => null,
+  findOwnT3Message: async () => history.state === 'found' ? { live: true, id: 'recovered' } : null,
   runT3Sql: async (_config: unknown, query: string) => ({
     rows: query.includes('AS closed')
       ? history.state === 'deleted' ? [] : [{ closed: history.state === 'archived', waits: history.state === 'approval' }]
@@ -115,6 +115,7 @@ it.each(['archived', 'deleted', 'excluded', 'form', 'approval'])('never sends in
   await post(press);
   await tick(5000);
   expect(outcome()).toMatchObject({ state: 'back', why: expect.any(String), words: press.words });
+  expect(server.store.db.prepare('SELECT 1 FROM dispatched_replies').get()).toBeUndefined();
   expect(send).not.toHaveBeenCalled();
 });
 
@@ -138,4 +139,54 @@ it('does not repeat the command when it may have arrived and never shows raw err
   await tick(125_000);
   expect(send).toHaveBeenCalledTimes(1);
   expect(outcome()).toMatchObject({ state: 'back', why: UNCERTAIN });
+  expect(server.store.db.prepare('SELECT 1 FROM dispatched_replies').get()).toBeDefined();
+});
+
+it('accepts 100 characters in press and Undo IDs and refuses 101', async () => {
+  await start();
+  for (const undo of [false, true]) {
+    expect((await post({ ...press, id: 'x'.repeat(101) }, undo)).statusCode).toBe(400);
+    expect((await post({ ...press, id: 'x'.repeat(100) }, undo)).statusCode).toBe(200);
+  }
+});
+
+it.each(['found', 'named', 'command'])('rechecks the dispatch record after a crash, %s', async mode => {
+  const send = await start();
+  vi.spyOn(server.environments, 'namesReplies').mockReturnValue(mode === 'named');
+  send.mockResolvedValue(lost);
+  await post(press);
+  await tick(5000);
+  expect(send).toHaveBeenCalledTimes(1);
+  // Restore the point where postNote has written the transport IDs but Dusk has not heard back.
+  server.store.db.prepare("UPDATE flow_answers SET why = NULL, due = until WHERE id = ?").run(press.id);
+  await server.restart();
+  await server.app.ready();
+  if (!server.sync.flow?.health) await new Promise<void>(resolve => {
+    const off = server.sync.subscribe(() => { if (server.sync.flow?.health) { off(); resolve(); } });
+  });
+  history.state = mode;
+  vi.spyOn(server.environments, 'namesReplies').mockReturnValue(true);
+  vi.spyOn(server.environments, 'hangs').mockResolvedValue(false);
+  const retry = vi.spyOn(server.environments, 'localReply').mockResolvedValue(sent);
+  await tick(3000);
+  if (mode === 'command') {
+    expect(outcome().state).toBe('going');
+    await tick(117_000);
+    expect(outcome()).toMatchObject({ state: 'back', why: UNCERTAIN });
+  } else {
+    expect(outcome().state).toBe('sent');
+    expect(server.store.listRecentAudit().filter(a => a.action === 'flow_answer')).toHaveLength(1);
+  }
+  if (mode === 'named') expect(retry.mock.calls).toEqual(send.mock.calls);
+  else expect(retry).not.toHaveBeenCalled();
+});
+
+it('keeps a command record after an unexpected failure in the transport', async () => {
+  const send = await start();
+  send.mockRejectedValue(new Error('Connection closed'));
+  await post(press);
+  await tick(125_000);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(outcome()).toMatchObject({ state: 'back', why: UNCERTAIN });
+  expect(server.store.db.prepare('SELECT 1 FROM dispatched_replies').get()).toBeDefined();
 });
