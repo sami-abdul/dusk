@@ -9,9 +9,9 @@ import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js
 import { socketOptions } from './address.js';
 import { authorization, requestJson, socketUrl, type Target } from './transport.js';
 import {
-  AuthError, HostError, UnknownMethod, UnknownOutcome, actionItem, approvalItem, dispatchPayload, ending, failure, followed, message, messageStep, newThreadSettings, notGiven,
-  project, projection, provider, questionItem, run, runtimeRequest, sequence, shellThread, signInItem, threadEntry, threadFind, threadId, threadPart, type AuthSession,
-  type Dispatch, type Ending, type NewThreadSettings, type RequestAnswer, type ShellThread, type SignIn, type StreamEvent, type ThreadFind, type ThreadPart,
+  AuthError, HostError, UnknownOutcome, actionItem, approvalItem, dispatchPayload, ending, failure, followed, message, messageStep, newThreadSettings, notGiven,
+  project, projection, provider, questionItem, run, runtimeRequest, sequence, shellThread, signInItem, threadId, threadPart, type AuthSession,
+  type Dispatch, type Ending, type NewThreadSettings, type RequestAnswer, type ShellThread, type SignIn, type StreamEvent, type ThreadPart,
 } from './types.js';
 
 interface Options {
@@ -196,8 +196,6 @@ export class RpcClient {
   sentLimits: readonly T3ProviderLimits[] = [];
   /** The server refused `peerLinks.list` on this socket, so only names are asked for. */
   private linkListRefused = false;
-  /** The server has no `orchestration.searchThread`. It is asked for once on a socket, not once for each card. */
-  private hasNoSearch = false;
   /** When T3 last said something of its threads. What it says of its settings and plans does not count, nor an answer to a heartbeat. */
   spokeAt = -Infinity;
   /** A number of its own for each connection. */
@@ -250,7 +248,7 @@ export class RpcClient {
     this.forgetReads();
     this.unopened.clear();
     this.resting.clear();
-    this.linkListRefused = this.hasNoSearch = false;
+    this.linkListRefused = false;
     for (const pending of this.requests.values()) pending.reject(offline());
     this.requests.clear();
   }
@@ -351,7 +349,6 @@ export class RpcClient {
       if (request) {
         this.requests.delete(id);
         if (frame.exit?._tag === 'Success') request.resolve(frame.exit.value);
-        else if (JSON.stringify(frame.exit?.cause ?? null).includes('Unknown request tag')) request.reject(new UnknownMethod());
         else request.reject(new HostError('T3 refused the request.', 502, reasonIn(frame.exit?.cause)));
       } else if (this.streams.delete(id)) {
         const watch = [...this.watching].find(([, requestId]) => requestId === id);
@@ -817,10 +814,10 @@ export class RpcClient {
   }
 
   /** The newest messages of a thread, with no gap between them. `timeline` has older ones too, but not all of them. */
-  async newest(id: string) {
+  async newest(id: string, ms?: number) {
     return projection.parse(await this.call('orchestration.getThreadProjection', {
       threadId: threadId.parse(id), fields: ['messages', 'runtimeRequests', 'runs'], omitCheckpointFiles: true,
-    }, { waits: SLOW_WAITS }));
+    }, ms === undefined ? { waits: SLOW_WAITS } : { ms }));
   }
 
   /** The part of a thread before the place `cursor` names, or with `null` its newest part, within `ms`. */
@@ -836,24 +833,6 @@ export class RpcClient {
     const part = threadPart.safeParse(answer?.data).data;
     if (!part) throw notGiven();
     return part;
-  }
-
-  /** The places of some words in a whole thread, the oldest first. Fails with `UnknownMethod` on a T3 that cannot search one. */
-  async find(id: string, query: string, at: { index: number } | { start: { entryId: string; occurrence: number } }): Promise<ThreadFind> {
-    if (this.hasNoSearch) throw new UnknownMethod();
-    try {
-      return threadFind.parse(await this.call('orchestration.searchThread', { threadId: threadId.parse(id), query, ...at }, { waits: SLOW_WAITS }));
-    } catch (error) {
-      if (error instanceof UnknownMethod) this.hasNoSearch = true;
-      throw error;
-    }
-  }
-
-  /** One message of a thread, as the part that it is. */
-  async said(id: string, messageId: string): Promise<ThreadPart> {
-    // T3 names the entry of what a plan's program wrote in another way.
-    const itemId = messageId.startsWith('message:provider:') ? messageId.replace('message:', 'turn-item:') : 'turn-item:message:' + encodeURIComponent(messageId);
-    return threadEntry.parse(await this.call('orchestration.getTurnItem', { threadId: threadId.parse(id), itemId }, { waits: SLOW_WAITS }));
   }
 
   /**

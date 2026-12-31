@@ -15,7 +15,7 @@ import type { RuntimeConfig } from '../types.js';
 import { routeKindOf, usableTargets } from './address.js';
 import { approvalNow, isStepBefore, linkOfRawItem, matchesSibling } from './approvals.js';
 import { inOrder } from './asks.js';
-import { Conversation, partLines } from './conversation.js';
+import { Conversation } from './conversation.js';
 import { launchOf, pickedPlan, planFor, setupOf, whyNotStarted, type NewThread } from './new-thread.js';
 import { RouteManager } from './route-manager.js';
 import type { T3ProviderLimits } from './provider-limits.js';
@@ -881,14 +881,14 @@ export class T3HostAdapter {
   }
 
   /** What T3 says of one thread, each time as it is now. */
-  reader(id: string) {
+  reader(id: string, newestMs?: number) {
     const client = () => {
       if (!this.client?.ready || !this.connected) throw offline();
       return this.client;
     };
     return {
       newest: async () => {
-        const live = await client().newest(id);
+        const live = await client().newest(id, newestMs);
         const { thread } = live;
         // The old copy of a thread that moved to another machine takes no reply, but can still be read.
         if (thread?.id !== id || thread.deletedAt || !replyEligible(this.config, { ...thread, handoff: null })) {
@@ -897,11 +897,6 @@ export class T3HostAdapter {
         return live;
       },
       part: async (cursor: string | null, ms?: number) => client().part(id, cursor, ms),
-      find: async (query: string, at: Parameters<RpcClient['find']>[2]) => client().find(id, query, at),
-      said: async (messageId: string) => {
-        const part = await client().said(id, messageId);
-        return partLines(part)[0] ?? (part.entries.length ? 'gone' as const : null);
-      },
     };
   }
 
