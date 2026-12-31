@@ -5,7 +5,7 @@ import type { FlowPoint } from '@dusk/shared';
 import { placeList, questionOf } from '@dusk/shared/flow';
 import { flowShop } from '../../../../../packages/shared/src/__tests__/fixtures/flow-shop';
 import { installSessionStorage } from '@/components/composer/__tests__/card-harness';
-import { fieldOf, noteNow, writeNote } from '@/lib/flow-sending';
+import { fieldOf, noteNow, useNotes, writeNote } from '@/lib/flow-sending';
 import { useKept, type Kept } from '../FlowCard';
 
 const NOW = Date.parse('2027-03-02T10:00:00Z');
@@ -22,12 +22,14 @@ const late = listWith(({ ask: _, ...point }) => ({ ...point, why: { reason: 'Wai
 const RED = `entry:${ID}?Tests%20are%20red`;
 let root: Root;
 let kept: Kept | null;
+let notes: ReturnType<typeof useNotes>;
 function Card({ list, chosen }: { list: ReturnType<typeof listWith>; chosen: string | null }) {
   kept = useKept(chosen, chosen === null ? undefined : list.entries.get(chosen), list);
+  notes = useNotes(`entry:${ID}`);
   return null;
 }
 const show = (list = listWith(), chosen: string | null = ID) => act(async () => root.render(<Card list={list} chosen={chosen} />));
-const type = (key: string, words: string) => act(async () => writeNote(key, words));
+const type = (key: string, words: string, entry?: string) => act(async () => writeNote(key, words, entry));
 const asks = () => (kept ? questionOf(kept.entry, kept.list)?.question : undefined);
 
 beforeEach(() => {
@@ -96,12 +98,23 @@ describe('the question of an open card', () => {
     expect(kept!.held).toBeNull();
   });
 
-  it('hands the words on when the card closes', async () => {
+  it('leaves the words with the old question when the card closes, and shows them beside the new one', async () => {
     await show();
-    await type('ask:ask-12?', 'Send a copy.');
+    await type('ask:ask-12?', 'Send a copy.', ID);
     const next = other('ask-50', 'Who gets the bill?');
     await show(next);
     await show(next, null);
-    expect([noteNow('ask:ask-12?'), noteNow('ask:ask-50?')]).toEqual(['', 'Send a copy.']);
+    expect([noteNow('ask:ask-12?'), noteNow('ask:ask-50?')]).toEqual(['Send a copy.', '']);
+    expect(notes).toEqual([{ field: 'ask:ask-12?', note: 'Send a copy.' }]);
+  });
+
+  it('is the same when only the thread behind the name is another one', async () => {
+    const [before, after] = ['one', 'two'].map((id) => placeList({ ...flowShop(NOW), threads: [{ name: 'lead', id }] }));
+    await show(before);
+    await type('ask:ask-12?', 'Send');
+    await show(after);
+    expect(kept!.held).toBeNull();
+    await show(placeList({ ...flowShop(NOW), threads: [] }));
+    expect(kept!.held).toBe('changed');
   });
 });

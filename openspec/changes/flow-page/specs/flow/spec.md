@@ -71,6 +71,10 @@ A press on an answer SHALL send it together with what is typed in the field, exa
 - **WHEN** Undo gets its answer after two seconds, after the person pressed anything else, or on another load of the page
 - **THEN** the page stays where it is, and a notice says that the answer was taken back and offers to open the question
 
+#### Scenario: Undo that was cut off
+- **WHEN** the page closes before its Undo had an answer, and the server still shows the answer
+- **THEN** the next page asks for it again within two seconds
+
 #### Scenario: Undo too late
 - **WHEN** the server no longer holds the answer back
 - **THEN** the notice with Undo goes away, also under a resting pointer
@@ -101,7 +105,7 @@ A press on an answer SHALL send it together with what is typed in the field, exa
 
 #### Scenario: Words for another question
 - **WHEN** an entry asks something else than when the words for it were written
-- **THEN** they stand beside the question, and its field stays as it is
+- **THEN** they stand beside the question, and its field stays as it is, also when the card closed while a line said that the question has changed
 
 #### Scenario: Answer from yesterday
 - **WHEN** a question is still in the list a day after its answer

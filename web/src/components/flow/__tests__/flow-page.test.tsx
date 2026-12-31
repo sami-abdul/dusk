@@ -155,6 +155,10 @@ describe('the card', () => {
     const said = words(render(<LostCard keys={[...answers.keys()]} find={(key) => list.asks.get(key.slice(4))} answers={answers} phone={false} onShow={none} onClose={none} />));
     expect(said).toContain('ask-99 is not in the list any more Your answer did not get through. Nothing went out. Both “Send Dana Reyes a copy.”');
     expect(said).toContain('A return is paid back in one day Your answer did not get through. Nothing went out. The shop Open the question');
+    // Answered again from there
+    const since = words(render(<LostCard keys={['ask:ask-14']} find={(key) => list.asks.get(key.slice(4))} answers={new Map([['ask:ask-14', back({ ask: 'ask-14', answer: 'The buyer', state: 'waiting' })]])} phone={false} onShow={none} onClose={none} />));
+    expect(since).toContain('You have answered it since. The buyer');
+    expect(since).not.toContain('Nothing was sent');
   });
 
   it.each([
@@ -170,6 +174,10 @@ describe('the card', () => {
     expect(html).toMatch(/<textarea[^>]*><\/textarea>/);
     // The same for words that a refusal brought back, which no answer of the server shows
     expect(words(card(entry))).toContain('You wrote this for what stood here before. “Ask Dana Reyes.” Delete');
+    // And for words that were typed for a question of an agent that is gone
+    writeNote(field, '');
+    writeNote('ask:ask-98?', 'Ask Harbour Lane.', entry.id);
+    expect(words(card(entry))).toContain('You wrote this for what stood here before. “Ask Harbour Lane.” Delete');
   });
 
   it('offers the standard question of its reason, and words of the person for anything else', () => {

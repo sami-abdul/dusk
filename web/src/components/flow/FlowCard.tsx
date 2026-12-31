@@ -33,10 +33,10 @@ const nothing = () => undefined;
 const fieldAt = ({ id, ask, why }: Entry): string => fieldOf(ask ? { ask: ask.id } : { entry: id, reason: why?.reason });
 
 /** What is typed for a question, in every window, and how it goes out. */
-function useFlowReply(field: string, send: (answer?: string) => boolean): ComposerReply {
+function useFlowReply(field: string, entry: string, send: (answer?: string) => boolean): ComposerReply {
   const note = useDraftNote(field);
   return {
-    place: flowCardId(field), note, setNote: (words) => writeNote(field, words), hasNote: note.trim() !== '', open: true, maxChars: REPLY_MAX_CHARS, submit: () => send(),
+    place: flowCardId(field), note, setNote: (words) => writeNote(field, words, entry), hasNote: note.trim() !== '', open: true, maxChars: REPLY_MAX_CHARS, submit: () => send(),
     files: [], uploads: {}, setFiles: nothing, addFiles: nothing, retryUpload: nothing, askChangedLine: null, lane: null, setLane: nothing, history: [],
   };
 }
@@ -52,7 +52,7 @@ const cardOf = (entry: Entry): InboxCard => ({
 /** What somebody who types there has read, and who gets it. */
 function readIn(entry: Entry, list: PlacedList): string {
   const asks = questionOf(entry, list);
-  return JSON.stringify([fieldAt(entry), asks?.question, asks?.advice, asks?.answers, threadOf(entry, list)?.id]);
+  return JSON.stringify([fieldAt(entry), asks?.question, asks?.advice, asks?.answers, threadOf(entry, list)?.name]);
 }
 
 export interface Kept {
@@ -75,19 +75,15 @@ export function useKept(key: string | null, found: Entry | undefined, list: Plac
   const has = typed || speaks;
   const held = !last ? null : !found ? (has || last.isGone ? 'gone' : null) : has && readIn(last.entry, last.list) !== readIn(found, list) ? 'changed' : null;
   const shown = held ? last : found ? { entry: found, list } : null;
-  /** The words go with the person to what is asked there now. */
-  const carry = held === 'changed' ? () => moveNote(place!, fieldAt(found!)) : null;
-  const leave = useRef(carry);
   useEffect(() => {
     before.current = key !== null && shown ? { key, entry: shown.entry, list: shown.list, isGone: held === 'gone' } : null;
-    leave.current = carry;
   });
-  useEffect(() => () => leave.current?.(), [key]);
   if (key === null || !shown) return null;
   const showNow = () => {
     if (!found) return;
     before.current = { key, entry: found, list, isGone: false };
-    carry?.();
+    // The person sees them there before anything goes out
+    if (held === 'changed') moveNote(place!, fieldAt(found), found.id);
     draw((count) => count + 1);
   };
   return { entry: shown.entry, list: shown.list, held, showNow };
@@ -117,8 +113,8 @@ const CameBack = ({ answer, words = answer.words, isBefore }: { answer: FlowAnsw
 );
 
 /** What somebody answered or wrote for what this entry asked before. It stands beside the question, and never in its field. */
-function Before({ entry, field, answer }: { entry: Entry; field: string; answer: FlowAnswer | undefined }) {
-  const notes = useNotes(`entry:${entry.id}`).filter((one) => one.field !== field);
+function Before({ entry, field, list, answer }: { entry: Entry; field: string; list: PlacedList; answer: FlowAnswer | undefined }) {
+  const notes = useNotes(`entry:${entry.id}`).filter((one) => one.field !== field && ![...list.asks.values()].some((other) => fieldAt(other) === one.field));
   const from = answer?.state === 'back' && fieldOf(answer) !== field ? fieldOf(answer) : null;
   return (
     <>
@@ -140,7 +136,7 @@ function LostAnswer({ of, entry, answer, onShow }: { of: string; entry: Entry | 
   return (
     <section data-flow-lost={of}>
       <h3>{entry ? plainWords(titleOf(entry).slice(0, 400)) : `${of.slice(of.indexOf(':') + 1)} is not in the list any more`}</h3>
-      <div className="mt-1.5">{answer?.state === 'back' ? <CameBack answer={answer} words={note || answer.words} /> : note ? <div className="flow-notice"><b>You typed this for it.</b><Given words={note} /></div> : <p>Nothing was sent.</p>}</div>
+      <div className="mt-1.5">{answer?.state === 'back' ? <CameBack answer={answer} words={note || answer.words} /> : answer ? <div className="flow-notice"><b>You have answered it since.</b><Given {...answer} /></div> : note ? <div className="flow-notice"><b>You typed this for it.</b><Given words={note} /></div> : <p>Nothing was sent.</p>}</div>
       {entry && <Button type="button" size="compact" variant="secondary" onClick={() => onShow(entry)}>Open the question</Button>}
     </section>
   );
@@ -261,11 +257,11 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
     }
     if (label === undefined && !words) return false;
     const reason = entry.why?.reason;
-    sendAnswer({ ...(entry.ask ? { ask: entry.ask.id } : { entry: entry.id, ...(reason && { reason }) }), ...(label !== undefined && { answer: label }), ...(words && { words }) });
+    sendAnswer({ ...(entry.ask ? { ask: entry.ask.id } : { entry: entry.id, ...(reason && { reason }) }), ...(label !== undefined && { answer: label }), ...(words && { words }) }, entry.id);
     onAnswered();
     return true;
   };
-  const reply = useFlowReply(field, send);
+  const reply = useFlowReply(field, entry.id, send);
   // Without its field the next letters would be keys of the page
   const hasField = thread !== null && (isOpen || isGone || reply.note !== '');
 
@@ -301,7 +297,7 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
         <div role="region" aria-label="The question and what is known of it" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-3 pt-3 pb-4">
           <div className="mx-auto w-full max-w-[820px]">
             {answer?.state === 'back' && fieldOf(answer) === field && <CameBack answer={answer} />}
-            {!isWholeAsk(entry) && <Before entry={entry} field={field} answer={entry.ask ? answerOf({ ...entry, ask: undefined }) : answer} />}
+            {!isWholeAsk(entry) && <Before entry={entry} field={field} list={newest} answer={entry.ask ? answerOf({ ...entry, ask: undefined }) : answer} />}
             {answer && !stands && answer.state !== 'back' && (
               <div className="flow-notice" title={fullMoment(answer.at)}>
                 <b>You answered this {daysAgo(answer.at, nowMs)}.</b> It is still in the list.

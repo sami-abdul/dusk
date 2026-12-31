@@ -224,7 +224,8 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
     onCover?.(covers);
     return () => onCover?.(false);
   }, [covers, onCover]);
-  useBackLayer(BACK.detail, covers, close);
+  // Under a question that was opened from the answers that came back those still lie
+  useBackLayer(BACK.detail, covers, () => { close(); return !(chosen && lost); });
   // Escape closes the card, and the keyboard is on its row again. In a field it is for the field
   useEffect(() => {
     if (!chosen && !lost) return;

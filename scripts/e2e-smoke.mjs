@@ -2699,21 +2699,39 @@ async function main() {
 
         // Nobody presses Undo, and the server finds that the question is gone. Its state brings the answer back
         await bring();
+        await openStuck('stock');
+        await cdp.click(row('stock-8'), 'a point with a standard question');
+        await until(`Boolean(document.querySelector('[data-flow-card="stock-8"]'))`, 'its card');
+        await answer('Repair and test again');
         await openStuck('accounts');
-        await cdp.click(row('accounts-3'), 'a point with a standard question');
+        await cdp.click(row('accounts-3'), 'another one');
         await until(`Boolean(document.querySelector(${q(field)}))`, 'its field');
         await focusOn(field);
         await cdp.send('Input.insertText', { text: 'Keep the invoices of Northwind.' });
         await answer('Leave it for now');
-        await bring(withPoint('accounts-3', () => null));
+        await bring((list) => ({ ...list, points: list.points.filter(({ id }) => !['accounts-3', 'stock-8'].includes(id)) }));
         const openIt = `[...document.querySelectorAll('button')].some((one) => one.innerText.trim() === 'Open')`;
         for (let i = 0; i < 200 && !(await js(openIt)); i += 1) await sleep(50);
         check(await js(`document.body.innerText.includes('Your answer did not get through')`), 'a notice says that it did not get through');
+        const came = async () => (await js(`fetch('/api/snapshot').then((r) => r.json()).then(({ flow }) => flow.answers.filter(({ state }) => state === 'back').length)`));
+        for (let i = 0; i < 200 && (await came()) < 2; i += 1) await sleep(50);
+        // Another browser that opens Dusk days later hears of both in one notice
+        await cdp.setViewport({ width: 390, height: 844, mobile: true });
+        await browser.navigate(`${shop.baseUrl}/api/health`);
+        await js(`localStorage.removeItem('ci.flow.told')`);
+        await browser.navigate(`${shop.baseUrl}/?view=flow`);
+        await until(`document.body.innerText.includes('2 of your answers did not get through')`, 'one notice for both');
         await cdp.clickText('Open');
         await until(`document.querySelector('[data-flow-lost="entry:accounts-3"]')?.innerText.includes('Keep the invoices of Northwind.')`, 'and leads to the words');
-        check((await text('[data-flow-lost]')).includes('Leave it for now'), 'with the answer');
+        check((await text('[data-flow-lost="entry:accounts-3"]')).includes('Leave it for now'), 'with the answer');
         equal(shop.sentMessages().filter(({ text }) => text.includes('Northwind')).length, 0, 'nothing went out');
-        await cdp.press('Escape');
+        await bring();
+        await cdp.click('[data-flow-lost="entry:accounts-3"] button', 'the question, which is in the list again');
+        await until(`document.querySelector('[data-flow-card="accounts-3"]') && ${boxHas('Keep the invoices of Northwind.')}`, 'it has the words in its field');
+        await js(`(history.back(), true)`);
+        await until(`Boolean(document.querySelector('[data-flow-lost="entry:accounts-3"]'))`, 'Back leads to the answers that came back');
+        await js(`(history.back(), true)`);
+        await until(`!document.querySelector('[data-flow-card]') && Boolean(document.querySelector('[data-flow-page]'))`, 'and then to the page');
       });
 
       await section('words for one question of Flow never go out with an answer to the next', async () => {

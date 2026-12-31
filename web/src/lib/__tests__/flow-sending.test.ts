@@ -252,6 +252,39 @@ describe('an answer whose window closed', () => {
     expect(undone()).toHaveLength(1);
   });
 
+  it('goes back when its Undo was cut off, also while the server shows the answer', async () => {
+    onUndo = () => new Promise(() => undefined);
+    const closed = await loadWindow();
+    closed.sendAnswer(press);
+    await later(100);
+    const { id } = answersSent()[0].body;
+    void closed.takeBack(id);
+    vi.clearAllTimers();
+    onUndo = says(200, { fate: 'undone' });
+    const page = await loadWindow();
+    page.hears(kept(id, 'waiting'));
+    // In time, before the five seconds are over
+    await later(2100);
+    expect(undone()).toHaveLength(2);
+    expect(page.box()).toBe(press.words);
+    page.hears();
+    await later(60_000);
+    expect(undone()).toHaveLength(2);
+  });
+
+  it('says nothing of a press that arrived, also once its question is over', async () => {
+    onAnswer = () => new Promise(() => undefined);
+    (await loadWindow()).sendAnswer(press);
+    vi.clearAllTimers();
+    toast.success.mockClear();
+    const page = await loadWindow();
+    page.hears(kept(answersSent()[0].body.id, 'sent'));
+    page.hears();
+    await later(60_000);
+    expect(undone()).toEqual([]);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it('is left alone when the server has it', async () => {
     onAnswer = () => new Promise(() => undefined);
     (await loadWindow()).sendAnswer(press);
@@ -322,6 +355,16 @@ describe('an answer that did not get through', () => {
     expect(page.box()).toBe('');
     expect(toast.error).toHaveBeenCalledTimes(2);
     expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it('takes the notice of each away when several come back at once', async () => {
+    const page = await loadWindow();
+    for (const each of ['ask-1', 'ask-2']) page.sendAnswer({ ...press, ask: each });
+    await later(100);
+    const ids = answersSent().map(({ body }) => body.id);
+    page.hears(...ids.map((id, at) => kept(id, 'back', { ask: `ask-${at + 1}` })));
+    expect(toast.dismiss.mock.calls).toEqual(ids.map((id) => [`flow:${id}`]));
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('2 of your answers did not get through', expect.anything());
   });
 
   it('is not looked for when it went out and its question is over', async () => {
