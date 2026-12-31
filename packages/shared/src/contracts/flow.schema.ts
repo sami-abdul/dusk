@@ -54,7 +54,7 @@ const press = z.object({
   id: text, ask: text.optional(), entry: text.optional(), answer: text.optional(), words: text.optional(),
 });
 
-export const flowAnswerRequestSchema = press.extend({ reason: text.optional() }).refine((row) =>
+export const flowAnswerRequestSchema = press.extend({ id: text.max(100), reason: text.optional() }).refine((row) =>
   !!row.ask !== !!row.entry && !!(row.answer?.trim() || row.words?.trim())) satisfies z.ZodType<FlowAnswerRequest>;
 
 export const flowAnswerSchema = press.extend({

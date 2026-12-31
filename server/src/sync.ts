@@ -160,6 +160,7 @@ const DAY_WAITS_MS = 60_000;
 
 export class SyncEngine {
   flow?: FlowFile;
+  flowAnswers?: () => NonNullable<DashboardSnapshot['flow']>['answers'];
   /** Adds paired machines' threads to a snapshot. It leaves out the same groups the snapshot did. */
   environmentFeed?: (base: DashboardSnapshot, hiddenGroups: ReadonlySet<string>) => DashboardSnapshot;
   /** Joins each card that no thread waits behind with the agent that works on it. */
@@ -2582,6 +2583,7 @@ export class SyncEngine {
     // This information lives only on the page. Stored checks can raise alerts and make cards.
     if (this.flow?.health) health.push(this.flow.health);
     const flow = this.flow?.state;
+    if (flow && this.flowAnswers) flow.answers = this.flowAnswers();
     const t3 = this.environmentHealth?.();
     const unconnected = t3?.state === 'absent' ? this.unconnected?.() : null;
     const subscriptions = this.store.listSubscriptions();

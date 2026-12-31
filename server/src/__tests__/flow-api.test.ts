@@ -17,16 +17,27 @@ let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-api-')); });
 afterEach(async () => {
   for (const server of servers.splice(0)) await server.close();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+function firstRead(server: AccountsBench) {
+  if (server.sync.flow?.health) return;
+  return new Promise<void>(resolve => {
+    const off = server.sync.subscribe(() => {
+      if (server.sync.flow?.health) { off(); resolve(); }
+    });
+  });
+}
+
 async function start(flowFile?: string) {
   const server = await accountsBench({ configOverride: { flowFile, apiToken: 'test-only-token' } });
   servers.push(server);
   await server.app.ready();
+  if (flowFile) await firstRead(server);
   return server;
 }
 
@@ -55,6 +66,8 @@ it('does nothing without a setting and does not share a configured server’s li
   expect(JSON.stringify(snapshot)).not.toContain('Postage');
   expect(snapshot.health).toContainEqual(expect.objectContaining({ name: 'Flow', state: 'ok' }));
   await one.restart();
+  await one.app.ready();
+  await firstRead(one);
   expect((await one.app.inject({ url: '/api/flow', headers })).json().rev).toBe(reading.rev);
 });
 
@@ -86,4 +99,26 @@ it('reports a missing file quietly, then announces a reading, a new date and a n
     { made: later, rev: (seen[0] as { rev: string }).rev, answers: [] },
     { made: later, rev, answers: [] },
   ]);
+});
+
+it('starts and answers while the first read never returns', async () => {
+  const file = path.join(dir, 'flow.json');
+  fs.writeFileSync(file, JSON.stringify(list));
+  const handle = await fs.promises.open(file);
+  const began = Promise.withResolvers<void>();
+  vi.spyOn(handle, 'read').mockImplementation(() => { began.resolve(); return new Promise(() => {}); });
+  const server = await accountsBench({ configOverride: { flowFile: file }, flowOpen: async () => handle });
+  servers.push(server);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await server.app.ready();
+    await began.promise;
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect((await server.app.inject('/api/flow')).statusCode).toBe(404);
+    expect((await server.app.inject('/api/snapshot')).json().health).toContainEqual(
+      expect.objectContaining({ id: 'flow', summary: expect.stringContaining('not answering') }));
+  } finally {
+    vi.useRealTimers();
+    await handle.close();
+  }
 });
