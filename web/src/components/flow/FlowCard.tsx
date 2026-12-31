@@ -12,7 +12,7 @@ import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useSettled } from '@/hooks/useSettled';
 import { fullMoment, startOf } from '@/lib/comms-words';
 import { useWordsToCome } from '@/lib/dictation';
-import { fieldOf, flowCardId, forget, moveNote, noteNow, placeOfField, sendAnswer, takeBack, useDraftNote, useIsTyped, useNotesOn, writeNote } from '@/lib/flow-sending';
+import { fieldOf, flowCardId, forget, moveNote, noteNow, placeOfField, sendAnswer, takeBack, useDraftNote, useIsTyped, useNotesOn, watchBox, writeNote } from '@/lib/flow-sending';
 import { isTypingTarget } from '@/lib/key-scope';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { cn } from '@/lib/utils';
@@ -107,13 +107,17 @@ const Given = ({ answer, words }: Pick<FlowAnswer, 'answer' | 'words'>) => (
   </>
 );
 
-/** An answer that came back. `words` are those in the field by now, with what was typed since. */
-const CameBack = ({ answer, words = answer.words, isBefore }: { answer: FlowAnswer; words?: string; isBefore?: boolean }) => (
-  <div role="status" className="flow-notice" data-bad={answer.unsure ? undefined : ''}>
-    <b>{answer.unsure ? 'Not sure it arrived.' : 'Your answer did not get through.'}</b> {answer.why}{isBefore && ' It was for what stood here before.'}
-    <Given answer={answer.answer} words={words} />
-  </div>
-);
+/** An answer that came back. `words` are those in the field by now, with what was typed since. `covered`: another card lies over it. */
+function CameBack({ answer, words = answer.words, isBefore, covered = false }: { answer: FlowAnswer; words?: string; isBefore?: boolean; covered?: boolean }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => (covered ? undefined : watchBox(answer.id, box.current!)), [answer.id, covered]);
+  return (
+    <div ref={box} role="status" className="flow-notice" data-bad={answer.unsure ? undefined : ''}>
+      <b>{answer.unsure ? 'Not sure it arrived.' : 'Your answer did not get through.'}</b> {answer.why}{isBefore && ' It was for what stood here before.'}
+      <Given answer={answer.answer} words={words} />
+    </div>
+  );
+}
 
 /** All of a title of which the head of the card shows the start. */
 export const InFull = ({ text }: { text: string }) => (
@@ -132,12 +136,12 @@ const DeleteHere = ({ onClick }: { onClick: () => void }) => (
 );
 
 /** What somebody answered or wrote for what this entry asked before. It stands beside the question, and never in its field. */
-function Before({ entry, field, list, answer }: { entry: Entry; field: string; list: PlacedList; answer: FlowAnswer | undefined }) {
+function Before({ entry, field, list, answer, covered }: { entry: Entry; field: string; list: PlacedList; answer: FlowAnswer | undefined; covered: boolean }) {
   const notes = useNotesOn(entry.id).filter((one) => one.field !== field && ![...list.asks.values()].some((other) => fieldAt(other) === one.field));
   const from = answer?.state === 'back' && fieldOf(answer) !== field ? fieldOf(answer) : null;
   return (
     <>
-      {from !== null && <CameBack answer={answer!} words={notes.find((one) => one.field === from)?.note} isBefore />}
+      {from !== null && <CameBack answer={answer!} words={notes.find((one) => one.field === from)?.note} isBefore covered={covered} />}
       {notes.filter((one) => one.field !== from).map((one) => (
         <div key={one.field} className="flow-notice">
           <b>You wrote this for what stood here before.</b>
@@ -375,8 +379,8 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
                 <Button type="button" size="compact" variant="secondary" loading={reading.loading} onClick={reading.again}>Try again</Button>
               </div>
             )}
-            {answer?.state === 'back' && fieldOf(answer) === field && <CameBack answer={answer} />}
-            {!isWholeAsk(entry) && <Before entry={entry} field={field} list={newest} answer={entry.ask ? answerOf({ ...entry, ask: undefined }) : answer} />}
+            {answer?.state === 'back' && fieldOf(answer) === field && <CameBack answer={answer} covered={seen !== null} />}
+            {!isWholeAsk(entry) && <Before entry={entry} field={field} list={newest} answer={entry.ask ? answerOf({ ...entry, ask: undefined }) : answer} covered={seen !== null} />}
             {answer && !stands && answer.state !== 'back' && (
               <div className="flow-notice" title={fullMoment(answer.at)}>
                 <b>You answered this {daysAgo(answer.at, nowMs)}.</b> It is still in the list.

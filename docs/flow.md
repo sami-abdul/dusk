@@ -4,7 +4,13 @@ Flow shows what your program plans to do, how far each point has come and which 
 
 ## Write the file
 
-On the computer that runs Dusk, look for [`~/.config/command-inbox/workspaces.json`](settings.md). If it does not exist yet, create it with these contents.
+On the computer that runs Dusk, look for [`~/.config/command-inbox/workspaces.json`](settings.md). After a fresh install the file and its folder may not exist yet. This makes the folder and leaves one that exists as it is.
+
+```sh
+mkdir -p ~/.config/command-inbox
+```
+
+If the file does not exist yet, create it with these contents.
 
 ```json
 { "flowFile": "~/plans/flow.json" }

@@ -150,6 +150,11 @@ const busy = new Set<string>();
 const gone = new Set<string>();
 /** Those whose notice offers Undo. */
 const offered = new Set<string>();
+/** The boxes in this window about answers that came back, and whether each is in sight. Null until the browser has said so. */
+const boxes = new Map<string, boolean | null>();
+const isInBox = (id: string): boolean => boxes.get(id) ?? boxes.has(id);
+/** What the notice about several answers is about. */
+let several: readonly FlowAnswer[] = [];
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const noteOf = (id: string) => ({ id: `flow:${id}`, description: undefined, action: undefined, duration: LONG_MS });
 const openAction = (...fields: string[]) => ({ label: 'Open', onAction: () => openQuestions(fields) });
@@ -281,9 +286,38 @@ export function saysOf(back: readonly FlowAnswer[]): { says: string; more?: stri
 function tell(back: readonly FlowAnswer[]): void {
   const [first] = back;
   const { says, more } = saysOf(back);
+  several = back.length === 1 ? [] : back;
   const note = { ...noteOf(back.length === 1 ? first.id : 'back'), description: back.length === 1 ? first.why : more ?? 'Open them to see what you answered.', action: openAction(...back.map(fieldOf)) };
   if (back.every((one) => one.unsure)) toast.warning(says, note);
   else toast.error(says, note);
+}
+
+/** The box about this answer says all that its notice does, and a narrow window has the notice right on top of it. */
+function hush(id: string): void {
+  toast.dismiss(noteOf(id).id);
+  const all = noteOf('back').id;
+  if (!several.some((one) => one.id === id) || !toast.toasts().some((one) => one.id === all)) return;
+  const rest = several.filter((one) => !isInBox(one.id));
+  if (rest.length < 2) toast.dismiss(all);
+  if (rest.length > 0) tell(rest);
+}
+/** While the box about an answer that came back is in sight, this window has no notice about it. Returns how to stop. */
+export function watchBox(id: string, box: Element): () => void {
+  const sees = (now: boolean | null) => {
+    // Somebody had it before them, so no notice comes after it
+    if (boxes.get(id) && !document.hidden) once('told', id);
+    if (now === null) boxes.delete(id);
+    else boxes.set(id, now);
+    if (now) hush(id);
+    else if (now === false) look();
+  };
+  boxes.set(id, null);
+  const observer = new IntersectionObserver((entries) => sees(entries[entries.length - 1].isIntersecting));
+  observer.observe(box);
+  return () => {
+    observer.disconnect();
+    sees(null);
+  };
 }
 
 /** When this browser did it, by the ID of the answer. */
@@ -323,8 +357,8 @@ function look(): void {
     if (answer.state !== 'waiting' && offered.delete(answer.id)) over.push(answer.id);
     if (answer.state !== 'back' || gone.has(answer.id)) continue;
     if (once('words', answer.id)) putBack(fieldOf(answer), answer.words, press?.on);
-    // A window that nobody looks at leaves the notice to the others
-    if (!document.hidden && once('told', answer.id)) news.push(answer);
+    // A window that nobody looks at leaves the notice to the others, and so does one that has the box
+    if (!document.hidden && !isInBox(answer.id) && once('told', answer.id)) news.push(answer);
   }
   // What is said of one alone takes the place of its notice
   for (const id of over) if (news.length !== 1 || news[0].id !== id) toast.dismiss(noteOf(id).id);
