@@ -90,18 +90,21 @@ export function unusedFrontendFolder(named, folder) {
   try {
     const root = fs.realpathSync(folder);
     const inside = (dir) => dir === root || dir.startsWith(root + path.sep);
-    const places = new Set(named);
-    for (const data of usualDataDirs(os.homedir(), process.platform)) {
-      if (fs.lstatSync(path.join(data, 'desktop-settings.json'), { throwIfNoEntry: false })) places.add(data);
-    }
-    if (!places.size) return false;
-    for (const data of places) {
+    let found = false;
+    for (const data of new Set([...named, ...usualDataDirs(os.homedir(), process.platform)])) {
+      if (!fs.lstatSync(path.join(data, 'desktop-settings.json'), { throwIfNoEntry: false })) {
+        // T3 writes the file when a person chooses a frontend. Without it a known profile uses the bundled one.
+        if (hasT3Marker(data)) found = true;
+        else if (named.includes(data)) return false;
+        continue;
+      }
+      found = true;
       const chosen = frontendIn(data);
       if (chosen === null) return false;
       if (chosen === false) continue;
       if (inside(path.resolve(chosen)) || inside(fs.realpathSync(chosen))) return false;
     }
-    return true;
+    return found;
   } catch {
     // An unreadable settings file or a path that cannot be resolved is no permission to delete.
     return false;

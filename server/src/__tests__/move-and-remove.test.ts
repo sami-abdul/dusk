@@ -367,9 +367,35 @@ exec /bin/cp "$@"
     expect(fs.existsSync(inside)).toBe(false);
   });
 
+  it('removes the unused build when T3 has never written desktop settings', async (t) => {
+    const product = await begin(t);
+    const { inside, settings } = withInterface(product);
+    fs.unlinkSync(settings);
+    const marker = path.join(path.dirname(settings), 'environment-id');
+    fs.writeFileSync(marker, 'studio');
+    const said = await product.works(product.get('archive'), 'remove', '--yes', '--keep-nothing');
+    expect(said).toContain('~/.small-inside-t3, 1 MB');
+    expect(fs.existsSync(inside)).toBe(false);
+    expect(fs.existsSync(settings)).toBe(false);
+    expect(read(marker)).toBe('studio');
+  });
+
+  it('keeps the build when a named folder has neither settings nor a T3 marker', async (t) => {
+    const product = await begin(t);
+    const { ready } = withInterface(product);
+    const named = path.join(product.home, 'other');
+    fs.mkdirSync(named);
+    product.terminal.T3_DATA_DIR = named;
+    const said = await product.works(product.get('archive'), 'remove', '--yes', '--keep-nothing');
+    expect(said).toContain('Restore Bundled Frontend');
+    expect(read(ready, 'index.html')).toBe('the interface');
+    expect(files(named)).toEqual([]);
+  });
+
   it('keeps the folder when T3 gives no usable answer', async (t) => {
     const product = await begin(t);
     const { ready, settings } = withInterface(product);
+    fs.writeFileSync(path.join(path.dirname(settings), 'environment-id'), 'studio');
     for (const text of ['{', '{"customFrontend":{}}']) {
       fs.writeFileSync(settings, text);
       const said = await product.works(product.get('archive'), 'remove', '--yes', '--keep-nothing');

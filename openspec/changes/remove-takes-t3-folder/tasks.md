@@ -15,3 +15,4 @@
 - [x] 3.2 Protect the entire folder and resolve links while keeping the server's exact build check.
 - [x] 3.3 Explain which personal file kept the folder without suggesting deletion.
 - [x] 3.4 Recognize a server address in the command and in Settings.
+- [x] 3.5 Distinguish a T3 profile that uses its defaults from a named folder with no evidence of T3.

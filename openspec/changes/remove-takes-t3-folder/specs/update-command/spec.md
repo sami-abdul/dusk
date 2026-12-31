@@ -36,3 +36,8 @@ Removal SHALL delete Dusk's copy of T3's interface only in the marked default fo
 #### Scenario: A personal file in a build
 - **WHEN** removal finds a file in the build that Dusk did not put there
 - **THEN** the folder stays and the command names that file without telling anyone to delete it
+
+#### Scenario: T3 has never switched interfaces
+- **WHEN** T3's data folder has one of T3's own files and no desktop settings file
+- **THEN** removal counts that profile as using the bundled interface
+- **AND** a named folder with neither settings nor a marker leaves the choice unknown
