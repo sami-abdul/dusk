@@ -1,0 +1,257 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { FlowAnswerRequest, FlowList } from '@dusk/shared/types';
+import { Store } from '../db.js';
+import { createFlowAnswers, type Delivery, type FlowDelivery, UNCERTAIN } from '../flow/answers.js';
+
+const day = 86_400_000;
+const ask = { id: 'address', question: 'Whose address?', answers: [{ label: 'Both' }], to: 'constructor' };
+const press = { id: 'press', ask: ask.id, answer: 'Both', words: 'Send a copy.' };
+const standard = { id: 'second', entry: 'fix', reason: 'Red', answer: 'Try again' };
+const fixture = (): FlowList => ({
+  made: '2027-03-02', threads: [{ name: 'lead', id: 'thread-1' }, { name: 'constructor', id: 'thread-2' }],
+  products: [{ id: 'shop', name: 'Shop', steps: ['Plan', 'Build', 'Test'],
+    asks: [{ ...ask, id: 'shop-ask' }], parts: [{ id: 'cart', name: 'Cart', asks: [{ ...ask, id: 'part-ask' }] }] }],
+  points: [
+    { id: 'one', title: 'One', state: 'built', part: 'cart', number: '3.2', ask },
+    { id: 'two', title: 'Two', state: 'waiting', product: 'shop', ask: { ...ask, id: 'two-ask' } },
+    { id: 'other', title: 'Other', state: 'stuck', product: 'shop', at: 'Build', since: '2027-02-28' },
+  ],
+  groups: [{ id: 'small', name: 'Small', advice: '' }],
+  changes: [{ id: 'fix', group: 'small', title: 'Fix', why: { reason: 'Red' } },
+    { id: 'new', group: 'small', title: 'New', ask: { ...ask, id: 'change' } }],
+  questions: ['Red', 'Late'].map(reason => ({ reason, question: reason + '?', answers: [{ label: 'Try again' }] })),
+});
+let list: FlowList;
+let root: string;
+const deliver = vi.fn<(job: FlowDelivery) => Promise<Delivery>>();
+const servers: ReturnType<typeof start>[] = [];
+function start(read: () => FlowList | undefined = () => list) {
+  const store = new Store(path.join(root, 'answers.sqlite'));
+  const keeper = createFlowAnswers({ store, list: read, changed: vi.fn(), deliver });
+  keeper.resume();
+  return { ...keeper, store };
+}
+function another(read?: () => FlowList | undefined) {
+  const server = start(read);
+  servers.push(server);
+  return server;
+}
+let server: ReturnType<typeof start>;
+const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+beforeEach(() => {
+  vi.useFakeTimers();
+  list = fixture();
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-answers-'));
+  deliver.mockReset().mockResolvedValue('sent');
+  server = another();
+});
+afterEach(async () => {
+  for (const one of servers.splice(0)) {
+    one.stop();
+    await one.settled();
+    one.store.close();
+  }
+  vi.useRealTimers();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+it.each<[FlowAnswerRequest, string, string]>([
+  [press, 'thread-2', 'address, one (3.2)\nWhose address?\nBoth\nSend a copy.'],
+  [{ ...press, ask: 'two-ask' }, 'thread-2', 'two-ask, two\nWhose address?\nBoth\nSend a copy.'],
+  [{ ...press, ask: 'part-ask', words: undefined }, 'thread-2', 'part-ask, Shop, Cart\nWhose address?\nBoth'],
+  [{ ...press, ask: 'shop-ask' }, 'thread-2', 'shop-ask, Shop\nWhose address?\nBoth\nSend a copy.'],
+  [{ ...press, ask: 'change' }, 'thread-2', 'change, new\nWhose address?\nBoth\nSend a copy.'],
+  [standard, 'thread-1', 'fix\nRed?\nTry again'],
+  [{ id: 'typed', entry: 'other', words: 'Answer from Flow to another\n' + 'a'.repeat(10000) },
+    'thread-1', 'other\nAnswer from Flow to another\n' + 'a'.repeat(10000)],
+])('builds message %# from the question and the person’s words', async (request, thread, tail) => {
+  expect(server.take(request)).toEqual({ taken: true });
+  expect(server.snapshot()[0].state).toBe('waiting');
+  await tick(4999);
+  expect(deliver).not.toHaveBeenCalled();
+  await tick(1);
+  expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ thread, words: 'Answer from Flow to ' + tail }));
+  expect(server.snapshot()[0].state).toBe('sent');
+  expect(server.store.listRecentAudit()).toHaveLength(1);
+  expect(server.undo(request.id)).toBe('sent');
+});
+
+it('uses the latest shorter question and the new thread and refuses a lost choice, question or destination', async () => {
+  expect(server.take({ ...press, ask: 'gone' })).toHaveProperty('error');
+  expect(server.take({ ...press, answer: 'No' })).toHaveProperty('error');
+  expect(server.take({ ...standard, reason: 'Late' })).toHaveProperty('error');
+  expect(server.take({ ...standard, reason: undefined })).toHaveProperty('error');
+  server.take(press);
+  list = fixture();
+  list.points[0].ask = { ...ask, question: 'Who?' };
+  list.threads[1].id = 'next';
+  await tick(5000);
+  expect(deliver.mock.calls[0][0]).toMatchObject({ thread: 'next', words: 'Answer from Flow to address, one (3.2)\nWho?\nBoth\nSend a copy.' });
+  list = { ...list, threads: [] };
+  expect(server.take(standard)).toHaveProperty('error');
+});
+
+it.each(['reason', 'ask', 'label', 'threads'])('returns the answer if %s changes before sending', async what => {
+  const request = what === 'reason' ? standard : press;
+  server.take(request);
+  list = fixture();
+  if (what === 'reason') list.changes[0].why = { reason: 'Late' };
+  if (what === 'ask') delete list.points[0].ask;
+  if (what === 'label') list.points[0].ask = { ...ask, answers: [] };
+  if (what === 'threads') list.threads = [];
+  await tick(5000);
+  expect(deliver).not.toHaveBeenCalled();
+  expect(server.undo(request.id)).toBe('back');
+  list = fixture();
+  expect(server.snapshot()[0]).toMatchObject({ state: 'back', why: expect.any(String) });
+});
+
+it.each([-1, 0, 2000, 4900])('honours Undo at %i ms from another window and after restart', async ms => {
+  const other = another();
+  if (ms >= 0) server.take(press);
+  await tick(Math.max(ms, 0));
+  expect(other.undo(press.id)).toBe('undone');
+  expect(server.take(press)).toHaveProperty('error');
+  expect(another().undo(press.id)).toBe('undone');
+  await tick(60_000);
+  expect(deliver).not.toHaveBeenCalled();
+  expect(server.snapshot()).toEqual([]);
+});
+
+it('claims once across windows and servers and keeps order within a thread', async () => {
+  const first = Promise.withResolvers<Delivery>();
+  deliver.mockReturnValueOnce(first.promise);
+  server.take(press);
+  const other = another();
+  expect(other.take(press)).toEqual({ taken: true });
+  expect(other.take({ ...press, id: 'another' })).toHaveProperty('error');
+  expect(other.take({ ...press, words: 'Different' })).toHaveProperty('error');
+  other.take({ ...press, id: 'later', ask: 'two-ask' });
+  await tick(5100);
+  expect(deliver).toHaveBeenCalledTimes(1);
+  expect(other.undo(press.id)).toBe('going');
+  first.resolve('sent');
+  await tick(300);
+  expect(deliver).toHaveBeenCalledTimes(2);
+  expect(server.snapshot().map(item => item.state)).toEqual(['sent', 'sent']);
+});
+
+it.each([1000, 4900, 5100].flatMap(stop => [0, 60_000, day].map(off => [stop, off])))(
+  'stops after %i ms and restarts after %i ms', async (stop, off) => {
+    server.take(press);
+    await tick(stop);
+    server.stop();
+    await tick(off);
+    const restarted = another();
+    await tick(4999);
+    expect(deliver).toHaveBeenCalledTimes(stop > 5000 ? 1 : 0);
+    await tick(1);
+    const sent = !off || stop > 5000;
+    expect(deliver).toHaveBeenCalledTimes(sent ? 1 : 0);
+    expect(restarted.undo(press.id)).toBe(sent ? 'sent' : 'back');
+  });
+
+it('gives Undo five seconds again after sleep', async () => {
+  server.take(press);
+  vi.setSystemTime(Date.now() + 5000);
+  await tick(9999);
+  expect(deliver).not.toHaveBeenCalled();
+  await tick(1);
+  expect(deliver).toHaveBeenCalledTimes(1);
+});
+
+it('retries with the same dispatch record for two minutes and preserves the words and doubt for a day', async () => {
+  deliver.mockResolvedValue({ retry: true, why: UNCERTAIN });
+  server.take(press);
+  await tick(5000 + 119999);
+  expect(server.snapshot()[0].state).toBe('going');
+  await tick(1);
+  expect(server.snapshot()[0]).toMatchObject({ state: 'back', words: press.words, why: UNCERTAIN });
+  expect(new Set(deliver.mock.calls.map(([job]) => job.record)).size).toBe(1);
+  expect(deliver.mock.calls.length).toBeGreaterThan(1);
+  expect(server.store.listRecentAudit()).toHaveLength(0);
+  await tick(day);
+  expect(server.snapshot()).toEqual([]);
+  expect(server.take({ ...press, id: 'again' })).toEqual({ taken: true });
+});
+
+it('remembers a question across a gap for a day and drops history after 90 days', async () => {
+  server.take(press);
+  await tick(5000);
+  list = { ...list, points: [] };
+  expect(server.snapshot()).toEqual([]);
+  list = fixture();
+  expect(server.take({ ...press, id: 'again' })).toHaveProperty('error');
+  await tick(day);
+  expect(server.snapshot()[0].state).toBe('sent');
+  expect(server.take({ ...press, id: 'again' })).toEqual({ taken: true });
+  expect(server.snapshot().map(row => row.id)).toEqual(['again']);
+  await tick(91 * day);
+  expect(server.snapshot()).toEqual([]);
+  expect(another().snapshot()).toEqual([]);
+});
+
+it.each([{ state: 'waiting' }, { at: 'Plan' }, { since: '2027-03-01' }, { why: { reason: 'Late' } }])(
+  'ends an answer about a point when its place changes %#', async patch => {
+    server.take({ id: 'typed', entry: 'other', words: 'Wait' });
+    await tick(5000);
+    expect(server.snapshot()).toHaveLength(1);
+    list = fixture();
+    Object.assign(list.points[2], patch);
+    expect(server.snapshot()).toEqual([]);
+  });
+
+it('keeps the original queue deadlines while a restarted server waits for its list', async () => {
+  deliver.mockResolvedValue({ retry: true, why: 'T3 did not take the answer.' });
+  server.take(press);
+  await tick(1000);
+  server.take({ ...press, id: 'later', ask: 'two-ask' });
+  await tick(5000);
+  server.stop();
+  let ready = false;
+  const restarted = another(() => ready ? list : undefined);
+  await tick(10_000);
+  ready = true;
+  expect(restarted.snapshot().map(one => one.state)).toEqual(['going', 'going']);
+  await tick(109_000);
+  expect(restarted.snapshot().map(one => one.state)).toEqual(['back', 'going']);
+  await tick(1000);
+  expect(restarted.snapshot().map(one => one.state)).toEqual(['back', 'back']);
+});
+
+it.each(['one minute offline', 'five minutes offline', 'slow delivery'])('keeps eight answers in thread order with %s', async mode => {
+  const requests = Array.from({ length: 8 }, (_, index) => ({ id: 'p' + index, ask: 'a' + index, words: 'Answer ' + index }));
+  list.products[0].asks = requests.map(row => ({ ...ask, id: row.ask }));
+  const arrived: string[] = [];
+  const online = Date.now() + (mode === 'one minute offline' ? 60_000 : mode === 'slow delivery' ? 0 : 300_000);
+  deliver.mockImplementation(async ({ words }) => {
+    if (Date.now() < online) return { retry: true, why: 'T3 did not take the answer.' };
+    if (mode === 'slow delivery') await new Promise(resolve => setTimeout(resolve, 2000));
+    arrived.push(words.split('\n').at(-1)!);
+    return 'sent';
+  });
+  for (const row of requests) {
+    expect(server.take(row)).toEqual({ taken: true });
+    await tick(10);
+  }
+  await tick(5000);
+  expect(server.snapshot().map(one => one.state)).toEqual(requests.map(() => 'going'));
+  expect(server.undo(requests[7].id)).toBe('going');
+  if (mode === 'five minutes offline') {
+    await tick(120_000);
+    expect(server.snapshot().map(one => one.state)).toEqual(requests.map(() => 'back'));
+    for (const row of server.snapshot()) {
+      expect(row.why).toContain('T3 did not take');
+      expect(row.why).not.toBe(UNCERTAIN);
+    }
+    await tick(300_000);
+    expect(arrived).toEqual([]);
+  } else {
+    await tick(mode === 'slow delivery' ? 18_000 : 60_000);
+    expect(arrived).toEqual(requests.map(row => row.words));
+    expect(server.snapshot().every(row => row.state === 'sent')).toBe(true);
+  }
+});
