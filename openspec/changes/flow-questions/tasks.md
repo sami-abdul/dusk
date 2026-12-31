@@ -7,4 +7,4 @@
 ## 2. Check both ends
 
 - [x] 2.1 Test changes, restarts, older pages, failed answers and an inbox without Flow.
-- [ ] 2.2 Check an answer on linked T3 servers and run the full suite on GitHub.
+- [x] 2.2 Check an answer on linked T3 servers and run the full suite on GitHub.
