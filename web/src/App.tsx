@@ -361,7 +361,7 @@ export function App() {
   // A link's `?view=`, `?tab=` and `?comms=` are read once. Left in the address, they would override every
   // later choice, such as a connector suggestion opening Settings on Connectors.
   useEffect(() => {
-    const href = withoutParams(window.location.href, ['view', 'tab', 'comms']);
+    const href = withoutParams(window.location.href, ['view', 'tab', 'comms', 'point']);
     if (href !== null) window.history.replaceState(window.history.state, '', href);
   }, []);
   // The part of Settings that a card, Health or Search asked for; cleared on leaving Settings.
@@ -481,7 +481,10 @@ export function App() {
   /** A question opens in Needs you while that is on the screen and has its card, and else on the page of Flow. */
   const openQuestion = useRef<(fields: readonly string[]) => void>(() => undefined);
   // Also away from Flow somebody hears that an answer of theirs did not get through
-  const [wantedQuestion, setWantedQuestion] = useState<{ fields: readonly string[] } | null>(null);
+  const [wantedQuestion, setWantedQuestion] = useState<{ fields: readonly string[] } | { point: string } | null>(() => {
+    const point = opensOnFlow && new URLSearchParams(window.location.search).get('point');
+    return point ? { point } : null;
+  });
   useEffect(() => {
     if (!letIn || !flow) return;
     let stop: (() => void) | null = null;
@@ -1649,6 +1652,11 @@ export function App() {
                     onSelectCard={handleJumpToCard}
                     onSelectWorkstream={handleJumpToThread}
                     onSelectWork={handleJumpToWork}
+                    onSelectPoint={(point) => {
+                      setWantedQuestion({ point });
+                      setView('flow');
+                      uncover();
+                    }}
                     onSelectComms={handleJumpToComms}
                     onSyncNow={() => void handleSync()}
                     onOpenActivity={() => setActivityOpen(true)}

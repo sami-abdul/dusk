@@ -2525,7 +2525,12 @@ async function main() {
         'inbox,workstreams,comms,health,settings', 'the bar of a phone has its five places');
       // The other pages are loaded ahead by then
       await until(`performance.getEntriesByType('resource').some(({ name }) => /CommsView/.test(name))`, 'the other pages came ahead');
-      equal(await js(`performance.getEntriesByType('resource').filter(({ name }) => /api.flow|assets.(flow-|Flow)/.test(name)).map(({ name }) => name)`), [], 'nothing of Flow is asked for');
+      await cdp.press('k', { meta: true });
+      await until(`document.activeElement?.getAttribute('aria-label') === 'Search'`, 'search without a list');
+      await cdp.type('postage');
+      await closeWindow();
+      await until(`!document.querySelector('[aria-label="Command palette"]')`, 'search closed');
+      equal(await js(`performance.getEntriesByType('resource').filter(({ name }) => /api.flow|assets.(flow-|Flow|point-results)/.test(name)).map(({ name }) => name)`), [], 'nothing of Flow is asked for');
     });
 
     // A second made-up computer, whose Dusk reads the list of a made-up shop
@@ -2859,6 +2864,41 @@ async function main() {
         await until(`!document.querySelector('[data-flow-page]')`, 'another page');
         await cdp.press('6');
         await until(`Boolean(document.querySelector('[data-flow-page]'))`, 'key 6 leads back to Flow');
+      });
+
+      await section('search opens a point far down a folded part and its address opens the card on a phone', async () => {
+        const id = 'post-31 & café+日';
+        const title = 'Show `postage` before <checkout> & payment';
+        const card = `document.querySelector('[data-flow-card]')?.dataset.flowCard === ${q(id)}`;
+        const point = `new URL(location.href).searchParams.get('point')`;
+        const parcels = Array.from({ length: 100 }, (_, n) => ({ id: `parcel-${n}`, part: 'cart', title: `Parcel ${n}`, state: 'built' }));
+        await bring((list) => ({ ...list, points: [...list.points, ...parcels, { id, part: 'cart', title, state: 'built' }] }));
+        await flowAt({ width: 1440, height: 900 });
+        await cdp.selectTab('Open changes', '[data-flow-page]');
+        await cdp.press('k', { meta: true });
+        await until(`document.activeElement?.getAttribute('aria-label') === 'Search'`, 'search from another tab');
+        await cdp.type('post-31');
+        await until(`document.querySelector('[data-palette-result]')?.dataset.paletteResult === ${q('flow-point:' + id)}`, 'the point comes first');
+        equal(await js(`document.querySelector('[data-palette-result]').textContent.includes(${q(title)})`), true, 'the title keeps its marks and angle brackets');
+        await cdp.press('Enter');
+        await until(`${card} && !document.querySelector('[aria-label="Command palette"]')`, 'the card opens');
+        await until(`(() => {
+          const box = document.querySelector(${q(row(id))})?.getBoundingClientRect();
+          const pane = document.querySelector('[data-flow-scroll]').getBoundingClientRect();
+          return box && box.top >= pane.top && box.bottom <= pane.bottom;
+        })()`, 'the row is in view');
+        equal(await js(point), id, 'the link keeps every letter of the ID');
+        const href = await js('location.href');
+        await cdp.press('Escape');
+        await until(`!${point}`, 'closing the card clears its address');
+        await cdp.setViewport({ width: 390, height: 844, mobile: true });
+        await browser.navigate(href);
+        await until(card, 'the address opens the same card on a phone');
+        await cdp.press('Escape');
+        await until(`!document.querySelector('[data-flow-card]') && history.state?.uiLayer === 1 && !${point}`, 'back to the list without the point in its address');
+        await bring();
+        await browser.navigate(href);
+        await until(`document.body.innerText.includes('no longer in the list') && !!document.querySelector('[data-flow-line]')`, 'the list stays usable after the point goes');
       });
 
       await section('seven steps with long names fit everywhere', async () => {

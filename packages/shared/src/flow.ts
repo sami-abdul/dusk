@@ -133,6 +133,30 @@ export function placeList(list: FlowList): PlacedList {
   return { from, changesMade, threads, products, points, groups, changes, entries, asks, lines, standard };
 }
 
+/** Prepare long titles once per list. Which questions have open cards can change between searches. */
+export function pointSearch({ points }: PlacedList) {
+  const index = points.map((point) => ({
+    point, id: point.id.toLowerCase(), number: point.number?.toLowerCase(), title: point.title.toLowerCase(),
+  }));
+  return (text: string, openQuestions?: ReadonlySet<string>): Point[] => {
+    const query = text.trim().toLowerCase();
+    if (!query) return [];
+    const words = query.split(/\s+/u);
+    const exact: Point[] = [];
+    const byIdOrNumber: Point[] = [];
+    const byTitle: Point[] = [];
+    const rest: Point[] = [];
+    for (const { point, id, number, title } of index) {
+      if (point.ask && openQuestions?.has(point.ask.id)) continue;
+      if (id === query || number === query) exact.push(point);
+      else if (id.startsWith(query) || number?.startsWith(query)) byIdOrNumber.push(point);
+      else if (title.startsWith(query)) byTitle.push(point);
+      else if (words.every((word) => id.includes(word) || number?.includes(word) || title.includes(word))) rest.push(point);
+    }
+    return exact.concat(byIdOrNumber, byTitle, rest);
+  };
+}
+
 /** What the person sees asked there: the question of an agent, else the one that stands on every entry with this reason. */
 export const questionOf = (entry: Entry, { standard }: PlacedList): FlowQuestion | null => entry.ask ?? (entry.why?.reason ? standard.get(entry.why.reason) : undefined) ?? null;
 

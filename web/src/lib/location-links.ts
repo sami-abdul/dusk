@@ -68,6 +68,7 @@ export function addressOf(search: string, view: ViewId, section: SettingsSection
     view: view === 'inbox' ? null : view,
     tab: view === 'settings' ? section : view === 'comms' ? comms.tab : null,
     comms: view === 'comms' ? comms.itemId : null,
+    point: view === 'flow' ? params.get('point') : null,
   };
   for (const [name, value] of Object.entries(place)) {
     if (value) params.set(name, value);
@@ -75,6 +76,27 @@ export function addressOf(search: string, view: ViewId, section: SettingsSection
   }
   const query = params.toString();
   return query ? `/?${query}` : '/';
+}
+
+/** Closing the palette can move back one history entry while the point opens. Keep its link on that entry too. */
+export function keepPointInAddress(id: string) {
+  let closed = false;
+  const write = () => {
+    if (closed) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set('view', 'flow');
+    url.searchParams.set('point', id);
+    window.history.replaceState(window.history.state, '', url);
+  };
+  // On a phone the card gets its own history entry. Leave the list underneath it alone.
+  queueMicrotask(write);
+  window.addEventListener('popstate', write);
+  return () => {
+    closed = true;
+    window.removeEventListener('popstate', write);
+    const href = withoutParams(window.location.href, ['view', 'point']);
+    if (href !== null) window.history.replaceState(window.history.state, '', href);
+  };
 }
 
 /** The address without these query parameters, or null when it has none of them. */
