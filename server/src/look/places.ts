@@ -67,7 +67,7 @@ export class PlaceUnread extends Error {
 
 /** The link is away or the next part has to wait. Neither uses up a retry. */
 export class ThreadWaits extends PlaceUnread {
-  constructor(ms: number) {
+  constructor(ms: number, readonly advanced = false) {
     super('The conversation is still being read.', Math.max(1, Math.ceil(ms)));
   }
 }

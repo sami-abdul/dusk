@@ -142,9 +142,9 @@ export class LinkedThreads {
     this.paces.set(link, pace);
     if (!back || (!look.begun && back.cursor === null)) back = new Back(link, back);
 
-    // Reserve room for two growing conversations. Starting more could evict the first parts before anyone finishes.
+    // Reserve room for two growing conversations per link. Starting more could evict the first parts before anyone finishes.
     if (back.cursor !== null && back.activeUntil <= Date.now()) {
-      const active = [...this.byName.values()].filter((one) => one.activeUntil > Date.now());
+      const active = [...this.byName.values()].filter((one) => one.link === link && one.activeUntil > Date.now());
       if (active.length >= 2) throw new ThreadWaits(1_000);
     }
     look.begun = true;
@@ -171,7 +171,7 @@ export class LinkedThreads {
         }
         this.keep(name, back);
         // Other threads waiting for this same pause get the first chance at the next part.
-        if (back.cursor !== null) throw new ThreadWaits(pace.pause + 10);
+        if (back.cursor !== null) throw new ThreadWaits(pace.pause + 10, true);
         back.activeUntil = 0;
         if (await this.allowed(name, thread) === 'unlisted' && back.checkedUntil <= Date.now()) throw new ThreadWaits(pace.pause);
         if (thread.online?.() === false) throw new ThreadWaits(30_000);
@@ -237,7 +237,11 @@ export function linkedThread(thread: LinkedThread): ThreadSource {
       view(back);
       active = back;
       return (finished) => {
-        if (!finished) back.expires = Date.now() + 75 * MINUTE;
+        if (!finished) {
+          // The next run may come hours later. Read back from the newest part to this copy before using it.
+          look.begun = false;
+          back.expires = Date.now() + 75 * MINUTE;
+        }
         active = undefined;
       };
     },

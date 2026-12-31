@@ -25,16 +25,16 @@ const message = (ordinal: number, text = 'Work continues.'): Entry => ({
 /** One link. A page of a hundred messages takes a tenth of a second, including on a failed request. */
 function rig(count = 26_000) {
   const cache = new LinkedThreads();
-  const link = {};
+  const link = {}, otherLink = {};
   const db = new DatabaseSync(':memory:');
   close.push(() => db.close());
   const results = new LookResults(db);
   const calls: { thread: string; before: number; start: number; end: number }[] = [];
   const plans: string[] = [];
   const done: string[] = [];
-  const state = { count, ms: 100, full: false, local: false, news: undefined as number | undefined, unlisted: false, online: true, allowed: true, fail: (_before: number) => false, entry: message };
+  const state = { count, ms: 100, pick: false, full: false, local: false, news: undefined as number | undefined, unlisted: false, online: true, allowed: true, fail: (_before: number) => false, entry: message };
   const source = (name: string) => linkedThread({
-    shared: { cache, name, link }, marked: (lines) => lines,
+    shared: { cache, name, link: name === 'other' ? otherLink : link }, marked: (lines) => lines,
     newest: async () => {
       if (!state.unlisted) throw new Error('Unexpected read');
       const start = performance.now();
@@ -49,8 +49,8 @@ function rig(count = 26_000) {
       if (state.unlisted) return 'unlisted';
     },
     async part(cursor, timeout) {
-      const before = cursor === null ? (name === 'small' ? 100 : state.count) : Number(cursor);
-      const ms = name === 'small' ? 1_500 : state.ms;
+      const before = cursor === null ? (name === 'small' || name === 'other' ? 100 : state.count) : Number(cursor);
+      const ms = name === 'small' ? 1_500 : name === 'other' ? 100 : state.ms;
       if (timeout !== 20_000) throw new Error('The read did not get twenty seconds.');
       const start = performance.now();
       calls.push({ thread: name, before, start, end: start + ms });
@@ -66,6 +66,8 @@ function rig(count = 26_000) {
     ask: async (prompt) => {
       plans.push(prompt);
       if (state.full) return { none: 'no-room', why: 'Busy.' };
+      const line = Number(/(\d+)\| Hi Kim, here is the timetable/.exec(prompt)?.[1]);
+      if (state.pick && line) return { data: { look: [], found: [{ first: line, last: line }], finished: true, state: 'found' }, by: 'test' };
       return { data: { look: [], found: [], finished: false, state: 'not there' }, by: 'test' };
     },
   }, ({ askMessageId }) => done.push(askMessageId));
@@ -220,7 +222,7 @@ it.each([false, true])('resumes when a plan has no room for six hours, local rea
   state.full = false;
   await wait(3_600_000);
   expect(done).toEqual(['ask']);
-  check(local ? 0 : 3, local ? 0 : 300);
+  check(local ? 0 : 12, local ? 0 : 300);
 });
 
 it('allows a 1.5 second read beside ten large conversations without evicting unfinished reads', async () => {
@@ -324,4 +326,48 @@ it('keeps one copy throughout a run, even when another look replaces it, and che
   await expect(first.read(['2'], signal)).rejects.toThrow('Thread unavailable.');
   release(false);
   check(2, 200);
+});
+
+it.each(['rewound', 'replaced', 'unchanged'])('reopens the current words after a plan had no room and the text was %s', async (change) => {
+  const { state, looker, done, results, calls } = rig(2);
+  const text = 'Hi Kim, here is the timetable for Monday.';
+  state.entry = (n) => message(n, n === 1 ? text : undefined);
+  state.pick = state.full = true;
+  looker.want([wanted('shop')]);
+  await wait(5 * 3_600_000);
+  expect(done).toEqual([]);
+  if (change === 'rewound') state.count = 1;
+  if (change === 'replaced') state.entry = (n) => message(n, 'The office has closed.');
+  state.full = false;
+  await wait(3_600_000);
+  expect(done).toEqual(['ask']);
+  const end = results.of('shop', 'ask', need)?.end;
+  if (change === 'unchanged') expect(end).toMatchObject({ is: 'found', pieces: [{ text }] });
+  else expect(end?.is).not.toBe('found');
+  expect(calls).toHaveLength(9);
+});
+
+it('lets another computer answer while two slow conversations share the first link', async () => {
+  const { state, looker, done, calls } = rig(500);
+  state.ms = 12_000;
+  looker.want([wanted('shop'), wanted('office', 'second'), wanted('other', 'third')]);
+  await wait(1_000);
+  expect(done).toEqual(['third']);
+  expect(calls.map(({ thread }) => thread)).toEqual(['shop', 'other']);
+});
+
+it('waits two minutes after each isolated failure when the intervening parts arrived', async () => {
+  const { state, looker, done, calls, check } = rig(5_000);
+  const missing = new Set([4_900, 4_600, 4_200, 3_700, 2_500, 1_900, 900]);
+  state.fail = (before) => missing.delete(before);
+  looker.want([wanted('shop')]);
+  await wait(16 * 60_000);
+  expect(done).toEqual(['ask']);
+  for (const [i, call] of calls.entries()) {
+    if (i && call.before === calls[i - 1].before) {
+      expect(call.start - calls[i - 1].end).toBeGreaterThanOrEqual(120_000);
+      expect(call.start - calls[i - 1].end).toBeLessThan(121_000);
+    }
+  }
+  check(57);
 });

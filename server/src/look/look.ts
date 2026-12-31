@@ -33,7 +33,7 @@ export type LookEnd =
 
 /** The look cannot go on now. The same one goes on later from where it stood. */
 export class LookWaits extends Error {
-  constructor(readonly why: string, readonly againMs: number | null = null, readonly paused = false) { super(why); }
+  constructor(readonly why: string, readonly againMs: number | null = null, readonly pause?: ThreadWaits) { super(why); }
 }
 
 export type AskStep = (prompt: string, signal: AbortSignal) => Promise<AtOnceAnswer<StepAnswer>>;
@@ -413,7 +413,7 @@ export class Look {
       signal.throwIfAborted();
       if (error instanceof NoLongerAgreed) throw error;
       const { why, againMs } = error instanceof PlaceUnread ? error : { why: `${place.name} could not be read.`, againMs: undefined };
-      if (place.id === THREAD) throw new LookWaits(why, againMs ?? null, error instanceof ThreadWaits);
+      if (place.id === THREAD) throw new LookWaits(why, againMs ?? null, error instanceof ThreadWaits ? error : undefined);
       const now = known ?? { place, tries: 0, againMs, isBroken: true, notBefore: 0, missed: new Map() };
       this.unread.set(place.id, Object.assign(now, { tries: now.tries + 1, againMs, isBroken: true, notBefore: Date.now() + (againMs ?? AGAIN_MS) }));
       now.missed.set(again.name, again.read);
