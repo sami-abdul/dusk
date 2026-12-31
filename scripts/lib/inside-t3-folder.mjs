@@ -58,7 +58,24 @@ function checkRights({ folder }) {
 function checkLinks({ folder, ...places }) {
   const inSource = ['.git', 'node_modules', 'apps', 'apps/web'].map((name) => path.join(places.source, name));
   for (const file of [...Object.values(places), ...inSource]) {
-    if (there(file)?.isSymbolicLink()) throw new Stop(`${file} is a link, and this command makes none there. Nothing was changed. Take it away, or name another folder with --folder.`);
+    if (there(file)?.isSymbolicLink()) throw Object.assign(new Stop(`${file} is a link, and this command makes none there. Nothing was changed. Take it away, or name another folder with --folder.`), { otherFile: file });
+  }
+}
+
+/** For the list before confirmation. Do not create a lock file just to look. */
+export function busy({ lock }) {
+  const file = there(lock);
+  if (!file) return false;
+  if (!file.isFile()) return true;
+  const db = new DatabaseSync(lock, { readOnly: true });
+  try {
+    db.exec('PRAGMA schema_version');
+    return false;
+  } catch (err) {
+    if (/locked/.test(err.message)) return true;
+    throw err;
+  } finally {
+    db.close();
   }
 }
 
@@ -96,7 +113,7 @@ export const buildIn = (p) => (fs.existsSync(path.join(p.ready, 'index.html')) ?
 const filesIn = (folder) => (there(folder) ? fs.readdirSync(folder, { recursive: true, withFileTypes: true }) : [])
   .filter((one) => !one.isDirectory() && one.name !== NOBODYS).map((one) => path.relative(folder, path.join(one.parentPath, one.name)));
 
-const stopFor = (file) => new Stop(`${file} is not from this command, and this would remove it. Nothing was changed. Move it away, or name another folder with --folder.`);
+const stopFor = (file) => Object.assign(new Stop(`${file} is not from this command, and this would remove it. Nothing was changed. Move it away, or name another folder with --folder.`), { otherFile: file });
 
 /** Stops when a folder holds a file that is not one of ours. */
 export function checkFiles(folder, isMade) {
@@ -186,7 +203,8 @@ export async function takeAway(p, check) {
   try {
     fs.rmdirSync(p.folder);
     return true;
-  } catch {
+  } catch (err) {
+    if (err.code !== 'ENOTEMPTY' && err.code !== 'EEXIST') throw err;
     return false;
   }
 }
