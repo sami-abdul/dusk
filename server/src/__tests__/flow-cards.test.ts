@@ -25,8 +25,11 @@ async function boot(content?: object, db = signUp(database()), quiet = false) {
   const flowFile = db + '.json';
   if (content) writeFileSync(flowFile, JSON.stringify(content));
   const d = await dusk(null, db, { flowFile, quietHours: { enabled: quiet, start: '00:00', end: '24:00', timezone: 'UTC' } });
+  // Health can be ready while the first read still holds the file. A second start then does nothing.
+  const first = vi.spyOn(d.sync.flow!, 'start');
   await d.app.ready();
-  await vi.waitFor(() => expect(d.sync.flow?.health).toBeDefined(), { timeout: 5000 });
+  await first.mock.results[0].value;
+  first.mockRestore();
   const read = async (next: object | null) => {
     if (next) writeFileSync(flowFile, JSON.stringify(next));
     else unlinkSync(flowFile);
@@ -211,6 +214,8 @@ it('holds the last list, closes after an unreadable start and returns quietly, e
 it('keeps the new questions together until quiet hours end', async () => {
   const d = await boot(list(0), undefined, true);
   await d.read(list(2));
+  await d.read(list(0));
+  await d.read(list(2));
   await d.sync.syncNow();
   await later();
   expect(d.alerts).toEqual([]);
@@ -218,6 +223,56 @@ it('keeps the new questions together until quiet hours end', async () => {
   const again = await boot(list(2), d.db);
   await again.sync.syncNow();
   await vi.waitFor(() => expect(again.alerts).toHaveLength(1));
+});
+
+it('hides a missing question from Closed if its answer comes back after it left', async () => {
+  const d = await boot({ ...list(), threads: { lead: 'shop' } });
+  const { id } = d.card();
+  const press = { id: 'press', ask: 'q1', answer: 'Green' };
+  expect((await d.call('POST', '/flow/answers', press)).body).toEqual({ taken: true });
+  expect(d.card().resolutionNote).toBe('Green');
+  await d.read(list(0));
+  await vi.waitFor(() => expect(d.snapshot().flow?.answers[0]).toMatchObject({
+    ...press, state: 'back', why: expect.any(String),
+  }), { timeout: 10_000, interval: 200 });
+  expect(d.snapshot().cards.some(c => c.id === id)).toBe(false);
+  expect((await d.call('GET', '/cards/closed?id=' + id)).body.cards).toEqual([]);
+  expect(d.card().resolutionNote).not.toContain('Green');
+  await d.sync.syncNow();
+  expect(d.alerts).toEqual([]);
+}, 15_000);
+
+it('keeps an untold return through an unreadable start but never repeats a delivered alert', async () => {
+  const d = await boot(list(), undefined, true);
+  const { id } = d.card();
+  const back: FlowAnswer = { id: 'press', ask: 'q1', answer: 'Green', at: at(119), state: 'back' };
+  d.answers(back);
+  await d.read(null);
+  await d.close();
+  expect(d.alerts).toEqual([]);
+  const again = await boot(undefined, d.db);
+  again.answers(back);
+  await again.read(list());
+  await again.sync.syncNow();
+  await vi.waitFor(() => expect(again.alerts).toEqual([id]));
+  await again.read(list(0));
+  await again.read(list());
+  await again.sync.syncNow();
+  await later();
+  expect(again.alerts).toEqual([id]);
+});
+
+it('keeps a delivered answer in Closed when its question reopens a day later and leaves', async () => {
+  const d = await boot(list());
+  const { id } = d.card();
+  const delivered: FlowAnswer = { id: 'press', ask: 'q1', answer: 'Green', words: 'For checkout.', at: at(-1440), state: 'sent' };
+  d.answers(delivered);
+  expect(d.card().status).toBe('open');
+  d.sync.flowAnswers = () => [];
+  await d.read(list(0));
+  expect(d.snapshot().cards.find(c => c.id === id)).toMatchObject({
+    status: 'done', resolvedAt: delivered.at, resolutionNote: 'Green\nFor checkout.',
+  });
 });
 
 it('adds no cards, heading or badge without a list', async () => {

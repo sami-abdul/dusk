@@ -1219,7 +1219,10 @@ export class Store {
    * decides its place, so the order says what comes first of the same moment.
    */
   listSnapshotCards(resolvedLimit = 60, hiddenGroups: readonly string[] = [], includeFlow = true): InboxCard[] {
-    const shown = `(${outsideOf(hiddenGroups)} OR source_ref LIKE 'health:%')` + (includeFlow ? '' : " AND fingerprint NOT GLOB 'flow:*'");
+    // Keep the list query on its covering index. Only Flow fingerprints need the extra lookup.
+    const flow = "SELECT id FROM cards WHERE fingerprint GLOB 'flow:*'";
+    const shown = `(${outsideOf(hiddenGroups)} OR source_ref LIKE 'health:%')` + (includeFlow ? '' : ` AND id NOT IN (${flow})`);
+    const gone = includeFlow ? ` AND id NOT IN (${flow} AND json_extract(metadata_json, '$.flowGone') IS 1)` : '';
     const active = this.db
       .prepare(
         `SELECT id FROM cards
@@ -1235,8 +1238,7 @@ export class Store {
     const resolved = this.db
       .prepare(
         `SELECT id FROM cards
-         WHERE status IN ('done', 'hidden') AND ${shown}
-           AND (fingerprint NOT GLOB 'flow:*' OR json_extract(metadata_json, '$.flowGone') IS NOT 1)
+         WHERE status IN ('done', 'hidden') AND ${shown}${gone}
          ORDER BY ${CLOSED_AT} DESC, ${CLOSED_TOGETHER} LIMIT ?`
       )
       .all(...hiddenGroups, resolvedLimit);

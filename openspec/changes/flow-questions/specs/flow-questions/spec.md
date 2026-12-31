@@ -42,6 +42,12 @@ Cards SHALL close with the answer while it stands and when the question leaves. 
 - **WHEN** a question leaves or the list is unavailable at startup
 - **THEN** only an answered question belongs in Closed and automatic closures take no places there
 
+#### Scenario: Delivery after removal
+
+- **WHEN** an answer comes back after its question leaves
+- **THEN** Closed omits that question and the phone stays quiet
+- **AND** a delivered answer keeps its original date and words if the question reopened after a day and then left
+
 #### Scenario: First reading in progress
 
 - **WHEN** a restart leaves Dusk waiting for a folder or a file
@@ -55,6 +61,11 @@ Cards SHALL close with the answer while it stands and when the question leaves. 
 ### Requirement: New questions arrive together
 
 The first list, repeats and returning questions SHALL be quiet. New questions on a later list SHALL alert together under the usual settings.
+
+#### Scenario: Pending alert
+
+- **WHEN** a question disappears temporarily during quiet hours
+- **THEN** a pending alert survives its return and an alert already delivered stays silent
 
 #### Scenario: Rollback
 

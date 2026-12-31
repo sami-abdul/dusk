@@ -26,11 +26,23 @@ function align(store: Store, list: FlowList | undefined, answers: readonly FlowA
   store.transaction(() => {
     if (first && list) store.setMeta(SEEN, at);
     const waiting = store.db.prepare("SELECT id FROM cards WHERE fingerprint GLOB 'flow:*' AND status IN ('open','snoozed')").all();
-    for (const row of waiting) {
-      const card = store.getCardById(String(row.id))!;
+    const toCheck = new Set(waiting.map(row => String(row.id)));
+    // A press already put the card in Closed. Its delivery can still fail after the question leaves.
+    for (const [ask, answer] of byAsk) {
+      if (!ask || answer.state !== 'back' || placed?.asks.has(ask)) continue;
+      const card = store.getCardByFingerprint('flow:' + ask);
+      if (card && !card.metadata.flowGone) toCheck.add(card.id);
+    }
+    for (const id of toCheck) {
+      const card = store.getCardById(id)!;
       if (!isFlowCard(card) || placed?.asks.has(card.metadata.flowAsk)) continue;
-      store.updateCardMetadata(card.id, { ...card.metadata, flowGone: true, flowNotice: undefined });
-      store.updateCardStatus(card.id, 'done', {
+      const { flowSentAt, flowSentNote } = card.metadata;
+      if (typeof flowSentAt === 'string' && typeof flowSentNote === 'string' && byAsk.get(card.metadata.flowAsk)?.state !== 'back') {
+        store.updateCardStatus(id, 'done', { resolvedAt: flowSentAt, resolutionNote: flowSentNote, snoozedUntil: card.snoozedUntil });
+        continue;
+      }
+      store.updateCardMetadata(id, { ...card.metadata, flowGone: true });
+      store.updateCardStatus(id, 'done', {
         snoozedUntil: card.snoozedUntil,
         resolutionNote: list ? 'This question is no longer in Flow.' : 'The Flow list is unavailable.',
       });
@@ -45,7 +57,9 @@ function align(store: Store, list: FlowList | undefined, answers: readonly FlowA
       if (closed) next = Math.min(next, Date.parse(answer.at) + FLOW_ANSWER_STANDS_MS);
       const back = answer?.state === 'back' && answer.id !== old?.metadata.flowBack;
       const notify = !first && (back || (!old && !closed));
-      const waiting = old?.status === 'open' || old?.status === 'snoozed';
+      const note = answer ? [answer.answer, answer.words].filter(Boolean).join('\n') : null;
+      // If the question outlives yesterday's reply, keep its place in history for when it leaves.
+      const expired = answer?.state === 'sent' && !closed;
       const snoozedUntil = !back && old?.snoozedUntil && Date.parse(old.snoozedUntil) > now ? old.snoozedUntil : null;
       const subject = isWholeAsk(entry) ? wholeOf(entry, placed) : entry.title;
       const { card } = store.upsertCard({
@@ -57,17 +71,19 @@ function align(store: Store, list: FlowList | undefined, answers: readonly FlowA
         // Even a return in the same millisecond needs its own alert key.
         askCreatedAt: notify && old ? new Date(Math.max(now, Date.parse(old.askCreatedAt) + 1)).toISOString() : old?.askCreatedAt ?? at,
         resolvedAt: closed ? answer.at : null,
-        resolutionNote: closed ? [answer.answer, answer.words].filter(Boolean).join('\n') : null,
+        resolutionNote: closed ? note : null,
         appliedRuleIds: [],
         metadata: {
           flowAsk: ask.id, flowOrder,
-          flowNotice: notify ? 'flow:' + at : !closed && waiting ? old.metadata.flowNotice : undefined,
+          flowSentAt: expired ? answer.at : !answer ? old?.metadata.flowSentAt : undefined,
+          flowSentNote: expired ? note : !answer ? old?.metadata.flowSentNote : undefined,
+          flowNotice: notify ? 'flow:' + at : !closed ? old?.metadata.flowNotice : undefined,
           flowBack: back ? answer.id : old?.metadata.flowBack,
         },
       });
       // An older server also checks this key when catching up on alerts after a rollback.
       if (!card.metadata.flowNotice) store.markPushSent(pushKey(card), card.id);
-      if (notify) notices.push(card);
+      else if (notify || old?.metadata.flowGone) notices.push(card);
     }
   });
   return { next, notices };
