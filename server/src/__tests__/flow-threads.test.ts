@@ -1,3 +1,4 @@
+import { unlinkSync, writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { anotherMachine, at, cleanUp, cleanup, database, dusk, later, listed, NEEDS, ownHistory, pair, said, signUp } from './fixtures/linked-machine.js';
@@ -222,4 +223,65 @@ it('keeps the last thread of a long list within the history reader’s reach', a
   const ids = Array.from({ length: 2500 }, (_, i) => 'mcp:thread-' + 'a'.repeat(50) + i);
   name(d, ...ids, row.id);
   await check(d, row.id);
+});
+
+it('keeps the named thread across a broken, missing and empty list, including on startup', async () => {
+  const history = ownHistory();
+  const db = signUp(database());
+  const flowFile = db + '.json';
+  for (const id of ['shop', 'other']) {
+    const { row, messages } = byAgent(id, NEEDS('Choose the paint'));
+    history.hold(row, messages);
+  }
+  const boot = async (file?: string) => {
+    const d = await dusk(null, db, { ...history.config, flowFile: file });
+    await d.app.ready();
+    if (file) await vi.waitFor(() => expect(d.sync.flow?.health).toBeDefined(), { timeout: 5000 });
+    await d.sync.syncNow();
+    return d;
+  };
+  const list = { version: 1, made: at(2), from: 'other', products: [{ id: 'other', name: 'Other' }] };
+  writeFileSync(flowFile, JSON.stringify(list));
+  const d = await boot(flowFile);
+  expect(open(d)).toEqual([]);
+  writeFileSync(flowFile, JSON.stringify({ ...list, threads: { other: 'shop' } }));
+  await d.sync.flow!.start(false);
+  await check(d, 'shop');
+  await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+  await d.close();
+
+  for (const contents of ['{"threads":{"lead":"other"}', JSON.stringify(list), null]) {
+    if (contents === null) unlinkSync(flowFile);
+    else writeFileSync(flowFile, contents);
+    const again = await boot(flowFile);
+    expect(open(again)).toEqual(['shop']);
+    expect(again.alerts).toEqual([]);
+    await again.close();
+  }
+  const without = await boot();
+  expect(open(without)).toEqual(['shop']);
+});
+
+it('picks up every thread in the first list and nothing from a broken replacement', async () => {
+  const t3 = await anotherMachine();
+  const db = database();
+  const flowFile = db + '.json';
+  for (const id of ['shop', 'other', 'third']) {
+    const { row, messages } = byAgent(id, plain);
+    t3.hold(row, messages);
+  }
+  t3.hold(listed('welcome', 'Welcome'), []);
+  const d = await dusk(t3, db, { t3EnvironmentId: t3.id, flowFile });
+  await d.shows('Welcome');
+  await later();
+  expect(open(d)).toEqual([]);
+  const list = { version: 1, made: at(2), threads: { shop: 'shop', lead: 'other' } };
+  writeFileSync(flowFile, JSON.stringify(list));
+  await d.sync.flow!.start(false);
+  await check(d, 'shop', 'other');
+  writeFileSync(flowFile, JSON.stringify({ ...list, version: 2, threads: { lead: 'third' } }));
+  await d.sync.flow!.start(false);
+  await later();
+  expect(open(d)).toEqual(['other', 'shop']);
+  expect(d.alerts).toEqual([]);
 });

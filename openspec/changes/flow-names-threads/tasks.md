@@ -6,5 +6,5 @@
 
 ## 2. Connect the list
 
-- [ ] 2.1 Use each successful reading and document whose threads count.
-- [ ] 2.2 Check file changes, failure and removal, then try a thread an agent opens on real T3.
+- [x] 2.1 Use each successful reading and document whose threads count.
+- [x] 2.2 Check file changes, failure and removal, then try a thread an agent opens on real T3.
