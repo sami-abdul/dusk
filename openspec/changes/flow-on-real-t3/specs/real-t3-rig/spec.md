@@ -16,8 +16,13 @@ The check SHALL run Flow alone and in the full check, once with each T3 version 
 
 #### Scenario: The person answers
 
-- **WHEN** the page sends or undoes an answer, the server restarts or T3 goes away
+- **WHEN** the page or an inbox card sends an answer, someone undoes it, the server restarts or T3 goes away
 - **THEN** the check compares the card, the page and the messages, and rejects missing or repeated deliveries
+
+#### Scenario: T3 takes time to reconnect
+
+- **WHEN** T3 returns after 90 seconds away
+- **THEN** the check waits for automatic reconnection and reports either one delivery with a closed card or no delivery with the words and reason on an open question
 
 #### Scenario: The program revises the list
 

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
-import { check, Skip } from '../../mac-check/lib/report.mjs';
+import { check } from '../../mac-check/lib/report.mjs';
 import { sleep } from '../../t3-rig/lib/rig.mjs';
 import { begin } from '../lib/begin.mjs';
 import { Page } from '../lib/page.mjs';
@@ -160,6 +160,7 @@ export async function run({ report, rig, scene, out }) {
       const rows = await js(`[...document.querySelectorAll('[data-queue-row]')].map(n=>n.dataset.cardId)`);
       check(rows.length > 12 && ids.every((id, i) => rows.at(i - 12) === id), 'The questions are out of order.');
       await show(first);
+      await sleep(ROUND * 1000);
       check(!quiet(ids).length, 'The first list alerted.');
       return 'Flow opened, twelve cards came last in number order and none alerted.';
     });
@@ -250,7 +251,7 @@ export async function run({ report, rig, scene, out }) {
         const id = card(await snapshot(), one).id;
         const before = quiet([id]).length;
         prepare(one);
-        const request = press(one);
+        const request = { ...press(one), words: 'Use the darker shade.' };
         check((await post('/api/flow/answers', request)).taken, 'The press was refused.');
         await scene.stop('laptop');
         try {
@@ -261,22 +262,32 @@ export async function run({ report, rig, scene, out }) {
           await sleep(seconds * 1000);
         } finally {
           await scene.start('laptop');
-          // Discover the restored server promptly. Startup plus the next 30-second scan can exceed the delivery window.
-          if (seconds === 90) await post(`/api/environments/${scene.ids.laptop}/probe`, {});
-          await scene.online('laptop', 60);
         }
-        if (seconds < 120) await sent(one);
-        else {
-          const s = await when('a returned answer', (s) => answer(s, one)?.state === 'back');
-          check(open(s, one) && answer(s, one).why, 'The answer came back without an open question and a reason.');
+        // After 90 seconds the delivery deadline can fall on either side of automatic reconnection.
+        const [online, { s, at }] = await Promise.all([
+          scene.online('laptop', 60),
+          when('delivery or return after the outage', (s) => ['sent', 'back'].includes(answer(s, one)?.state), 60_000)
+            .then((s) => ({ s, at: Date.now() })),
+        ]);
+        const result = answer(s, one);
+        const returned = result.state === 'back';
+        check(result.id === request.id && result.answer === request.answer && result.words === request.words,
+          'The answer changed during the outage.');
+        check(seconds === 90 || returned === (seconds === 135), `Unexpected ${result.state} after ${seconds} seconds offline.`);
+        if (returned) {
+          check(open(s, one) && result.why?.trim(), 'The answer came back without an open question and a reason.');
           await until('the alert', () => quiet([id]).length > before);
           await sleep(ROUND * 1000);
+        } else {
+          check(card(s, one)?.resolutionNote === `${request.answer}\n${request.words}`, 'The card lost the answer.');
+          await sent(one, request.words);
         }
         await deliveries(rig, list.threads.design, received);
         const count = quiet([id]).length - before;
-        check(count === Number(seconds > 120), `Got ${count} alerts for this question.`);
-        if (seconds === 90) return 'Probed the restored link once. The pending answer arrived automatically, once.';
-        return seconds < 120 ? 'The thread received one copy.' : 'No copy in T3. The question reopened with a reason and one alert.';
+        check(count === Number(returned), `Got ${count} alerts for this question.`);
+        const elapsed = ((at - Date.parse(result.at)) / 1000).toFixed(1);
+        const outcome = returned ? 'Open again with the words, a reason and one alert. No copy in T3.' : 'Card closed. One copy in T3.';
+        return `${outcome} Observed ${elapsed} s after the press. The link took ${online} s after startup.`;
       });
     }
 
@@ -328,7 +339,9 @@ export async function run({ report, rig, scene, out }) {
       const ids = pair.map((q) => card(s, q).id);
       await until('one alert for the pair', () => quiet(ids).length);
       await sleep(ROUND * 1000);
-      check(quiet(ids).length === 1, 'Two new questions alerted separately.');
+      check(quiet([saved.id]).length === 0, 'The returned question alerted late.');
+      const alerts = quiet(ids);
+      check(alerts.length === 1 && alerts[0].title === '2 questions in Flow', 'Expected one alert naming exactly two questions.');
       return 'The card kept its ID and order without alerting. Two new cards made one alert.';
     });
 
@@ -401,8 +414,8 @@ export async function run({ report, rig, scene, out }) {
 
     await report.point('Answer on the card in Needs you', async () => {
       await page.card(card(await snapshot(), big).id);
-      const button = '[data-flow-answer="Blue"]';
-      if (!await js(`!!${find(button)}`)) throw new Skip('not there yet');
+      const button = `[data-flow-ask="${big.id}"] [data-flow-answer="Blue"]:enabled`;
+      await cdp.waitFor(find(button), 'the Blue answer on the question in Needs you', 15_000);
       prepare(big);
       await choose(button);
       await sent({ ...big, place: 'p0' });
