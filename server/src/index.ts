@@ -96,6 +96,8 @@ import {
 } from './actions/t3-dispatch.js';
 import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } from './adapters/index.js';
 import type { MacOs } from './adapters/macos.js';
+import { isFlowCard } from '@dusk/shared/flow';
+import { answerInFlow, canMove, watchFlowCards } from './flow/cards.js';
 import { FlowFile } from './adapters/flow.js';
 import { createWhatsAppMacAdapter, type WhatsAppMacOptions } from './adapters/whatsapp-mac.js';
 import { CLOSE_LIMIT_MS, createRestarter, registerRestartRoutes, type RestartProcess } from './restart.js';
@@ -924,6 +926,7 @@ export async function createApp(opts?: {
   let groupSources: GroupSources | null = null;
   const contexts = new ContextService(store, config, () => groupSources);
   const sync = new SyncEngine(store, config, push, voice, hostAdapters, contexts);
+  const stopFlowCards = watchFlowCards(sync, store, !!config.flowFile);
   /** Asks the plan of tidying one question at once. Null until tidying is there, further down. */
   let planAtOnce: PlanAtOnce | null = null;
   const answers = new AnswerReader({
@@ -2849,7 +2852,7 @@ export async function createApp(opts?: {
     const { id: asked } = z.object({ id: z.union([id.transform((one) => [one]), z.array(id).max(100)]) }).strict().parse(req.query);
     // Asked before a card is read, because that brings the group of each up to date.
     const hidden = contexts.hiddenGroups();
-    const found = store.listCardsForPage([...new Set(asked)]);
+    const found = store.listCardsForPage([...new Set(asked)]).filter(card => flow || !isFlowCard(card));
     const there = new Set(found.map((card) => card.id));
     return {
       cards: cardsForView(found, hidden).map((card) => environments.asShown(sync.asShown(card))),
@@ -3250,6 +3253,14 @@ export async function createApp(opts?: {
     const next = cardRequests.begin(card, press, { words, all, appDoes }, where, tasks);
     return 'refused' in next ? refuse(next.refused, next) : withOrder(await begin(next));
   }
+
+  // Every single-card action except a snooze has its own answer in Flow.
+  app.addHook('preHandler', async (req, reply) => {
+    const route = req.routeOptions.url;
+    if (req.method !== 'POST' || !route?.startsWith('/api/cards/:id/') || route === '/api/cards/:id/status') return;
+    const card = store.getCardById((req.params as { id: string }).id);
+    if (card && isFlowCard(card)) return reply.code(409).send(answerInFlow);
+  });
 
   app.post('/api/cards/:id/reply', { preSerialization: sayOutcome }, async (req, reply) => {
     const { id } = req.params as { id: string };
@@ -4614,6 +4625,7 @@ export async function createApp(opts?: {
       });
     }
 
+    if (!canMove(card, body.status, body.snoozedUntil)) return reply.code(409).send(answerInFlow);
     // Undo and Reopen have nothing left to do for a card that is back by itself, such as with a newer ask.
     if (body.status === 'open' && card.status === 'open') return { ok: true, snapshot: sync.emitSnapshot() };
     if (!matchesCardExpectations(card, body) ||
@@ -4781,6 +4793,7 @@ export async function createApp(opts?: {
       return reply.code(400).send({ error: 'snoozedUntil is required when batch-snoozing cards' });
     }
 
+    if (body.ids.some(id => !canMove(store.getCardById(id), body.status, body.snoozedUntil))) return reply.code(409).send(answerInFlow);
     // Among cards that are closed together, an alert stays.
     const ids = body.ids.filter((id) => {
       const card = isClosed(body.status) && store.getCardById(id);
@@ -4836,6 +4849,7 @@ export async function createApp(opts?: {
 
   app.post('/api/cards/batch-restore', async (req, reply) => {
     const body = batchCardRestoreRequestSchema.parse(req.body);
+    if (body.entries.some(e => !canMove(store.getCardById(e.id), e.status, e.snoozedUntil))) return reply.code(409).send(answerInFlow);
 
     const { restoredCount, skippedCount } = putBack(body.entries.map((e) => ({
       id: e.id,
@@ -6753,8 +6767,9 @@ export async function createApp(opts?: {
     store.recordAudit({ action, targetType, targetId, summary, detail }, also);
   /** The thread of a card as the workstreams name it. */
   const threadRefOf = ({ threadId }: InboxCard) => (threadId ? (threadId.startsWith('@') ? threadId.slice(1).replace('/', ':') : `${config.t3EnvironmentId}:${threadId}`) : null);
+  const tidyCards = () => sync.buildSnapshot().cards.filter(card => !isFlowCard(card));
   const cardsHand = new CardsHand({
-    cards: () => sync.buildSnapshot().cards,
+    cards: tidyCards,
     hidden: () => {
       const hidden = contexts.hiddenGroups();
       return (id) => {
@@ -6813,7 +6828,7 @@ export async function createApp(opts?: {
     move: (cardId, { to, until, priority }, words, seen) => {
       const card = store.getCardById(cardId);
       // It closed or hid meanwhile, it has other tasks by now, or the words waited for a connection until their time was over.
-      if (card?.status !== 'open' || isHidden(card, contexts.hiddenGroups()) || cardRequests.areGone(card, seen) || (until && Date.parse(until) <= Date.now())) {
+      if (card?.status !== 'open' || isFlowCard(card) || isHidden(card, contexts.hiddenGroups()) || cardRequests.areGone(card, seen) || (until && Date.parse(until) <= Date.now())) {
         return { back: null, priority: null };
       }
       const group = groupOf(card);
@@ -6866,14 +6881,14 @@ export async function createApp(opts?: {
     },
     thread: (environmentId, threadId) => environments.startedThread(environmentId, threadId),
     cardOf: (environmentId, threadId) => cardRequests.asksOf({ environmentId, threadId })[0],
-    card: (cardId) => sync.buildSnapshot().cards.find(({ id }) => id === cardId),
+    card: (cardId) => tidyCards().find(({ id }) => id === cardId),
     shown: (about) => maintenanceHands.map((hand) => hand.more({ ...about, name: '' }, () => '')).find((more) => typeof more === 'object' && more !== null) ?? null,
   });
   const maintenanceHands: Hand[] = [
     cardsHand,
     new WorkstreamsHand({
       found: foundWorkstreams,
-      card: (id) => sync.buildSnapshot().cards.find((one) => one.id === id),
+      card: (id) => tidyCards().find((one) => one.id === id),
       threadRefOf,
       tasksOn: (card) => cardRequests.tasksOn(card),
       note: (action, summary, detail, targetType, targetId, also) => noteAsked(action, summary, detail, targetType, targetId, also),
@@ -6907,7 +6922,7 @@ export async function createApp(opts?: {
     hidden: () => [...contexts.hiddenGroups()].sort(),
     examples: () => {
       const { groups, workstreams } = foundWorkstreams.answer();
-      const cards = sync.buildSnapshot().cards.filter(({ status }) => status === 'open').map(({ title }) => title);
+      const cards = tidyCards().filter(({ status }) => status === 'open').map(({ title }) => title);
       const shown = groups.filter(({ hidden }) => !hidden);
       return maintenanceExamples({ cards, groups: shown, workstreams: workstreams.filter(({ groupId }) => shown.some(({ id }) => id === groupId)) });
     },
@@ -7281,6 +7296,7 @@ export async function createApp(opts?: {
 
   // Fastify waits for open connections before onClose, including hijacked SSE streams.
   app.addHook('preClose', async () => {
+    stopFlowCards?.();
     automation.canLook = () => false;
     outgoing.stop();
     push.stop?.();

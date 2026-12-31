@@ -5,6 +5,7 @@
  * time zone when omitted).
  */
 
+import { isFlowCard } from './flow.js';
 import type { AskRead } from './contracts/asks.js';
 import type { Needed } from './contracts/needed.js';
 import type { InboxCard, NeedsOperatorItem, RunFailure } from './types.js';
@@ -28,7 +29,7 @@ export function goesOnByItself(
 }
 
 /** Day-based buckets for Needs you and Workstreams, ordered top to bottom. */
-export type WhenBucketKind = 'overdue' | 'today' | 'tomorrow' | 'day' | 'month' | 'no_date';
+export type WhenBucketKind = 'overdue' | 'today' | 'tomorrow' | 'day' | 'month' | 'no_date' | 'flow';
 
 /** Coarse urgency standing of a heading, for styling and badges. */
 export type WhenStanding = 'overdue' | 'today' | 'later' | 'no_date';
@@ -141,6 +142,7 @@ const BUCKET_RANK: Record<WhenBucketKind, number> = {
   day: 3,
   month: 4,
   no_date: 5,
+  flow: 6,
 };
 
 /** Non-blocking card kinds that stand under `No date` when undated and not urgent. */
@@ -636,6 +638,10 @@ const questionsHaveDays = (card: ScheduleCard): boolean =>
  * whichever of the two is needed first decides.
  */
 export function whenCardNeeded(card: ScheduleCard, nowMs = Date.now(), timeZone?: string): CardWhen {
+  if (isFlowCard(card)) return {
+    bucket: 'flow', heading: { id: 'flow', kind: 'flow', label: 'Flow', standing: 'today' },
+    item: null, ask: null, countsToday: true, asksNow: true,
+  };
   const own = whenItselfNeeded(card, nowMs, timeZone);
   const asked = card.request?.ask ? whenItselfNeeded(card.request.ask, nowMs, timeZone) : own;
   return compareCardWhen(asked, own) < 0 ? asked : own;

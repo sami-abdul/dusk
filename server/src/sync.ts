@@ -159,6 +159,7 @@ const DAY_WAITS_MS = 60_000;
 
 export class SyncEngine {
   flow?: FlowFile;
+  flowAnswers?: () => NonNullable<DashboardSnapshot['flow']>['answers'];
   /** Adds paired machines' threads to a snapshot. It leaves out the same groups the snapshot did. */
   environmentFeed?: (base: DashboardSnapshot, hiddenGroups: ReadonlySet<string>) => DashboardSnapshot;
   /** Joins each card that no thread waits behind with the agent that works on it. */
@@ -2524,7 +2525,7 @@ export class SyncEngine {
     const workspaces = this.config.workspaces.filter((ws) => !hiddenWorkspaces.has(ws.id));
     const allTrackers = this.store.listTrackerItems();
     const allRules = this.store.listRules();
-    const shownCards = cardsForView(this.store.listSnapshotCards(60, hiddenIds), hidden);
+    const shownCards = cardsForView(this.store.listSnapshotCards(60, hiddenIds, !!this.flow), hidden);
     const cards = shownCards.map((card) => this.asShown(card));
     const workstreams = outsideHidden(this.store.listWorkstreams(), hidden).map((w) => {
       if (w.threadId.startsWith('@') || !hasMaskedLink(w.title)) return w;

@@ -1,8 +1,8 @@
 ## 1. Keep the list and the inbox together
 
-- [ ] 1.1 Store questions by ID, preserve postponement and follow changes and answers.
-- [ ] 1.2 Sort and count them under Flow, outside groups, workstreams, tidying and rules.
-- [ ] 1.3 Refuse other ways of answering and group alerts from the same list.
+- [x] 1.1 Store questions by ID, preserve postponement and follow changes and answers.
+- [x] 1.2 Sort and count them under Flow, outside groups, workstreams, tidying and rules.
+- [x] 1.3 Refuse other ways of answering and group alerts from the same list.
 
 ## 2. Check both ends
 

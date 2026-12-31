@@ -8,6 +8,10 @@ import {
   type FlowList, type FlowPoint, type FlowPointState, type FlowProduct, type FlowQuestion, type FlowStandardQuestion,
 } from './contracts/flow.js';
 
+export function isFlowCard(card: { metadata?: Record<string, unknown> }): card is { metadata: { flowAsk: string } } {
+  return typeof card.metadata?.flowAsk === 'string';
+}
+
 export const STATE_WORDS: Record<FlowPointState, string> = {
   proven: 'Proven', built: 'Built', being_built: 'Being built', waiting: 'Waiting', stuck: 'Stuck', not_started: 'Not started',
 };

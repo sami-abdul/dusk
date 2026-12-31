@@ -251,6 +251,7 @@ const SECTION_TONE: Record<WhenBucketKind, SectionTone> = {
   day: 'muted',
   month: 'muted',
   no_date: 'muted',
+  flow: 'muted',
 };
 
 /**

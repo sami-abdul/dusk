@@ -1218,8 +1218,8 @@ export class Store {
    * Host alerts are kept whatever group they are filed under. Which group a card is in never
    * decides its place, so the order says what comes first of the same moment.
    */
-  listSnapshotCards(resolvedLimit = 60, hiddenGroups: readonly string[] = []): InboxCard[] {
-    const shown = `(${outsideOf(hiddenGroups)} OR source_ref LIKE 'health:%')`;
+  listSnapshotCards(resolvedLimit = 60, hiddenGroups: readonly string[] = [], includeFlow = true): InboxCard[] {
+    const shown = `(${outsideOf(hiddenGroups)} OR source_ref LIKE 'health:%')` + (includeFlow ? '' : " AND fingerprint NOT GLOB 'flow:*'");
     const active = this.db
       .prepare(
         `SELECT id FROM cards
@@ -2604,7 +2604,8 @@ export class Store {
     }
     let isNew = !existing;
     let reopenedAt: string | null = null;
-    if (existing) {
+    // Flow supplies the exact status and snooze of its question, even after a change of words.
+    if (existing && !input.metadata.flowAsk) {
       // Detect recurring outage or fresh ask episode after an earlier automatic/manual resolution
       const isRecurringConnectorAlert =
         (input.kind === 'connector_alert' || input.id?.startsWith('auto-health:')) &&
