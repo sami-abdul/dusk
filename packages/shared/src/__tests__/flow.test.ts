@@ -235,9 +235,9 @@ describe('the words', () => {
     expect(askedIn(`Go on or stop? ${names}`)).toEqual({ asks: 'Go on or stop?', rest: names });
     expect(askedIn(`${'Es geht um die Rechnung. '.repeat(7)}Änderst du sie? Danach nicht mehr.`).asks).toBe('Änderst du sie?');
     expect(askedIn(`${'Both gave an address. '.repeat(8)}Does it go to Dr. Reyes, i.e. The first payer? Or not.`).asks).toBe('Does it go to Dr. Reyes, i.e. The first payer?');
-    const options = `${'Both gave an address. '.repeat(8)}\n\n`;
-    for (const gap of [' ', '\n\n']) expect(askedIn(`${options}Which one?${gap}- The first\n\n- The second`).rest).toBe(`${options}- The first\n\n- The second`);
-    expect(askedIn(`${options.trim()} Which one?\n\n- The first`).rest).toBe(`${options.trim()}\n\n- The first`);
+    const options = `${'Both gave an address. '.repeat(8).trim()}\n\n`;
+    for (const gap of [' ', '\n\n']) expect(askedIn(`${options}Which one?${gap}The first\n\n- The second`).rest).toBe(`${options}The first\n\n- The second`);
+    expect(askedIn(`${options.trim()} Which one?\n\n- The first`).rest).toBe(`${options}- The first`);
     const none = 'a'.repeat(LONG_TEXT + 1);
     expect(askedIn(none)).toEqual({ asks: none, rest: '' });
     expect(wordsOf(point('cart-12'), { question: 'Whose address (Two people can pay for one order) is on the bill?', answers: [] }).asks).toBe('Whose address is on the bill?');
