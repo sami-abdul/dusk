@@ -45,11 +45,12 @@ function align(store: Store, list: FlowList | undefined, answers: readonly FlowA
       const notify = !first && (back || (!old && !closed));
       const waiting = old?.status === 'open' || old?.status === 'snoozed';
       const snoozedUntil = !back && old?.snoozedUntil && Date.parse(old.snoozedUntil) > now ? old.snoozedUntil : null;
+      const subject = isWholeAsk(entry) ? wholeOf(entry, placed) : entry.title;
       const { card } = store.upsertCard({
         fingerprint, kind: 'decision', workspace: 'flow', groupId: null, priority: 'normal', basePriority: 'normal', score: 60,
-        title: isWholeAsk(entry) ? wholeOf(entry, placed) : entry.title,
+        title: subject, sender: subject,
         summary: ask.question, body: ask.question, recommendedDefault: null, defaultDeadlinePkt: null, reversibleDefault: false,
-        items: [], threadId: null, threadTitle: null, threadLink: null, sourceRef: null, sender: null, channel: null, buriedTurns: 0,
+        items: [], threadId: null, threadTitle: null, threadLink: null, sourceRef: null, channel: null, buriedTurns: 0,
         status: closed ? 'done' : snoozedUntil ? 'snoozed' : 'open', snoozedUntil,
         askCreatedAt: notify || !old ? at : old.askCreatedAt,
         resolvedAt: closed ? answer.at : null,

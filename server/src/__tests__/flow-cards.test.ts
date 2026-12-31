@@ -85,6 +85,9 @@ it('keeps the same card and snooze from point to part, then closes with the answ
   expect(d.store.getCardByFingerprint('flow:bill')?.resolutionNote).toContain('no longer');
   d.answers({ id: 'one', ask: 'q1', answer: 'Yes', words: 'For the shop.', state: 'waiting', at: at(119) });
   expect(d.card()).toMatchObject({ status: 'done', resolutionNote: 'Yes\nFor the shop.' });
+  expect((await d.call('GET', '/cards/closed?id=' + id)).body.cards[0]).toMatchObject({
+    id, sender: 'Web shop', summary: 'Which colour for q1?', resolutionNote: 'Yes\nFor the shop.',
+  });
   expect(d.alerts).toEqual([]);
 });
 
