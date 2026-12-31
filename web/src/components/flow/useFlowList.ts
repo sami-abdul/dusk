@@ -17,11 +17,13 @@ export function readFlowList(rev: string): Promise<ShownList> {
   pending = undefined;
   if (last?.rev === rev) return Promise.resolve(last);
   const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(new DOMException('Flow took too long.', 'TimeoutError')), 20_000);
   const read = flowApi.read(controller.signal).then(({ list, ...reading }) => {
     controller.signal.throwIfAborted();
     last = { ...reading, list: placeList(list) };
     return last;
   }).finally(() => {
+    clearTimeout(timeout);
     if (pending?.controller === controller) pending = undefined;
   });
   pending = { rev, read, controller };

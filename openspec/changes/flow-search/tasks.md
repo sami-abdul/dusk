@@ -8,3 +8,9 @@
 - [x] 2.2 Share the available rows with the other groups. Test the order, labels, open cards and long titles.
 - [x] 2.3 Open the card from the palette and its address. Test desktop, phone, encoded IDs and a missing point.
 - [x] 2.4 Measure typing on a built page with 2,500 long titles.
+
+## 3. Keep search usable while the list changes
+
+- [ ] 3.1 Keep a matching selection across revisions and report slow or failed reads. End a stalled read at 20 seconds.
+- [ ] 3.2 Limit points to four rows when other groups need space and keep a row for an exact match.
+- [ ] 3.3 Show the title as written, including tags and backticks.

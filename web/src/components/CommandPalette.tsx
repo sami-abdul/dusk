@@ -1,4 +1,5 @@
 import { BRAND, getActionableHealthSummary, inGroup, isPhone, isPutAway, OFFERED_TOOLS, sortOpenCards, THREAD_STATES, type Grouped } from '@dusk/shared';
+import { isFlowCard } from '@dusk/shared/flow';
 import { plainWords } from '@dusk/shared/markdown';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -37,6 +38,7 @@ import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hove
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { formatRelativeTime } from '@/lib/api';
+import { useAgainWhenBack } from '@/lib/away';
 import { cardHeadline, cardSource, URGENCY_TONE } from '@/lib/card-kinds';
 import { cardText, issuesOf } from '@/lib/card-search';
 import { plainLine } from '@/lib/comms-words';
@@ -117,9 +119,10 @@ function firstOf<T>(groups: T[][], room: number, least: number, extra?: { after:
     const more = Math.max(0, Math.min(group.length - least, left));
     left -= more;
     const rows = group.slice(0, least + more);
-    // Search can use the space left after the earlier groups without taking any of their rows.
-    if (extra?.after === group && left > 0) {
-      const added = extra.take(left);
+    if (extra?.after === group) {
+      // At most four points compete with later groups. More can fill otherwise empty rows.
+      const spare = room - groups.reduce((sum, group) => sum + group.length, 0);
+      const added = extra.take(Math.max(0, Math.min(left, Math.max(4, spare))));
       left -= added.length;
       rows.push(...added);
     }
@@ -131,6 +134,7 @@ interface PaletteResult {
   id: string;
   group: string;
   label: string;
+  literal?: boolean;
   sublabel: string;
   icon: typeof Inbox;
   urgency?: UrgencyLevel;
@@ -185,7 +189,7 @@ function ResultRow({
       </span>
       <div className="relative z-10 min-w-0 flex-1">
         <div className="truncate font-medium text-[var(--ink)] max-sm:line-clamp-2 max-sm:whitespace-normal">
-          <InlineMarkdown plainLinks text={item.label} />
+          {item.literal ? item.label : <InlineMarkdown plainLinks text={item.label} />}
         </div>
         <div className={`text-xs text-[var(--ink-tertiary)] ${item.group === 'Flow' ? 'line-clamp-2 break-words' : 'truncate'}`}>{item.sublabel}</div>
       </div>
@@ -273,16 +277,25 @@ export function CommandPalette({
 
   const rev = open && hasFlow && onSelectPoint ? snapshot.flow?.rev : undefined;
   const [points, setPoints] = useState<Awaited<ReturnType<typeof pointsFor>>>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, retry] = useState(0);
+  useAgainWhenBack(failed, () => retry((n) => n + 1));
   useEffect(() => {
-    if (!rev) return;
+    setFailed(false);
+    if (!rev) {
+      setPoints(undefined);
+      return;
+    }
     let left = false;
     void import('./flow/point-results').then(async ({ pointsFor }) => {
       if (left) return;
       const found = await pointsFor(rev);
       if (!left) setPoints(found);
-    }).catch(() => {}); // The other groups still work when the list is unavailable.
+    }).catch(() => { if (!left) setFailed(true); });
     return () => { left = true; };
-  }, [rev]);
+  }, [rev, attempt]);
+  const flowStatus = rev && query.trim() && points?.rev !== rev ? failed ? 'Could not read Flow.' : 'Reading Flow…' : null;
+  const marked = selectedId?.startsWith('flow-point:') ? selectedId.slice('flow-point:'.length) : null;
 
   useIsoLayoutEffect(() => {
     if (open) {
@@ -425,7 +438,7 @@ export function CommandPalette({
           return {
             id: c.id,
             ...CARD_PLACE[c.status],
-            label: cardHeadline(c),
+            label: cardHeadline(c), literal: isFlowCard(c),
             sublabel: withGroup(c, issue ? `${issue.issueKey} · ${plainWords(issue.title)}` : cardSource(c)),
             urgency: c.status === 'open' ? getUrgencyLevel(c) : undefined,
             onSelect: pick(() => onSelectCard(c.id)),
@@ -538,11 +551,11 @@ export function CommandPalette({
       out, hitsOf(waiting), hitsOf(later.filter(hasItInItsName)), workstreams, threads, hitsOf(later.filter((c) => !hasItInItsName(c))),
       messages, health, named, hitsOf(q ? cardsThatAre('done', 'hidden') : []),
     ];
-    const matches = q && points && points.rev === rev ? points.matches(q, waiting) : [];
+    const matches = q && rev && points ? points.matches(q, waiting) : [];
     const extra = matches.length && points && onSelectPoint ? {
       after: workstreams,
-      take: (room: number) => matches.slice(0, room).map((point): PaletteResult => ({
-        id: `flow-point:${point.id}`, group: 'Flow', icon: ChartNoAxesGantt, ...points.words(point),
+      take: (room: number) => points.rows(matches, q, room, marked).map((point): PaletteResult => ({
+        id: `flow-point:${point.id}`, group: 'Flow', literal: true, icon: ChartNoAxesGantt, ...points.words(point),
         onSelect: pick(() => onSelectPoint(point.id)),
       })),
     } : undefined;
@@ -551,7 +564,7 @@ export function CommandPalette({
     return { results: lines, leftOut: q ? groups.flat().length + matches.length + mentioned.length - lines.length : 0 };
     // A start or a text is kept while this is closed.
   }, [
-    open, query, snapshot, work, workspaceFilter, touch, dark, hasFlow, rev, points, onSelectPoint, onNavigate, onSelectCard, onSelectWorkstream, onSelectWork, onSelectComms, onSyncNow,
+    open, query, snapshot, work, workspaceFilter, touch, dark, hasFlow, rev, points, marked, onSelectPoint, onNavigate, onSelectCard, onSelectWorkstream, onSelectWork, onSelectComms, onSyncNow,
     onOpenActivity, onNewWorkstream, onOpenChat, onOpenSettings, onShowShortcuts, onToggleTheme, onClose,
   ]);
 
@@ -703,7 +716,7 @@ export function CommandPalette({
                 {...hover.handlers}
                 className="relative flex flex-col"
               >
-                {results.length === 0 ? (
+                {results.length === 0 && !flowStatus ? (
                   <div className="py-8 text-center text-xs text-[var(--ink-tertiary)]">
                     <p>No matches found.</p>
                     <p>Of closed cards, only the latest are searched. Older questions from your agents are in T3.</p>
@@ -727,8 +740,8 @@ export function CommandPalette({
               </div>
             </div>
             {/* Always here, because a screen reader says only what changes in a line it knows. */}
-            <p role="status" className={leftOut > 0 ? 'border-t border-[var(--hairline)] px-4 py-2 text-xs text-[var(--ink-tertiary)]' : undefined}>
-              {leftOut > 0 && `${leftOut} more. Add a word to narrow it down.`}
+            <p role="status" className={flowStatus || leftOut > 0 ? 'border-t border-[var(--hairline)] px-4 py-2 text-xs text-[var(--ink-tertiary)]' : undefined}>
+              {flowStatus ?? (leftOut > 0 && `${leftOut} more. Add a word to narrow it down.`)}
             </p>
           </motion.div>
         </motion.div>

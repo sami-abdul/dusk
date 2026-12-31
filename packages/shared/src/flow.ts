@@ -139,16 +139,18 @@ export function pointSearch({ points }: PlacedList) {
     const query = text.trim().toLowerCase();
     if (!query) return [];
     const words = query.split(/\s+/u);
+    const exact: Point[] = [];
     const byIdOrNumber: Point[] = [];
     const byTitle: Point[] = [];
     const rest: Point[] = [];
     for (const { point, id, number, title } of index) {
       if (point.ask && openQuestions?.has(point.ask.id)) continue;
-      if (id.startsWith(query) || number?.startsWith(query)) byIdOrNumber.push(point);
+      if (id === query || number === query) exact.push(point);
+      else if (id.startsWith(query) || number?.startsWith(query)) byIdOrNumber.push(point);
       else if (title.startsWith(query)) byTitle.push(point);
       else if (words.every((word) => id.includes(word) || number?.includes(word) || title.includes(word))) rest.push(point);
     }
-    return byIdOrNumber.concat(byTitle, rest);
+    return exact.concat(byIdOrNumber, byTitle, rest);
   };
 }
 

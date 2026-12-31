@@ -15,6 +15,17 @@ export async function pointsFor(rev: string) {
       // An ID or number can find a point without finding its card.
       return find(query, new Set(open.flatMap((card) => isFlowCard(card) ? [card.metadata.flowAsk] : [])));
     },
+    rows(matches: Point[], query: string, room: number, marked: string | null) {
+      const first = matches[0];
+      const exact = first.id.toLowerCase() === query || first.number?.toLowerCase() === query;
+      const rows = matches.slice(0, Math.max(room, exact ? 1 : 0));
+      // A newer list can move the selected point beyond the visible rows.
+      if (marked && !rows.some((point) => point.id === marked)) {
+        const point = matches.find((point) => point.id === marked);
+        if (point) rows[Math.max(exact ? 1 : 0, rows.length - 1)] = point;
+      }
+      return rows;
+    },
     words(point: Point) {
       return {
         label: Array.from(point.title.slice(0, 320)).slice(0, 160).join(''),

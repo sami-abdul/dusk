@@ -38,7 +38,12 @@ describe('finding a point', () => {
       { title: 'Page 3.2' }, { title: '3.2 ends' }, { number: '3.2' },
       { id: '3.20' }, { number: '3.2', title: '3.2 starts' }, { title: '3.21 starts' }, { number: '13.2' },
     ]);
-    expect(pointSearch(list)('3.2').map(({ id }) => id)).toEqual(['p-2', '3.20', 'p-4', 'p-1', 'p-5', 'p-0', 'p-6']);
+    expect(pointSearch(list)('3.2').map(({ id }) => id)).toEqual(['p-2', 'p-4', '3.20', 'p-1', 'p-5', 'p-0', 'p-6']);
+  });
+
+  it('ranks an exact ID ahead of its prefixes', () => {
+    const list = small([{ id: 'post-100' }, { id: 'post-10' }, { id: 'post-1' }]);
+    expect(pointSearch(list)('POST-1').map(({ id }) => id)).toEqual(['post-1', 'post-100', 'post-10']);
   });
 
   it('uses the start of the whole query to rank titles', () => {

@@ -2867,16 +2867,18 @@ async function main() {
 
       await section('search opens a point far down a folded part and its address opens the card on a phone', async () => {
         const id = 'post-31 & café+日';
+        const title = 'Show `postage` before <checkout> & payment';
         const card = `document.querySelector('[data-flow-card]')?.dataset.flowCard === ${q(id)}`;
         const point = `new URL(location.href).searchParams.get('point')`;
         const parcels = Array.from({ length: 100 }, (_, n) => ({ id: `parcel-${n}`, part: 'cart', title: `Parcel ${n}`, state: 'built' }));
-        await bring((list) => ({ ...list, points: [...list.points, ...parcels, { id, part: 'cart', title: 'Show postage before checkout', state: 'built' }] }));
+        await bring((list) => ({ ...list, points: [...list.points, ...parcels, { id, part: 'cart', title, state: 'built' }] }));
         await flowAt({ width: 1440, height: 900 });
         await cdp.selectTab('Open changes', '[data-flow-page]');
         await cdp.press('k', { meta: true });
         await until(`document.activeElement?.getAttribute('aria-label') === 'Search'`, 'search from another tab');
         await cdp.type('post-31');
         await until(`document.querySelector('[data-palette-result]')?.dataset.paletteResult === ${q('flow-point:' + id)}`, 'the point comes first');
+        equal(await js(`document.querySelector('[data-palette-result]').textContent.includes(${q(title)})`), true, 'the title keeps its marks and angle brackets');
         await cdp.press('Enter');
         await until(`${card} && !document.querySelector('[aria-label="Command palette"]')`, 'the card opens');
         await until(`(() => {
