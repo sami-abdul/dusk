@@ -133,6 +133,8 @@ This takes Dusk off your computer. It first copies your inbox and settings to a 
 sh ~/dusk/scripts/remove.sh
 ```
 
+If you put Dusk in T3's window, choose **View > Restore Bundled Frontend** in T3 first. That lets Dusk remove the copy of T3's interface in `~/.dusk-inside-t3`. If T3 still uses it or Dusk cannot tell, the folder stays.
+
 ## When something fails
 
 Every command says in a line or two what is wrong and what to do. The most frequent cases:
