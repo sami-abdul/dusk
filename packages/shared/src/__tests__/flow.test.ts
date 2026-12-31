@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FLOW_ANSWER_STANDS_MS, FLOW_STATES, type FlowAnswer, type FlowList, type FlowPoint } from '../contracts/flow.js';
 import {
   answerKey, answerPlace, answersWords, answerStands, askedFirst, askedIn, dayWords, forWords, hasGivenUp, inTurn, isAnswered, isPoint, isWholeAsk, keyOf,
-  linkWords, LONG_TEXT, madeWords, namedIn, NO_REASON, numberOf, onTheWay, partOf, placeList, placeOf, questionOf, reasonOf, reasonsOf, sinceOf, tally, threadOf, titleOf,
+  linkWords, LONG_TEXT, madeWords, namedIn, NO_REASON, numberOf, onTheWay, partOf, placeList, placeOf, pointSearch, questionOf, reasonOf, reasonsOf, sinceOf, tally, threadOf, titleOf,
   wholeOf, wordsOf, type Entry, type PlacedList,
 } from '../flow.js';
 import { flowAnswerRequestSchema, flowAnswerSchema, flowListSchema } from '../schemas.js';
@@ -22,6 +22,51 @@ const shopWith = (change: (list: FlowList) => void): PlacedList => {
 const small = (points: Partial<FlowPoint>[], over: Partial<FlowList> = {}): PlacedList => placeList({
   made: new Date(NOW).toISOString(), threads: [], products: [{ id: 'p', name: 'Post', steps: ['Planned', 'Built', 'Live'], parts: [{ id: 'a', name: 'Letters' }] }],
   points: points.map((one, at) => ({ id: `p-${at}`, title: `Point ${at}`, state: 'stuck', ...(one.product === undefined && { part: 'a' }), ...one })), questions: [], groups: [], changes: [], ...over,
+});
+
+describe('finding a point', () => {
+  it('takes every word in any order across the title, number and ID, keeping punctuation', () => {
+    const find = pointSearch(shop);
+    expect(find('  ORDER  3.2\tCart-12 two ')).toEqual([point('cart-12')]);
+    expect(find('order 3.4 cart-12 two')).toEqual([]);
+    expect(find('cart12')).toEqual([]);
+    expect(find('   ')).toEqual([]);
+  });
+
+  it('keeps list order within number and ID prefixes, title prefixes and the remaining matches', () => {
+    const list = small([
+      { title: 'Page 3.2' }, { title: '3.2 ends' }, { number: '3.2' },
+      { id: '3.20' }, { number: '3.2', title: '3.2 starts' }, { title: '3.21 starts' }, { number: '13.2' },
+    ]);
+    expect(pointSearch(list)('3.2').map(({ id }) => id)).toEqual(['p-2', '3.20', 'p-4', 'p-1', 'p-5', 'p-0', 'p-6']);
+  });
+
+  it('uses the start of the whole query to rank titles', () => {
+    const list = small([{ title: 'Post a letter today' }, { title: 'Post today' }]);
+    expect(pointSearch(list)('post today')).toEqual([list.points[1], list.points[0]]);
+  });
+
+  it('finds a letter or a long word past the visible part of the title', () => {
+    const list = small([{ title: 'a'.repeat(2900) + 'É'.repeat(100), id: 'Straße-一' }]);
+    const find = pointSearch(list);
+    expect(find('é')).toEqual(list.points);
+    expect(find('é'.repeat(100))).toEqual(list.points);
+    expect(find('STRAßE-一')).toEqual(list.points);
+  });
+
+  it('leaves out changes, whole questions and the text of a point’s question', () => {
+    const find = pointSearch(shop);
+    expect(find('Show the last order on the first page')).toEqual([]);
+    expect(find('Which language does the shop open in?')).toEqual([]);
+    expect(find('Whose address is on the bill?')).toEqual([]);
+  });
+
+  it('leaves a point out only while its own question has an open card', () => {
+    const list = small([{ id: 'cart-12', ask: asked('ask-12').ask }, { id: 'cart-120' }]);
+    const find = pointSearch(list);
+    expect(find('cart-12', new Set(['ask-12']))).toEqual([list.points[1]]);
+    expect(find('cart-12', new Set(['ask-14']))).toEqual(list.points);
+  });
 });
 
 describe('where each entry stands', () => {
