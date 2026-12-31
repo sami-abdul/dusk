@@ -1432,11 +1432,7 @@ export class EnvironmentAggregator {
       // A form answer or approval feedback can be the person's first word. Count it before removing T3's copies.
       const opened = isOpenedByPerson(held.row.byFlow ? { ...held.row, byFlow: false } : held.row);
       const firstWord = opened ? -Infinity : held.evidence.marks.find((m) => m.human)?.at ?? held.evidence.humanAt;
-      if (held.row.byFlow && !opened) {
-        // The list may have arrived before the separate lookup of the first message for a command.
-        const command = threadId.startsWith('mcp:') && held.evidence.marks.some(m => m.id === threadId && m.sent && !m.byAgent);
-        held.evidence.otherwiseFrom = command ? -Infinity : Number.isFinite(firstWord) ? firstWord : Infinity;
-      } else held.evidence.otherwiseFrom = undefined;
+      held.evidence.otherwiseFrom = held.row.byFlow && !opened ? (Number.isFinite(firstWord) ? firstWord : Infinity) : undefined;
       held.evidence.plainSince = plainSince;
       held.evidence.agentSince = Math.max(held.row.byFlow ? -Infinity : firstWord, this.cards.oldUntil.agentTurns - PLAIN_MS);
       // What they said to a request of T3's own counts from when T3 says how that ended, so this comes first.

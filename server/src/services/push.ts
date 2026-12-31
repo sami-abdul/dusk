@@ -453,10 +453,11 @@ export class PushService {
    * where it was seen to wait for it, so that none tells of its day that told of itself the same day.
    */
   private newsOf(card: InboxCard, nowDate: Date): News | null {
-    const news = this.newsOfCard(card, nowDate) ?? this.newsOfLaterDay(card, nowDate);
+    const news = this.newsOfCard(card, nowDate);
     // Use the time of the alert, including that of a day missed while the inbox was away.
     const until = card.metadata?.flowQuietUntil;
-    return news && typeof until === 'number' && Date.parse(news.askCreatedAt) <= until ? null : news;
+    if (news && !(typeof until === 'number' && Date.parse(news.askCreatedAt) <= until)) return news;
+    return this.newsOfLaterDay(card, nowDate);
   }
 
   /** A card that told of what it asks first can ask something else for a later day. That tells of itself on its day, by its own words. */
@@ -467,6 +468,7 @@ export class PushService {
       if (!day || day.waits || day.alertsAt > nowDate.getTime() || !asks.some((key) => this.store.hasPushBeenSent(waitsKey(day.names, key)))) continue;
       const keys = asks.map((key) => dayKey(day.names, key));
       const since = Math.max(day.alertsAt, Date.parse(card.askCreatedAt));
+      if (typeof card.metadata?.flowQuietUntil === 'number' && since <= card.metadata.flowQuietUntil) continue;
       if (keys.some((key) => this.store.hasPushBeenSent(key)) || isKnownSince(card, since, part.items)) continue;
       return { ...namingDue(part, nowDate.getTime()), askCreatedAt: new Date(since).toISOString(), day: day.names, keys };
     }

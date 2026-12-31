@@ -361,3 +361,21 @@ describe.each(['history', 'link'])('first list alerts via %s', (way) => {
     await vi.waitFor(() => expect(d.alerts).toEqual([future.id]));
   });
 });
+
+it('asks who opened a long thread named before the link comes up', async () => {
+  const db = signUp(database());
+  const saved = await dusk(null, db, { flowFile: db + '.json' });
+  const id = 'mcp:chairs';
+  name(saved, id);
+  await saved.close();
+  const t3 = await anotherMachine();
+  const { row, messages } = byAgent(id, NEEDS('Choose the paint'));
+  t3.hold(row, [
+    { ...messages[0], senderThreadId: undefined },
+    ...Array.from({ length: 250 }, (_, i) => said('note' + i, 'assistant', 'Still working.', 0)),
+    messages[1],
+  ]);
+  const d = await dusk(t3, db, { t3EnvironmentId: t3.id });
+  await check(d, id);
+  await vi.waitFor(() => expect(d.alerts).toEqual([d.store.listCards('open')[0].id]));
+});
