@@ -3196,7 +3196,7 @@ export async function t3AlertStillDue(
   }>(
     config,
     `SELECT t.title, t.deleted_at IS NOT NULL AS deleted, t.archived_at IS NOT NULL AS archived,
-      ${SETTLED_THREAD_SQL} AS settled, ${requestId || card.answered ? TOP_THREAD_SQL : OWN_THREAD_SQL} AS asks,
+      ${SETTLED_THREAD_SQL} AS settled, ${requestId || card.answered || config.flowThreads?.has(card.threadId) ? TOP_THREAD_SQL : OWN_THREAD_SQL} AS asks,
       ${request} AS request_status
       FROM (SELECT 1) LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = '${thread}'`,
     1
@@ -4763,7 +4763,7 @@ export async function findInactiveThreadIds(
         if (Number.isFinite(latest)) settledAt.set(r.thread_id, new Date(latest).toISOString());
       } else if (r.top !== 1 || isExcludedThreadTitle(config, title) || isMetaThreadTitle(config, title)) {
         nonUser.add(r.thread_id);
-      } else if (r.own !== 1 && !answered.has(r.thread_id)) {
+      } else if (r.own !== 1 && !answered.has(r.thread_id) && !config.flowThreads?.has(r.thread_id)) {
         agents.add(r.thread_id);
       }
     }
@@ -8627,6 +8627,11 @@ async function readT3History(
   const { answeredThreads = new Map<string, string>() } = options ?? {};
   // The person's own threads are among these too, so there can be many. This many of the longest IDs still fit in one query.
   const answeredIds = quoted(answeredThreads.keys(), 500);
+  // A long list would exceed the reader's command line. Then check membership as the rows come in.
+  const flow = config.flowThreads;
+  const longList = flow && flow.size > 200;
+  const ownIds = flow?.size && !longList ? answeredIds + ',' + quoted(flow.ids()) : answeredIds;
+  const eligible = longList ? TOP_THREAD_SQL : `(${OWN_THREAD_SQL} OR (${TOP_THREAD_SQL} AND t.thread_id IN (${ownIds})))`;
 
   // Page all eligible metadata for Workstreams. Only recent threads need a message scan.
   const pageSize = 200;
@@ -8666,7 +8671,7 @@ async function readT3History(
     WHERE t.deleted_at IS NULL
       AND t.archived_at IS NULL
       AND NOT ${SETTLED_THREAD_SQL}
-      AND (${OWN_THREAD_SQL} OR (${TOP_THREAD_SQL} AND t.thread_id IN (${answeredIds})))
+      AND ${eligible}
       ${titleExclSql}
     ORDER BY CASE
       WHEN t.updated_at < '${since14d}' THEN 4
@@ -8686,7 +8691,10 @@ async function readT3History(
     for (let offset = 0; ; offset += pageSize) {
       const page = await runT3SqlDetailed<RawThreadRow>(config, pageQuery(numbers, offset), pageSize, { columns: THREAD_COLUMNS });
       if (page.error) return page;
-      for (const row of page.rows) threads.set(row.thread_id, { ...row, title: shortTitle(row.title ?? '') });
+      for (const row of page.rows) {
+        if (longList && row.own_since === '' && !flow.has(row.thread_id) && !answeredThreads.has(row.thread_id)) continue;
+        threads.set(row.thread_id, { ...row, title: shortTitle(row.title ?? '') });
+      }
       if (page.rows.length < pageSize || offset + pageSize >= page.rows[0].total_threads) return null;
     }
   };
@@ -9374,6 +9382,8 @@ async function readT3History(
           activeModel,
           lane,
           closingState: entry.block.state,
+          ...(typeof th.own_since === 'string' && flow?.quietPast(th.thread_id, Date.parse(askMsg.created_at),
+            Math.min(Date.parse(th.own_since) || Infinity, Date.parse(answeredThreads.get(th.thread_id) ?? '') || Infinity))),
           // Tells a report that a run repeats from the same words of a later run.
           ...(entry.block.state === 'FAILED' && askMsg.run_id && { runId: askMsg.run_id }),
           openPrCount: openPrs.length,
@@ -9537,10 +9547,10 @@ async function readT3History(
     });
   };
 
-  /** What counts in a thread: all of one that the person opened, and in another what came once they had a word there. */
+  /** What counts in a thread: all of one that the person opened or named, and in another what came once they had a word there. */
   const messagesOf = ({ thread_id: id, own_since: since }: RawThreadRow) => {
     const messages = msgsByThread.get(id) ?? [];
-    return typeof since === 'string' ? forThePerson(messages, since, answeredThreads.get(id)) : messages;
+    return typeof since === 'string' && !config.flowThreads?.has(id) ? forThePerson(messages, since, answeredThreads.get(id)) : messages;
   };
   for (const [index, th] of activeThreads.entries()) {
     if (index > 0) await yieldToEventLoop();

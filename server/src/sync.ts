@@ -69,6 +69,7 @@ import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.
 import { classifyWorkspace, T3_PROFILE_MISMATCH, t3ProfileState } from './config.js';
 import type { GroupOf } from './contexts/grouping.js';
 import type { Store } from './db.js';
+import { FlowThreads } from './flow/threads.js';
 import { sortDueCards } from './due-cards.js';
 import { KeptConversations } from './kept-conversations.js';
 import { quietHoursToPkt } from './onboarding/quiet-hours.js';
@@ -242,7 +243,7 @@ export class SyncEngine {
   private closing = false;
   private queuedResync = false;
   /** A pass that weighs the threads again waits for the one that runs. */
-  private weighing = false;
+  private weighing: 'quiet' | 'alert' | null = null;
   private queuedNotifyPush = false;
   /** Whether every sync queued behind the running one came from the 30-second timer. */
   private queuedCached = true;
@@ -307,6 +308,7 @@ export class SyncEngine {
     readonly people = new CommsPeople(store, config)
   ) {
     this.adapters = adapters ?? createHostAdapters(config, voice);
+    config.flowThreads = FlowThreads.load(store, Boolean(config.flowFile));
     this.lastSyncedAt = this.store.getMeta('last_synced_at') ?? new Date(0).toISOString();
     this.accountReads = new AccountReads({
       store, config,
@@ -316,6 +318,15 @@ export class SyncEngine {
       onAligned: () => this.requests?.follow(),
       onFiled: (filed) => this.accountFiled(filed),
     });
+  }
+
+  onFlowThreads?: (ids: string[]) => void;
+
+  nameFlowThreads(threads: readonly { id: string }[]): void {
+    const added = this.config.flowThreads?.add(this.store, threads);
+    if (!added?.length) return;
+    this.onFlowThreads?.(added);
+    this.weighAgain(true);
   }
 
   readingAccount(id: string): boolean {
@@ -1376,17 +1387,22 @@ export class SyncEngine {
    * Weighs this computer's threads once more, after the pass that runs now, because something besides T3 says what counts
    * in one of them. Several calls before that make one pass.
    */
-  weighAgain(): void {
-    if (this.weighing || this.closing || !t3HistoryAvailable(this.config)) return;
-    this.weighing = true;
+  weighAgain(alert = false): void {
+    if (this.closing || !t3HistoryAvailable(this.config)) return;
+    if (this.weighing) {
+      if (alert) this.weighing = 'alert';
+      return;
+    }
+    this.weighing = alert ? 'alert' : 'quiet';
     void (async () => {
       for (;;) {
         const running = this.inFlight ?? this.fastInFlight;
         if (!running || this.closing) break;
         await running.catch(() => undefined);
       }
-      this.weighing = false;
-      await this.syncT3Fast({ force: true });
+      const pushAfter = this.weighing === 'alert';
+      this.weighing = null;
+      await this.syncT3Fast({ force: true, pushAfter });
     })().catch((err) => console.warn('[sync] T3 read after an answer failed:', err));
   }
 

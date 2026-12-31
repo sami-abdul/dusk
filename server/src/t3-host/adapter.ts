@@ -614,6 +614,10 @@ export class T3HostAdapter {
     return this.connected && this.client?.ready ? { at: this.client.spokeAt, connection: this.client.connection } : null;
   }
 
+  takeFlowThreads(ids: string[]): void {
+    this.client?.takeFlowThreads(ids);
+  }
+
   /** Whether T3 tells over the connection what happens in a thread at work. */
   follows(threadId: string): boolean {
     return this.client?.follows(threadId) ?? false;
@@ -763,10 +767,13 @@ export class T3HostAdapter {
     const session = this.store.session(this.host, route.kind);
     const scopes = this.scopes.get(route.kind) ?? session.scopes;
     this.scopes.set(route.kind, scopes);
+    const flow = this.config.flowThreads;
     const client: RpcClient = new RpcClient({
       environmentId: this.host.id, target: this.address(route), session: { ...session, scopes: [...scopes] },
       owner: (thread) => threadOwner(this.config, thread),
       openers: this.openers,
+      byFlow: flow && ((id) => this.host.id === this.config.t3EnvironmentId && flow.has(id)),
+      keepForFlow: Boolean(this.config.flowFile && this.host.id === this.config.t3EnvironmentId),
       held: this.held,
       onList: (raw, first) => {
         if (client !== this.client) return;

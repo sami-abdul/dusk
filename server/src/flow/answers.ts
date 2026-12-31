@@ -79,9 +79,6 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
     );
     CREATE INDEX IF NOT EXISTS flow_by_subject ON flow_answers(subject);
   `);
-  if (!db.prepare("SELECT 1 FROM pragma_table_info('flow_answers') WHERE name = 'owner'").get()) {
-    db.exec('ALTER TABLE flow_answers ADD COLUMN owner TEXT');
-  }
   const pending = db.prepare("SELECT * FROM flow_answers WHERE state IN ('waiting', 'going')");
   const active = new Set<string>();
   let sweep: NodeJS.Timeout;

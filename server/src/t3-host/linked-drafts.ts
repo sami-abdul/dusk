@@ -28,7 +28,7 @@ function newestOf(marks: readonly MessageMark[]): readonly MessageMark[] {
 
 /** A machine's thread, as far as its drafts go. */
 export interface ThreadWithDrafts {
-  row: Pick<ShellThread, 'id' | 'title' | 'createdBy' | 'byCommand' | 'updatedAt' | 'isAgents'>;
+  row: Pick<ShellThread, 'id' | 'title' | 'createdBy' | 'byCommand' | 'byFlow' | 'updatedAt' | 'isAgents'>;
   evidence: Pick<ThreadEvidence, 'marks' | 'undone' | 'humanAt'>;
   /** T3 has sent the messages of this thread since the machine connected. */
   read: boolean;
@@ -79,7 +79,7 @@ export class LinkedDrafts {
     const counts = (m: MessageMark) => m.text !== null && !isTakenBack(thread, m) && !thread.queue.has(m.runId ?? '');
     const marks = evidence.marks.filter(counts);
     const key = scoped(environmentId, row.id);
-    const says = createHash('sha1').update(JSON.stringify([row.title, ...marks.map((m) => m.id + m.updatedAt)])).digest('base64');
+    const says = createHash('sha1').update(JSON.stringify([row.title, row.byFlow, ...marks.map((m) => m.id + m.updatedAt)])).digest('base64');
     if (this.seen.get(key) === says && !this.again.has(key)) return false;
     this.again.delete(key);
 

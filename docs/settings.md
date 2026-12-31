@@ -32,7 +32,7 @@ If you installed Dusk with `--no-service`, press `Ctrl+C` in its terminal and ru
 | `tailscaleUrl`, `tailscaleUsers`, `apiToken` | [Who opens Dusk from another machine](access.md) | Only this computer |
 | `t3DataDir`, `t3CliBin` | [Where T3 is](t3.md#where-dusk-looks-for-t3) | The usual places |
 | `workspaces` | Your own [groups](#groups) | Work and Personal |
-| `flowFile` | The [list of work your program writes](flow.md), for example `~/plans/flow.json` | Dusk looks for no list |
+| `flowFile` | The [list of work your program writes](flow.md), for example `~/plans/flow.json`. Every thread that your list names counts as yours. | Dusk looks for no list |
 
 ## Tidying plan
 
