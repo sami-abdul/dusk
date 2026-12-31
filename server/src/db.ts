@@ -1218,8 +1218,11 @@ export class Store {
    * Host alerts are kept whatever group they are filed under. Which group a card is in never
    * decides its place, so the order says what comes first of the same moment.
    */
-  listSnapshotCards(resolvedLimit = 60, hiddenGroups: readonly string[] = []): InboxCard[] {
-    const shown = `(${outsideOf(hiddenGroups)} OR source_ref LIKE 'health:%')`;
+  listSnapshotCards(resolvedLimit = 60, hiddenGroups: readonly string[] = [], includeFlow = true): InboxCard[] {
+    // Keep the list query on its covering index. Only Flow fingerprints need the extra lookup.
+    const flow = "SELECT id FROM cards WHERE fingerprint GLOB 'flow:*'";
+    const shown = `(${outsideOf(hiddenGroups)} OR source_ref LIKE 'health:%')` + (includeFlow ? '' : ` AND id NOT IN (${flow})`);
+    const gone = includeFlow ? ` AND id NOT IN (${flow} AND json_extract(metadata_json, '$.flowGone') IS 1)` : '';
     const active = this.db
       .prepare(
         `SELECT id FROM cards
@@ -1235,7 +1238,7 @@ export class Store {
     const resolved = this.db
       .prepare(
         `SELECT id FROM cards
-         WHERE status IN ('done', 'hidden') AND ${shown}
+         WHERE status IN ('done', 'hidden') AND ${shown}${gone}
          ORDER BY ${CLOSED_AT} DESC, ${CLOSED_TOGETHER} LIMIT ?`
       )
       .all(...hiddenGroups, resolvedLimit);
@@ -1249,7 +1252,7 @@ export class Store {
   listCardsForPage(ids: readonly string[]): InboxCard[] {
     return ids.flatMap((id) => {
       const card = this.getCardById(id);
-      return card ? [card.status === 'open' || card.status === 'snoozed' ? card : archivedCard(card)] : [];
+      return card && !card.metadata.flowGone ? [card.status === 'open' || card.status === 'snoozed' ? card : archivedCard(card)] : [];
     });
   }
 
@@ -2350,9 +2353,10 @@ export class Store {
    * Opens the cards whose time in Later is over. Each keeps when that was, so that nothing asked up to then takes its place.
    * Due tasks wait for `alignDueCards`.
    */
-  wakeSnoozedCards(): void {
+  wakeSnoozedCards(includeFlow = true): void {
     const now = Date.now();
-    for (const { id, kind, snoozedUntil } of this.listCards('snoozed')) {
+    for (const { id, kind, snoozedUntil, metadata } of this.listCards('snoozed')) {
+      if (!includeFlow && metadata.flowAsk) continue;
       if (kind === 'tracker_triage' || !(Date.parse(snoozedUntil ?? '') <= now)) continue;
       this.updateCardStatus(id, 'open');
       this.db.prepare(`UPDATE cards SET metadata_json = json_set(metadata_json, '$.${BACK_AT}', ?) WHERE id = ?`).run(snoozedUntil, id);
@@ -2604,7 +2608,8 @@ export class Store {
     }
     let isNew = !existing;
     let reopenedAt: string | null = null;
-    if (existing) {
+    // Flow supplies the exact status and snooze of its question, even after a change of words.
+    if (existing && !input.metadata.flowAsk) {
       // Detect recurring outage or fresh ask episode after an earlier automatic/manual resolution
       const isRecurringConnectorAlert =
         (input.kind === 'connector_alert' || input.id?.startsWith('auto-health:')) &&

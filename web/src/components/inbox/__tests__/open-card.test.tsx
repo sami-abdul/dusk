@@ -201,6 +201,13 @@ describe('which card opens', () => {
     expect(queue().activeCardId).toBe('import/report');
   });
 
+  it('leaves Flow questions out of Select all', async () => {
+    await mount(cards(['a'], ['flow', { metadata: { flowAsk: 'shop' } }], ['b']));
+    expect(queue().cards.map(card => card.id)).toContain('flow');
+    await act(async () => queue().onToggleSelectMode());
+    expect(queue().cards.map(card => card.id)).toEqual(['a', 'b']);
+  });
+
   it('keeps an alert open while others are being ticked, and out of what can be ticked', async () => {
     const machine = { metadata: { environment: {} } };
     await mount(cards(['a'], ['m', machine], ['pair', PAIR], ['alert', ALERT], ['pick', PICK]));

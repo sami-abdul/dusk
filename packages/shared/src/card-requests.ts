@@ -1,3 +1,4 @@
+import { isFlowCard } from './flow.js';
 import { isHostAlert } from './alerts.js';
 import type { InboxCard } from './types.js';
 
@@ -16,7 +17,7 @@ export const isAnsweredInWords = ({ kind }: Pick<Card, 'kind'>): boolean => kind
 
 /** Whether words on this card start an agent, because no thread waits for them. */
 export const takesRequest = (card: Card & Pick<InboxCard, 'source' | 'threadId'>): boolean =>
-  !card.threadId && !isHostAlert(card) && !isMessageCard(card) && isAnsweredInWords(card);
+  !card.threadId && !isFlowCard(card) && !isHostAlert(card) && !isMessageCard(card) && isAnsweredInWords(card);
 
 /** What an agent gets with the person's words begins like this, below a line. */
 const WITH_WORDS = 'The words above the line ';

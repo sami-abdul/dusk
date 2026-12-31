@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle } from 'lucide-react';
+import { isFlowCard } from '@dusk/shared/flow';
 import { inGroup, isHostAlert, onlyClosesByItself } from '@dusk/shared';
 import { groupOf } from '@dusk/shared/groups';
 import { plainWords } from '@dusk/shared/markdown';
@@ -454,7 +455,7 @@ export function InboxView({
     return statusScopedCards.filter((c) => {
       // An alert closes once its cause is gone, and not by a tick. Only its row leaves the list
       // while a person ticks others, so the card itself stays open.
-      if (selectMode && onlyClosesByItself(c)) return false;
+      if (selectMode && (onlyClosesByItself(c) || isFlowCard(c))) return false;
       if (threadFilter && c.threadId !== threadFilter.threadId) return false;
       // A row names its group while all of them are listed.
       return !q || cardText(c, trackerById, workspaceFilter === 'all' ? groupNames(c) : null).includes(q);
