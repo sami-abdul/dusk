@@ -864,6 +864,8 @@ export async function createApp(opts?: {
   };
   /** WhatsApp on the Mac. Tests name a fixture database and the system it pretends to run on. */
   whatsapp?: WhatsAppMacOptions & { macos?: MacOs };
+  /** Tests can hold a read open as a network folder does. */
+  flowOpen?: () => Promise<import('node:fs/promises').FileHandle>;
   /** The process a restart from the page starts again. Tests replace parts of it. */
   restart?: { root?: string; process?: Partial<RestartProcess> };
   /** Stands in for the command that puts Dusk into T3's window, and for T3's app. */
@@ -2819,10 +2821,10 @@ export async function createApp(opts?: {
   environments.onWork(() => { if (pages.size > 0) foundWorkstreams.noticed(); });
   sync.workDone = () => foundWorkstreams.done;
 
-  const flow = config.flowFile ? new FlowFile(config.flowFile, () => sync.announce()) : undefined;
+  const flow = config.flowFile ? new FlowFile(config.flowFile, () => sync.announce(), opts?.flowOpen) : undefined;
   if (flow) {
     sync.flow = flow;
-    app.addHook('onReady', async () => flow.start(!opts?.disableTimer));
+    app.addHook('onReady', async () => { void flow.start(!opts?.disableTimer); });
     app.addHook('preClose', async () => flow.close());
   }
   app.get('/api/flow', async (_req, reply) => {

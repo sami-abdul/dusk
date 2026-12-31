@@ -1,0 +1,14 @@
+## 0. Start without waiting
+
+- [x] 0.1 Start the server independently, report a stalled read and recover when the file responds.
+
+## 1. Keep answers
+
+- [ ] 1.1 Check presses and form messages with shared Flow rules.
+- [ ] 1.2 Store, undo, order and retry answers and test restarts, expiry and competing servers.
+
+## 2. Deliver and verify
+
+- [ ] 2.1 Check thread policy and waiting prompts, send through the note path and publish outcomes and Activity.
+- [ ] 2.2 Test signed-in routes, absent configuration, changing lists and delivery.
+- [ ] 2.3 Check delivery, Undo and offline recovery on real isolated T3 servers.

@@ -155,3 +155,31 @@ it('shares a held open across checks and reports a late Mac refusal', async () =
   expect(flow.health?.summary).toContain('macOS did not let');
   expect(flow.state).toBeUndefined();
 });
+
+it('keeps the good reading through a stalled replacement and takes it when the read finishes', async () => {
+  fs.writeFileSync(name, file());
+  const lookup = vi.fn(() => open(name));
+  flow = new FlowFile(name, changed, lookup);
+  await flow.start(false);
+  fs.writeFileSync(name, file('Harbour Lane'));
+  const handle = await open(name);
+  const began = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  const stat = handle.stat.bind(handle);
+  vi.spyOn(handle, 'stat').mockImplementation(async () => {
+    began.resolve();
+    await proceed.promise;
+    return stat({ bigint: true });
+  });
+  lookup.mockResolvedValueOnce(handle);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const pending = flow.start(false);
+  await began.promise;
+  await vi.advanceTimersByTimeAsync(10_001);
+  expect(flow.health?.summary).toContain('still shows');
+  expect(flow.list?.from).toBe('Northwind');
+  proceed.resolve();
+  await pending;
+  expect(flow.list?.from).toBe('Harbour Lane');
+  expect(flow.health?.state).toBe('ok');
+});
