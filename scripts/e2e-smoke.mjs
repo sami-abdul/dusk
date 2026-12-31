@@ -2563,6 +2563,18 @@ async function main() {
         await cdp.click(row('cart-12'), 'the point with a question');
         await until(`Boolean(document.querySelector('[data-flow-card="cart-12"] [data-flow-answer="Both"]'))`, 'its card with the answers');
       };
+      /** What stands at the top for answers and words whose question is not asked any more. */
+      const line = '[data-flow-left]';
+      const lineInEachView = async (says) => {
+        for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844, mobile: true }]) {
+          await flowAt(viewport);
+          for (const view of ['Master documents', 'Planned to live', 'Open changes']) {
+            await cdp.selectTab(view, '[data-flow-page]');
+            await until(`document.querySelector('[data-flow-page] [role="tab"][aria-selected="true"]')?.textContent.includes(${q(view)}) && document.querySelector(${q(line)})?.innerText.startsWith(${q(says)})`, `the line in ${view} at ${viewport.width}px`);
+          }
+          await noOverflow(`the line at ${viewport.width}px`);
+        }
+      };
       /** A card takes no press in its first moment, because that may be the second one of a double click. */
       const answer = async (label) => {
         await sleep(800);
@@ -2572,6 +2584,7 @@ async function main() {
       await section('Flow shows the list, and keeps what is open and typed when a new one comes', async () => {
         await flowAt({ width: 1440, height: 900 });
         check((await text('.flow-says')).startsWith('11 points are stuck.'), 'the page says what is stuck');
+        equal(await count(line), 0, 'and has no line for answers or words that are left over');
         await openAsked();
         await cdp.click(field, 'the field');
         await focusOn(field);
@@ -2677,6 +2690,12 @@ async function main() {
         equal(await js(`[document.querySelector(${q(field)})?.value.replace('4', ''), document.querySelector(${q(field)})?.value.length, ${inField}]`), ['Ask Dana Reyes first.', 22, true], 'the field stays with every letter');
         await sleep(300);
         equal(answers().length, before + 1, 'and sends nothing');
+        equal(await count(line), 0, 'no line for words that stand in an open card');
+        await cdp.click('[data-flow-card] [aria-label="Close"]', 'the card closes');
+        await cdp.clickText('See it', line);
+        await until(`document.querySelector('[data-flow-lost="ask:ask-50?"]')?.innerText.includes('Reyes first.')`, 'then the line leads to them');
+        await cdp.clickText('Delete', '[data-flow-lost]');
+        await until(`!document.querySelector(${q(line)})`, 'until they are deleted');
       });
 
       await section('an answer that came back leads to its words, also when its question is gone', async () => {
@@ -2692,7 +2711,7 @@ async function main() {
         await bring(withPoint('orders-23', () => null));
         await until(`!document.querySelector(${q(row('orders-23'))})`, 'the point is gone');
         await cdp.clickText('Undo');
-        await until(`document.querySelector('[data-flow-lost="ask:ask-14"]')?.innerText.includes('Harbour Lane pays its own.')`, 'a card shows the words');
+        await until(`document.querySelector('[data-flow-lost="ask:ask-14?"]')?.innerText.includes('Harbour Lane pays its own.')`, 'a card shows the words');
         check((await text('[data-flow-lost]')).includes('ask-14 is not in the list any more'), 'and says that the question is gone');
         await cdp.press('Escape');
         await until(`!document.querySelector('[data-flow-card]')`, 'Escape closes it');
@@ -2722,16 +2741,53 @@ async function main() {
         await browser.navigate(`${shop.baseUrl}/?view=flow`);
         await until(`document.body.innerText.includes('2 of your answers did not get through')`, 'one notice for both');
         await cdp.clickText('Open');
-        await until(`document.querySelector('[data-flow-lost="entry:accounts-3"]')?.innerText.includes('Keep the invoices of Northwind.')`, 'and leads to the words');
-        check((await text('[data-flow-lost="entry:accounts-3"]')).includes('Leave it for now'), 'with the answer');
+        await until(`document.querySelector('[data-flow-lost^="entry:accounts-3?"]')?.innerText.includes('Keep the invoices of Northwind.')`, 'and leads to the words');
+        check((await text('[data-flow-lost^="entry:accounts-3?"]')).includes('Leave it for now'), 'with the answer');
         equal(shop.sentMessages().filter(({ text }) => text.includes('Northwind')).length, 0, 'nothing went out');
         await bring();
-        await cdp.click('[data-flow-lost="entry:accounts-3"] button', 'the question, which is in the list again');
+        await cdp.clickText('Open the question', '[data-flow-lost^="entry:accounts-3?"]');
         await until(`document.querySelector('[data-flow-card="accounts-3"]') && ${boxHas('Keep the invoices of Northwind.')}`, 'it has the words in its field');
         await js(`(history.back(), true)`);
-        await until(`Boolean(document.querySelector('[data-flow-lost="entry:accounts-3"]'))`, 'Back leads to the answers that came back');
+        await until(`Boolean(document.querySelector('[data-flow-lost^="entry:accounts-3?"]'))`, 'Back leads to the answers that came back');
         await js(`(history.back(), true)`);
         await until(`!document.querySelector('[data-flow-card]') && Boolean(document.querySelector('[data-flow-page]'))`, 'and then to the page');
+        equal(await count(line), 0, 'no line while both are asked');
+
+        // Days later no notice tells of them, and the questions are gone
+        await bring((list) => ({ ...list, points: list.points.filter(({ id }) => !['accounts-3', 'stock-8'].includes(id)) }));
+        await lineInEachView('2 of your answers did not get through.');
+        check(!(await js(openIt)), 'without a notice');
+        await cdp.clickText('See them', line);
+        const lost = (id) => `[data-flow-lost^="entry:${id}?"]`;
+        await until(`document.querySelector(${q(lost('accounts-3'))})?.innerText.includes('Keep the invoices of Northwind.')`, 'it leads to the words');
+        for (const id of ['accounts-3', 'stock-8']) {
+          await cdp.clickText('Delete', lost(id));
+          await until(`!document.querySelector(${q(lost(id))})`, 'Delete takes one away');
+        }
+        await until(`!document.querySelector(${q(line)}) && !document.querySelector('[data-flow-card]')`, 'and then the line');
+        await flowAt({ width: 1440, height: 900 });
+        equal(await came(), 2, 'the server still shows them');
+        equal(await count(line), 0, 'this browser does not, also after it loads again');
+      });
+
+      await section('words for a question of Flow that is gone have a line that leads to them', async () => {
+        await bring();
+        await flowAt({ width: 1440, height: 900 });
+        await cdp.click('[data-flow-line="part:orders"] .flow-line-asks', 'what is asked about the part');
+        await cdp.click('[data-flow-entry="ask:ask-31"]', 'the question about all of it');
+        await until(`Boolean(document.querySelector(${q(field)}))`, 'its field');
+        await focusOn(field);
+        await cdp.send('Input.insertText', { text: 'Leave the ones for Harbour Lane.' });
+        await cdp.click('[data-flow-card] [aria-label="Close"]', 'the card closes');
+        equal(await count(line), 0, 'no line while it is asked');
+        await bring((list) => ({ ...list, products: list.products.map((product) => ({ ...product, parts: product.parts.map(({ asks: _, ...part }) => part) })) }));
+        await lineInEachView('You wrote something for a question that is not in the list any more.');
+        await cdp.clickText('See it', line);
+        await until(`document.querySelector('[data-flow-lost="ask:ask-31?"]')?.innerText.includes('Leave the ones for Harbour Lane.')`, 'it leads to the words');
+        await cdp.clickText('Delete', '[data-flow-lost]');
+        await until(`!document.querySelector(${q(line)}) && !document.querySelector('[data-flow-card]')`, 'Delete takes them and the line away');
+        await flowAt({ width: 1440, height: 900 });
+        equal(await count(line), 0, 'also after the page loads again');
       });
 
       await section('words for one question of Flow never go out with an answer to the next', async () => {

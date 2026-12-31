@@ -65,6 +65,27 @@ describe('the page', () => {
     expect(html).toContain('aria-label="cart-99: It has no title."');
   });
 
+  it('has a line for what came back or was typed for something that is not asked any more, in every view and without one', () => {
+    const back = (of: Partial<FlowAnswer>): FlowAnswer => ({ id: 'one', answer: 'Yes', at: ago(30), state: 'back', why: 'Nothing went out.', ...of });
+    const lineOf = (html: string) => /data-flow-left[^>]*>(.*?)<\/p>/.exec(html)?.[1].replaceAll(/<[^>]+>/g, '').replaceAll(/\s+/g, ' ').trim();
+    const nothing = (list: FlowList) => ({ ...list, points: [], products: [], changes: [], groups: [] });
+    // What is still asked needs none
+    writeNote('ask:ask-12?', 'Send a copy.');
+    writeNote('entry:cart-17?Tests%20are%20red', 'Leave it.');
+    expect(lineOf(page(undefined, { answers: [back({ ask: 'ask-14' }), back({ id: 'two', entry: 'cart-17', reason: 'Tests are red' })] }))).toBeUndefined();
+    const gone = [back({ ask: 'ask-99' })];
+    for (const change of [undefined, nothing, (list: FlowList) => ({ ...list, products: [], points: [] })]) {
+      expect(lineOf(page(change, { answers: gone }))).toContain('Your answer did not get through. Its question is not in the list any more.');
+    }
+    expect(lineOf(page(undefined, { answers: [back({ ask: 'ask-99', unsure: true })] }))).toBe('Not sure it arrived. Its question is not in the list any more. See it');
+    // One field that is fine, and one for a reason that is gone. The words that came back count once
+    writeNote('entry:cart-17?Nobody%20has%20looked', 'Look at it.');
+    writeNote('ask:ask-99?', 'Send Dana Reyes a copy.');
+    expect(lineOf(page(undefined, { answers: gone }))).toBe('Your answer did not get through. Its question is not in the list any more. You wrote something for a question that is not in the list any more. See them');
+    writeNote('ask:ask-98?', 'Ask Harbour Lane.', 'cart-17');
+    expect(lineOf(page(undefined))).toBe('You wrote something for 3 questions that are not in the list any more. See them');
+  });
+
   it('takes an answer that somebody gave in any window off what waits, and brings it back a day later', () => {
     const answer = (hours: number): FlowAnswer => ({ id: 'one', ask: 'ask-14', answer: 'The shop', at: ago(hours), state: 'sent' });
     expect(words(page(undefined, { answers: [answer(1)] }))).toContain('5 questions wait for you');
@@ -136,6 +157,14 @@ describe('the card', () => {
     expect(/data-flow-answer="Both"[^>]* disabled|disabled=""[^>]*data-flow-answer="Both"/.test(html)).toBe(off);
   });
 
+  it('keeps the field with its words also when the list names no thread any more', () => {
+    writeNote('ask:ask-12?', 'Send a copy.');
+    const html = card(asked, undefined, { list: placeList({ ...flowShop(NOW), threads: [] }) });
+    expect(words(html)).toContain('The list names no thread for it, so nothing can be sent. Your words stay here.');
+    expect(html).toMatch(/<textarea[^>]*>Send a copy\.<\/textarea>/);
+    expect(answers(html)).toEqual([]);
+  });
+
   it('keeps the field also when another computer answers meanwhile', () => {
     writeNote('ask:ask-12?', 'Send a copy.');
     const html = card(asked, given);
@@ -152,13 +181,12 @@ describe('the card', () => {
   it('shows what came back where the list does not ask it any more', () => {
     const back = (of: Partial<FlowAnswer>): FlowAnswer => ({ id: 'one', answer: 'Both', at: ago(30), state: 'back', why: 'Nothing went out.', ...of });
     const answers = new Map([['ask:ask-99', back({ ask: 'ask-99', words: 'Send Dana Reyes a copy.' })], ['ask:ask-14', back({ ask: 'ask-14', answer: 'The shop' })]]);
-    const said = words(render(<LostCard keys={[...answers.keys()]} find={(key) => list.asks.get(key.slice(4))} answers={answers} phone={false} onShow={none} onClose={none} />));
+    const said = words(render(<LostCard fields={['ask:ask-99?', 'ask:ask-14?']} list={list} answers={answers} phone={false} onShow={none} onDelete={none} onClose={none} />));
     expect(said).toContain('ask-99 is not in the list any more Your answer did not get through. Nothing went out. Both “Send Dana Reyes a copy.”');
     expect(said).toContain('A return is paid back in one day Your answer did not get through. Nothing went out. The shop Open the question');
     // Answered again from there
-    const since = words(render(<LostCard keys={['ask:ask-14']} find={(key) => list.asks.get(key.slice(4))} answers={new Map([['ask:ask-14', back({ ask: 'ask-14', answer: 'The buyer', state: 'waiting' })]])} phone={false} onShow={none} onClose={none} />));
+    const since = words(render(<LostCard fields={['ask:ask-14?']} list={list} answers={new Map([['ask:ask-14', back({ ask: 'ask-14', answer: 'The buyer', state: 'waiting' })]])} phone={false} onShow={none} onDelete={none} onClose={none} />));
     expect(since).toContain('You have answered it since. The buyer');
-    expect(since).not.toContain('Nothing was sent');
   });
 
   it.each([

@@ -45,6 +45,10 @@ While something is typed or spoken for a question, the page SHALL keep that ques
 - **WHEN** a new list does not have the entry any more
 - **THEN** its field stays with the words, and only the sending is off
 
+#### Scenario: No thread any more
+- **WHEN** a new list names no thread while something is typed
+- **THEN** the field stays with the words, nothing can be sent, and the line above it says why
+
 #### Scenario: Nothing typed
 - **WHEN** a new list asks something else and nothing is typed
 - **THEN** the new question shows at once
@@ -102,6 +106,14 @@ A press on an answer SHALL send it together with what is typed in the field, exa
 #### Scenario: Several come back
 - **WHEN** several answers come back at the same look
 - **THEN** one notice says how many, and its button leads to all of them
+
+#### Scenario: Left over
+- **WHEN** an answer came back, or words stand in a field in this browser, for something that the list does not ask any more, and no open card has that field
+- **THEN** a line under the sentence says so in every view, also when no view is left, and leads to all of them, each with what was answered and typed
+
+#### Scenario: Deleted
+- **WHEN** the person deletes one of them
+- **THEN** its words leave this browser, and this browser does not count that answer any more, also after it loads again
 
 #### Scenario: Words for another question
 - **WHEN** an entry asks something else than when the words for it were written

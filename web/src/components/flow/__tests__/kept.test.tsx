@@ -5,7 +5,7 @@ import type { FlowPoint } from '@dusk/shared';
 import { placeList, questionOf } from '@dusk/shared/flow';
 import { flowShop } from '../../../../../packages/shared/src/__tests__/fixtures/flow-shop';
 import { installSessionStorage } from '@/components/composer/__tests__/card-harness';
-import { fieldOf, noteNow, useNotes, writeNote } from '@/lib/flow-sending';
+import { fieldOf, noteNow, useNotesOn, writeNote } from '@/lib/flow-sending';
 import { useKept, type Kept } from '../FlowCard';
 
 const NOW = Date.parse('2027-03-02T10:00:00Z');
@@ -22,10 +22,10 @@ const late = listWith(({ ask: _, ...point }) => ({ ...point, why: { reason: 'Wai
 const RED = `entry:${ID}?Tests%20are%20red`;
 let root: Root;
 let kept: Kept | null;
-let notes: ReturnType<typeof useNotes>;
+let notes: ReturnType<typeof useNotesOn>;
 function Card({ list, chosen }: { list: ReturnType<typeof listWith>; chosen: string | null }) {
   kept = useKept(chosen, chosen === null ? undefined : list.entries.get(chosen), list);
-  notes = useNotes(`entry:${ID}`);
+  notes = useNotesOn(ID);
   return null;
 }
 const show = (list = listWith(), chosen: string | null = ID) => act(async () => root.render(<Card list={list} chosen={chosen} />));
@@ -114,7 +114,12 @@ describe('the question of an open card', () => {
     await type('ask:ask-12?', 'Send');
     await show(after);
     expect(kept!.held).toBeNull();
+    // Nor when the list names nobody for a while. The card says so by itself
     await show(placeList({ ...flowShop(NOW), threads: [] }));
+    expect(kept!.held).toBeNull();
+    await show(after);
+    expect(kept!.held).toBeNull();
+    await show(placeList({ ...flowShop(NOW), threads: [{ name: 'night', id: 'two' }] }));
     expect(kept!.held).toBe('changed');
   });
 });

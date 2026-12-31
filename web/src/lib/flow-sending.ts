@@ -1,7 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { REPLY_UNDO_MS, type FlowAnswer, type FlowAnswerFate, type FlowAnswerRequest, type FlowState } from '@dusk/shared';
 import { BRAND } from '@dusk/shared/brand';
-import { answerKey } from '@dusk/shared/flow';
+import { answerKey, answerPlace, type PlacedList } from '@dusk/shared/flow';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { newTryId } from './access-api';
 import { ApiError } from './api';
@@ -30,11 +30,12 @@ const LEFT_MS = 20_000;
 const LONG_MS = 12_000;
 /** An Undo that takes longer than this leads nobody away from what they do by then. */
 const QUICK_MS = 2_000;
-/** Another window can have a state of the server that is a moment older. */
-const A_WHILE_MS = 3_600_000;
-const PRESSES = 'ci.flow.press.';
-/** What this browser did once for an answer that came back: put its words into the box, and say so. */
-const DONE = { words: 'ci.flow.words-back', told: 'ci.flow.told' } as const;
+/** A day longer than the server shows an answer that came back. */
+const KNOWN_MS = 8 * 24 * 3_600_000;
+const KEPT = 'ci.flow.';
+const PRESSES = `${KEPT}press.`;
+/** What this browser did once for an answer that came back: put its words into the box, say so, and forget it when the person deleted it. */
+const DONE = { words: `${KEPT}words-back`, told: `${KEPT}told`, deleted: `${KEPT}deleted` } as const;
 
 /** `back`: it is on its way back, because the person pressed Undo or because nobody answered. */
 interface Press {
@@ -52,6 +53,13 @@ interface Press {
 const fieldsOf = (key: string): string => `${key}?`;
 /** The field of a question. An entry has another one for each reason, so what somebody wrote for one never goes out with an answer to the next. */
 export const fieldOf = (of: Pick<FlowAnswer, 'ask' | 'entry' | 'reason'>): string => fieldsOf(answerKey(of)) + (of.ask === undefined ? encodeURIComponent(of.reason ?? '') : '');
+/** What a field is for, read out of its own name. */
+export function placeOfField(field: string): Pick<FlowAnswer, 'ask' | 'entry' | 'reason'> {
+  const id = field.slice(field.indexOf(':') + 1, field.lastIndexOf('?'));
+  if (field.startsWith('ask:')) return { ask: id };
+  const reason = decodeURIComponent(field.slice(field.lastIndexOf('?') + 1));
+  return { entry: id, ...(reason && { reason }) };
+}
 /** The box of a question is the one of a card with this ID. */
 export const flowCardId = (field: string): string => FLOW_CARDS + field;
 export const flowDraftKey = (field: string): string => draftStorageKey(flowCardId(field));
@@ -85,13 +93,16 @@ export function useDraftNote(field: string): string {
   const raw = useSyncExternalStore(subscribeCardDrafts, read, read);
   return useMemo(() => draftNote(raw), [raw]);
 }
-/** All that is typed for what an answer belongs to, whatever was asked there at the time. For an entry that is also what was typed for a question of an agent there. */
-export function useNotes(key: string): { field: string; note: string }[] {
-  const read = () => JSON.stringify([...sharedUnder(flowDraftKey(''))].flatMap(([field, raw]) =>
-    (field.startsWith(fieldsOf(key)) || key === `entry:${entryOf(raw)}`) && draftNote(raw).trim() ? [{ field, note: draftNote(raw) }] : []));
+/** The fields with words in this browser that `which` names. Whoever reads them is drawn again when one of those changes, and not with every letter anywhere. */
+function useNotes(which: (field: string, entry: string | undefined) => boolean): { field: string; note: string }[] {
+  const read = () => JSON.stringify([...sharedUnder(flowDraftKey(''))].flatMap(([field, raw]) => (draftNote(raw).trim() && which(field, entryOf(raw)) ? [{ field, note: draftNote(raw) }] : [])));
   const raw = useSyncExternalStore(subscribeCardDrafts, read, read);
   return useMemo(() => JSON.parse(raw) as { field: string; note: string }[], [raw]);
 }
+/** All that is typed for this entry, whatever was asked there at the time, also by an agent. */
+export const useNotesOn = (entry: string) => useNotes((field, on) => on === entry || placeOfField(field).entry === entry);
+/** The words that are left over: what they were typed for is not asked any more. */
+export const useNotesLeft = (list: PlacedList, open: readonly (string | null)[]) => useNotes((field) => !open.includes(field) && !answerPlace(list, placeOfField(field)));
 /** Puts words back into their box, before what was typed there since. */
 function putBack(field: string, words: string | undefined, entry?: string): void {
   if (!words?.trim()) return;
@@ -118,9 +129,9 @@ const readPress = (id: string): Press | null => {
 const keepPress = (id: string, press: Press | null) => share(PRESSES + id, press && JSON.stringify(press));
 const pressesNow = () => [...sharedUnder(PRESSES).keys()].flatMap((id) => readPress(id) ?? []);
 
-let openQuestions: (keys: readonly string[]) => void = () => undefined;
-/** The app says how questions open, by the keys of their answers. */
-export function openQuestionsWith(open: (keys: readonly string[]) => void): void {
+let openQuestions: (fields: readonly string[]) => void = () => undefined;
+/** The app says how questions open, by their fields. */
+export function openQuestionsWith(open: (fields: readonly string[]) => void): void {
   openQuestions = open;
 }
 /** How often somebody pressed anything. */
@@ -138,7 +149,7 @@ const gone = new Set<string>();
 const offered = new Set<string>();
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const noteOf = (id: string) => ({ id: `flow:${id}`, description: undefined, action: undefined, duration: LONG_MS });
-const openAction = (...keys: string[]) => ({ label: 'Open', onAction: () => openQuestions(keys) });
+const openAction = (...fields: string[]) => ({ label: 'Open', onAction: () => openQuestions(fields) });
 /** What Flow itself answers with. Nothing of the press is on its way then, whatever became of the tries before. */
 const REFUSED = [400, 404, 409];
 /** What anything before Flow answers with, such as a sign-in that is over. That says nothing of an earlier try. */
@@ -239,46 +250,60 @@ async function bringBack(id: string, press: Press, undo = press.undo, waits = ()
 
 /** Nothing went out. The words are in their box again. `why` is null after an Undo, which leads back to the question while the person `waits` for that. */
 function giveBack(id: string, { request, on }: Press, why: string | null, waits = false): void {
-  const key = answerKey(request);
+  const field = fieldOf(request);
   gone.add(id);
   asOne(() => {
     keepPress(id, null);
-    putBack(fieldOf(request), request.words, on);
+    putBack(field, request.words, on);
   });
-  if (why !== null) toast.error('Nothing was sent', { ...noteOf(id), description: why, action: openAction(key) });
+  if (why !== null) toast.error('Nothing was sent', { ...noteOf(id), description: why, action: openAction(field) });
   else if (waits) {
     toast.dismiss(noteOf(id).id);
-    openQuestions([key]);
-  } else toast.success('Taken back', { ...noteOf(id), description: 'Nothing was sent.', action: openAction(key) });
+    openQuestions([field]);
+  } else toast.success('Taken back', { ...noteOf(id), description: 'Nothing was sent.', action: openAction(field) });
 }
 
-/** What did not get through, in one notice, however many they are. */
+/** What is said of answers that came back, however many they are. */
+export function saysOf(back: readonly FlowAnswer[]): { says: string; more?: string } {
+  const unsure = back.filter((one) => one.unsure).length;
+  const sure = back.length - unsure;
+  if (back.length === 1) return { says: unsure ? 'Not sure it arrived' : 'Your answer did not get through' };
+  if (sure === 0) return { says: `Not sure that ${unsure} answers arrived` };
+  return { says: `${sure} of your answers did not get through`, ...(unsure > 0 && { more: `Nobody knows whether ${unsure} more arrived.` }) };
+}
+/** What did not get through, in one notice. */
 function tell(back: readonly FlowAnswer[]): void {
   const [first] = back;
-  const action = openAction(...back.map(answerKey));
-  if (back.length === 1) {
-    const note = { ...noteOf(first.id), description: first.why, action };
-    return void (first.unsure ? toast.warning('Not sure it arrived', note) : toast.error('Your answer did not get through', note));
-  }
-  const unsure = back.filter((one) => one.unsure).length;
-  const note = { ...noteOf('back'), description: 'Open them to see what you answered.', action };
-  if (unsure === back.length) toast.warning(`Not sure that ${unsure} answers arrived`, note);
-  else toast.error(`${back.length - unsure} of your answers did not get through`, { ...note, ...(unsure > 0 && { description: `Nobody knows whether ${unsure} more arrived.` }) });
+  const { says, more } = saysOf(back);
+  const note = { ...noteOf(back.length === 1 ? first.id : 'back'), description: back.length === 1 ? first.why : more ?? 'Open them to see what you answered.', action: openAction(...back.map(fieldOf)) };
+  if (back.every((one) => one.unsure)) toast.warning(says, note);
+  else toast.error(says, note);
 }
 
-/** Whether this browser does it for the first time. It knows an answer for as long as the server shows it. */
-function once(what: keyof typeof DONE, id: string): boolean {
-  let done: Record<string, number> = {};
+/** When this browser did it, by the ID of the answer. */
+function doneNow(what: keyof typeof DONE): Record<string, number> {
   try {
-    done = JSON.parse(readShared(DONE[what]) ?? '{}') as Record<string, number>;
+    return JSON.parse(readShared(DONE[what]) ?? '{}') as Record<string, number>;
   } catch {
     // Done once more
+    return {};
   }
+}
+/** Whether this browser does it for the first time. It knows an answer for longer than the server shows it. */
+function once(what: keyof typeof DONE, id: string): boolean {
+  const done = doneNow(what);
   if (Object.hasOwn(done, id)) return false;
-  const shown = new Set(answers.map((one) => one.id));
-  const known = Object.entries(done).filter(([one, at]) => shown.has(one) || Date.now() - at < A_WHILE_MS);
+  const known = Object.entries(done).filter(([, at]) => Date.now() - at < KNOWN_MS);
   share(DONE[what], JSON.stringify(Object.fromEntries([...known, [id, Date.now()]])));
   return true;
+}
+
+/** Deletes the words of a field, and an answer that came back, for this browser. */
+export function forget(field: string, answer?: FlowAnswer): void {
+  asOne(() => {
+    writeNote(field, '');
+    if (answer) once('deleted', answer.id);
+  });
 }
 
 function look(): void {
@@ -336,14 +361,15 @@ export function followAnswers(state: FlowState): () => void {
 
 /** The newest answer to each question, by its key: those the server has, and the presses it does not show yet. */
 export function answersNow(of: readonly FlowAnswer[]): Map<string, FlowAnswer> {
-  const now = new Map(of.filter(({ id }) => !gone.has(id)).map((one) => [answerKey(one), one]));
+  const deleted = doneNow('deleted');
+  const now = new Map(of.filter(({ id }) => !gone.has(id) && !Object.hasOwn(deleted, id)).map((one) => [answerKey(one), one]));
   const shown = new Set(of.map(({ id }) => id));
   for (const { request, at } of pressesNow()) if (!shown.has(request.id)) now.set(answerKey(request), { ...request, at, state: 'waiting' });
   return now;
 }
 
 let version = 0;
-const subscribe = (reader: () => void) => subscribeShared(PRESSES, () => { version += 1; reader(); });
+const subscribe = (reader: () => void) => subscribeShared(KEPT, () => { version += 1; reader(); });
 export function useFlowAnswers({ answers: of }: FlowState): Map<string, FlowAnswer> {
   const at = useSyncExternalStore(subscribe, () => version, () => version);
   return useMemo(() => answersNow(of), [of, at]);

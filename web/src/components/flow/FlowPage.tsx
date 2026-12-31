@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { FLOW_STATES, type FlowChange, type FlowPointState, type FlowState } from '@dusk/shared';
 import {
-  answersWords, answerStands, askedFirst, dayWords, forWords, hasGivenUp, inNumbers, inTurn, isAnswered, isPoint, isWholeAsk, keyOf, madeWords, momentOf, onTheWay, partOf, placeOf,
+  answerPlace, answersWords, answerStands, askedFirst, dayWords, forWords, hasGivenUp, inNumbers, inTurn, isAnswered, isPoint, isWholeAsk, keyOf, madeWords, momentOf, onTheWay, partOf, placeOf,
   questionOf, reasonOf, tally, threadOf, wholeOf, type Entry, type Line, type PlacedList, type PlacedProduct, type Point,
 } from '@dusk/shared/flow';
 import { ChevronDown, MessageCircleQuestion, RefreshCw } from 'lucide-react';
@@ -13,11 +13,11 @@ import { ToggleSwitch } from '@/components/settings/ToggleSwitch';
 import { PanelEdge, usePanelWidth } from '@/components/workstreams/PanelEdge';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { fullMoment } from '@/lib/comms-words';
-import { useFlowAnswers } from '@/lib/flow-sending';
+import { fieldOf, noteNow, placeOfField, saysOf, useFlowAnswers, useNotesLeft } from '@/lib/flow-sending';
 import { isTypingTarget } from '@/lib/key-scope';
 import { cn } from '@/lib/utils';
 import { PANEL_COLUMN } from '@/lib/work-panel-width';
-import { FlowCard, LostCard, useKept, type FlowCardOwn } from './FlowCard';
+import { FlowCard, LostCard, entryAt, useKept, type FlowCardOwn } from './FlowCard';
 import { Dropped, Legend, Piece, rowKey, useStacksSteps } from './FlowParts';
 import { useFlowList, type ShownList } from './useFlowList';
 import './flow.css';
@@ -107,8 +107,8 @@ export interface FlowPageProps {
   state: FlowState;
   nowMs: number;
   own: FlowCardOwn;
-  /** The questions that a notice opens, by the keys of their answers. */
-  wanted?: { keys: readonly string[] } | null;
+  /** The questions that a notice opens, by their fields. */
+  wanted?: { fields: readonly string[] } | null;
   /** The panel covers the bars of a phone. */
   onCover?: (covered: boolean) => void;
 }
@@ -202,7 +202,7 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
   }, [open]);
 
   const [takesFocus, setTakesFocus] = useState(false);
-  /** Answers that came back, by their keys, where no question can show them. */
+  /** What the person answered or wrote, by its field, where no question can show it. */
   const [lost, setLost] = useState<readonly string[] | null>(null);
   /** `byKey`: a key opened it, or the card before it had the keyboard, so that goes on in the card. */
   const choose = useCallback((key: string | null, byKey = false) => {
@@ -237,6 +237,17 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
     return () => window.removeEventListener('keydown', onKey);
   }, [chosen, lost, close]);
 
+  /** The fields of the cards that are open. Their words stand there. */
+  const [fields, setFields] = useState<readonly string[]>([]);
+  const onField = useCallback((field: string, isOpen: boolean) => setFields((now) => (isOpen ? [...now, field] : now.filter((_, at) => at !== now.indexOf(field)))), []);
+  /** What came back or was typed for something that is not asked any more. Nothing else on the page leads there. */
+  const cameBack = useMemo(() => [...answers.values()].filter((answer) => answer.state === 'back' && !answerPlace(list, answer) && !fields.includes(fieldOf(answer))), [answers, list, fields]);
+  const notesLeft = useNotesLeft(list, fields);
+  const showLost = (next: readonly string[]) => {
+    choose(null);
+    setLost(next);
+  };
+
   const showLine = (line: Line) => {
     const next = pick.color(line.id, 'stuck');
     if (open?.key !== next.key) drop(next);
@@ -261,11 +272,10 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
   });
   useEffect(() => {
     if (!wanted) return;
-    const [key, ...more] = wanted.keys;
-    const entry = find(list, key);
+    const [field, ...more] = wanted.fields;
+    const entry = entryAt(list, placeOfField(field));
     if (more.length === 0 && entry) return show(entry, true);
-    choose(null);
-    setLost(wanted.keys);
+    showLost(wanted.fields);
   }, [wanted]);
 
   /** The question after this one opens, also from the top of the list when it was the last. */
@@ -447,11 +457,28 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
     </p>
   );
 
+  const left = () => {
+    const back = cameBack.map(fieldOf);
+    const notes = notesLeft.flatMap(({ field }) => (back.includes(field) ? [] : [field]));
+    if (back.length + notes.length === 0) return null;
+    /** The open card makes room, and its words can be left over too. */
+    const closing = () => fields.filter((field) => !answerPlace(list, placeOfField(field)) && noteNow(field).trim());
+    const { says: sentence, more } = back.length > 0 ? saysOf(cameBack) : {};
+    return (
+      <p className="flow-says flow-left" data-flow-left>
+        {sentence && <><b>{sentence}.</b> {more} {back.length === 1 ? 'Its question is' : 'Their questions are'} not in the list any more. </>}
+        {notes.length > 0 && <>You wrote something for {notes.length === 1 ? 'a question that is' : `${inNumbers(notes.length)} questions that are`} not in the list any more. </>}
+        <Press onPress={() => showLost([...back, ...notes, ...closing()])}>{back.length + notes.length === 1 ? 'See it' : 'See them'}</Press>
+      </p>
+    );
+  };
+
   const panel = entry ? (
-    <FlowCard key={chosen} {...shown!} newest={list} answer={answerOf(entry)} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} takesFocus={takesFocus}
+    <FlowCard key={chosen} {...shown!} newest={list} onField={onField} answer={answerOf(entry)} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} takesFocus={takesFocus}
       onClose={close} onAnswered={() => goOn(entry)} />
   ) : lost && (
-    <LostCard keys={lost} find={(key) => find(list, key)} answers={answers} phone={phone} onClose={close}
+    <LostCard fields={lost} list={list} answers={answers} phone={phone} onClose={close}
+      onDelete={(field) => setLost(lost.length > 1 ? lost.filter((other) => other !== field) : null)}
       onShow={(entry) => { show(entry, true); setLost(lost); }} />
   );
   const tabs = views.length > 1 && (
@@ -486,7 +513,10 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
         <div ref={scroll} className="flow-scroll" data-flow-scroll>
           {failure}
           <div className="flow-top" data-view={view}>
-            {says ?? <p className="flow-says">The list has nothing in it.</p>}
+            <div className="min-w-0">
+              {says || <p className="flow-says">The list has nothing in it.</p>}
+              {left()}
+            </div>
             {view === 'changes' ? gaveUp > 0 && (
               <label className="flow-switch"><span>{onlyThose}</span><ToggleSwitch checked={gaveUpOnly} onChange={() => { setGaveUpOnly(!gaveUpOnly); setOpen(null); }} label={onlyThose} /></label>
             ) : view && <Legend counts={counts} />}

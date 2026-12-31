@@ -477,15 +477,15 @@ export function App() {
   // Here and not in Comms, because a reply goes out also while the person looks at something else.
   useEffect(() => (letIn && snapshot ? followReplies(snapshot.comms, setSnapshot) : undefined), [letIn, snapshot, setSnapshot]);
   // Also away from Flow somebody hears that an answer of theirs did not get through
-  const [wantedQuestion, setWantedQuestion] = useState<{ keys: readonly string[] } | null>(null);
+  const [wantedQuestion, setWantedQuestion] = useState<{ fields: readonly string[] } | null>(null);
   useEffect(() => {
     if (!letIn || !flow) return;
     let stop: (() => void) | null = null;
     let left = false;
     void import('@/lib/flow-sending').then(({ followAnswers, openQuestionsWith }) => {
       if (left) return;
-      openQuestionsWith((keys) => {
-        setWantedQuestion({ keys });
+      openQuestionsWith((fields) => {
+        setWantedQuestion({ fields });
         setView('flow');
         uncover();
       });

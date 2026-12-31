@@ -24,7 +24,7 @@ async function loadWindow() {
   vi.doMock('@/components/liquid-glass/glass-toast', () => ({ toast }));
   const sending = await import('../flow-sending');
   const { readCardDraft } = await import('../draft-store');
-  sending.openQuestionsWith((keys) => opened.push(keys));
+  sending.openQuestionsWith((fields) => opened.push(fields));
   const state = (...answers: FlowAnswer[]): FlowState => ({ made: '2027-03-02T09:00:00Z', rev: 'r', answers });
   return {
     ...sending,
@@ -126,7 +126,7 @@ describe('an answer from Flow', () => {
     await later(60_000);
     expect(calls).toHaveLength(1);
     toast.error.mock.calls[0][1].action.onAction();
-    expect(opened).toEqual([[KEY]]);
+    expect(opened).toEqual([[FIELD]]);
   });
 
   it('does not say that nothing was sent when it is signed out after a try that may have arrived', async () => {
@@ -167,7 +167,7 @@ describe('Undo', () => {
     await later(100);
     expect(undone().map(({ body }) => body)).toEqual([{ id: answersSent()[0].body.id }]);
     expect(page.box()).toBe(`${press.words}\n\nAnd one more thing.`);
-    expect(opened).toEqual([[KEY]]);
+    expect(opened).toEqual([[FIELD]]);
     expect(toast.dismiss).toHaveBeenCalled();
     // The state of the server may still show it for a moment
     expect(page.now(kept(answersSent()[0].body.id, 'waiting'))).toBeUndefined();
@@ -192,7 +192,7 @@ describe('Undo', () => {
     expect(page.box()).toBe(press.words);
     expect(toast.success).toHaveBeenLastCalledWith('Taken back', expect.objectContaining({ description: 'Nothing was sent.', action: expect.objectContaining({ label: 'Open' }) }));
     toast.success.mock.lastCall![1].action.onAction();
-    expect(opened).toEqual([[KEY]]);
+    expect(opened).toEqual([[FIELD]]);
   });
 
   it('that the page finds when it loads again leads nobody away', async () => {
@@ -329,7 +329,24 @@ describe('an answer that did not get through', () => {
     expect(page.noteNow(page.fieldOf({ entry: 'cart-14', reason: 'Tests are red' }))).toBe(press.words);
     expect(page.noteNow(page.fieldOf({ entry: 'cart-14', reason: 'Waits for another change' }))).toBe('');
     toast.error.mock.calls[0][1].action.onAction();
-    expect(opened).toEqual([['entry:cart-14']]);
+    expect(opened).toEqual([['entry:cart-14?Tests%20are%20red']]);
+  });
+
+  it('is forgotten by this browser once somebody deletes it, also days later in another window', async () => {
+    const page = await loadWindow();
+    page.hears(back());
+    page.forget(FIELD, back());
+    expect([page.box(), page.now(back())]).toEqual(['', undefined]);
+    vi.setSystemTime(Date.now() + 6 * 24 * 3_600_000);
+    const other = await loadWindow();
+    other.hears(back());
+    expect([other.box(), other.now(back())]).toEqual(['', undefined]);
+    expect(toast.error).toHaveBeenCalledOnce();
+  });
+
+  it.each([{ ask: 'ask-1' }, { ask: 'what?' }, { entry: 'cart-1' }, { entry: 'a?b:c', reason: 'Why? 50% : ä' }])('reads out of a field what it is for: %j', async (of) => {
+    const page = await loadWindow();
+    expect(page.placeOfField(page.fieldOf(of))).toEqual(of);
   });
 
   it('is not called lost when nobody knows whether it arrived', async () => {
@@ -346,7 +363,7 @@ describe('an answer that did not get through', () => {
     page.hears(...many);
     expect(toast.error).toHaveBeenCalledExactlyOnceWith('58 of your answers did not get through', expect.objectContaining({ description: 'Nobody knows whether 2 more arrived.' }));
     toast.error.mock.calls[0][1].action.onAction();
-    expect(opened).toEqual([many.map(({ ask }) => `ask:${ask}`)]);
+    expect(opened).toEqual([many.map(({ ask }) => `ask:${ask}?`)]);
     page.writeNote(FIELD, '');
     // Nearly as long as they stay
     vi.setSystemTime(Date.now() + 6 * 24 * 3_600_000);

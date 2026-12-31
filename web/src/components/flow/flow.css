@@ -35,6 +35,7 @@
 .flow-says { color: var(--ink-secondary); font-size: 14px; line-height: 20px; }
 .flow-says b { color: var(--ink); font-variation-settings: "wght" 620; font-weight: inherit; }
 .flow-says b.flow-red { color: var(--u-urgent-ink); }
+.flow-left { margin-top: 4px; }
 .flow-go { display: inline; border-radius: 4px; font: inherit; text-align: start; color: var(--ink); text-decoration: underline; text-decoration-color: var(--hairline-strong); text-underline-offset: 3px; cursor: pointer; outline: none; }
 .flow-go:hover { text-decoration-color: currentColor; }
 .flow-go:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }

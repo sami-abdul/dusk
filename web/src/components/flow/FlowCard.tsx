@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { REPLY_MAX_CHARS, type DashboardSnapshot, type FlowAnswer, type FlowQuestion, type InboxCard } from '@dusk/shared';
 import {
-  LEGEND_WORDS, LONG_TEXT, STATE_MEANS, answerStands, forWords, hasGivenUp, isPoint, isWholeAsk, keyOf, linkWords, namedIn, numberOf, onTheWay, placeOf, questionOf,
+  LEGEND_WORDS, LONG_TEXT, STATE_MEANS, answerKey, answerStands, forWords, hasGivenUp, isPoint, isWholeAsk, keyOf, linkWords, namedIn, numberOf, onTheWay, placeOf, questionOf,
   threadOf, titleOf, wholeOf, wordsOf, type Entry, type PlacedList, type Point,
 } from '@dusk/shared/flow';
 import { plainWords } from '@dusk/shared/markdown';
@@ -13,7 +13,7 @@ import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useSettled } from '@/hooks/useSettled';
 import { fullMoment } from '@/lib/comms-words';
 import { useWordsToCome } from '@/lib/dictation';
-import { fieldOf, flowCardId, moveNote, noteNow, sendAnswer, takeBack, useDraftNote, useIsTyped, useNotes, writeNote } from '@/lib/flow-sending';
+import { fieldOf, flowCardId, forget, moveNote, noteNow, placeOfField, sendAnswer, takeBack, useDraftNote, useIsTyped, useNotesOn, writeNote } from '@/lib/flow-sending';
 import { isTypingTarget } from '@/lib/key-scope';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { cn } from '@/lib/utils';
@@ -30,7 +30,7 @@ export interface FlowCardOwn {
 const nothing = () => undefined;
 
 /** Where words for an entry are typed: the field of the question that stands there. */
-const fieldAt = ({ id, ask, why }: Entry): string => fieldOf(ask ? { ask: ask.id } : { entry: id, reason: why?.reason });
+export const fieldAt = ({ id, ask, why }: Entry): string => fieldOf(ask ? { ask: ask.id } : { entry: id, reason: why?.reason });
 
 /** What is typed for a question, in every window, and how it goes out. */
 function useFlowReply(field: string, entry: string, send: (answer?: string) => boolean): ComposerReply {
@@ -49,10 +49,15 @@ const cardOf = (entry: Entry): InboxCard => ({
   resolvedAt: null, resolutionNote: null, appliedRuleIds: [], updatedAt: '',
 });
 
-/** What somebody who types there has read, and who gets it. */
+/** What somebody who types there has read. */
 function readIn(entry: Entry, list: PlacedList): string {
   const asks = questionOf(entry, list);
-  return JSON.stringify([fieldAt(entry), asks?.question, asks?.advice, asks?.answers, threadOf(entry, list)?.name]);
+  return JSON.stringify([fieldAt(entry), asks?.question, asks?.advice, asks?.answers]);
+}
+/** Whether they read the same in both, and the same one gets it. A list that names nobody for a while takes nothing of the question away. */
+function isAsRead(entry: Entry, list: PlacedList, now: Entry, newest: PlacedList): boolean {
+  const [before, after] = [threadOf(entry, list), threadOf(now, newest)];
+  return readIn(entry, list) === readIn(now, newest) && (!before || !after || before.name === after.name);
 }
 
 export interface Kept {
@@ -73,7 +78,7 @@ export function useKept(key: string | null, found: Entry | undefined, list: Plac
   const typed = useIsTyped(place);
   const speaks = useWordsToCome(place === null ? '' : flowCardId(place));
   const has = typed || speaks;
-  const held = !last ? null : !found ? (has || last.isGone ? 'gone' : null) : has && readIn(last.entry, last.list) !== readIn(found, list) ? 'changed' : null;
+  const held = !last ? null : !found ? (has || last.isGone ? 'gone' : null) : has && !isAsRead(last.entry, last.list, found, list) ? 'changed' : null;
   const shown = held ? last : found ? { entry: found, list } : null;
   useEffect(() => {
     before.current = key !== null && shown ? { key, entry: shown.entry, list: shown.list, isGone: held === 'gone' } : null;
@@ -114,7 +119,7 @@ const CameBack = ({ answer, words = answer.words, isBefore }: { answer: FlowAnsw
 
 /** What somebody answered or wrote for what this entry asked before. It stands beside the question, and never in its field. */
 function Before({ entry, field, list, answer }: { entry: Entry; field: string; list: PlacedList; answer: FlowAnswer | undefined }) {
-  const notes = useNotes(`entry:${entry.id}`).filter((one) => one.field !== field && ![...list.asks.values()].some((other) => fieldAt(other) === one.field));
+  const notes = useNotesOn(entry.id).filter((one) => one.field !== field && ![...list.asks.values()].some((other) => fieldAt(other) === one.field));
   const from = answer?.state === 'back' && fieldOf(answer) !== field ? fieldOf(answer) : null;
   return (
     <>
@@ -130,39 +135,52 @@ function Before({ entry, field, list, answer }: { entry: Entry; field: string; l
   );
 }
 
+/** What stands now where somebody answered or wrote. */
+export const entryAt = (list: PlacedList, { ask, entry }: Pick<FlowAnswer, 'ask' | 'entry'>): Entry | undefined => (ask === undefined ? list.entries.get(entry ?? '') : list.asks.get(ask));
+
 /** One of several answers that came back, or one whose question is not in the list any more. */
-function LostAnswer({ of, entry, answer, onShow }: { of: string; entry: Entry | undefined; answer: FlowAnswer | undefined; onShow: (entry: Entry) => void }) {
-  const note = useNotes(of).map((one) => one.note.trim()).join('\n\n');
+function LostAnswer({ of, entry, answer, onShow, onDelete }: { of: string; entry: Entry | undefined; answer: FlowAnswer | undefined; onShow: (entry: Entry) => void; onDelete: () => void }) {
+  const note = useDraftNote(of);
+  const { ask, entry: id } = placeOfField(of);
+  const came = answer?.state === 'back';
   return (
     <section data-flow-lost={of}>
-      <h3>{entry ? plainWords(titleOf(entry).slice(0, 400)) : `${of.slice(of.indexOf(':') + 1)} is not in the list any more`}</h3>
-      <div className="mt-1.5">{answer?.state === 'back' ? <CameBack answer={answer} words={note || answer.words} /> : answer ? <div className="flow-notice"><b>You have answered it since.</b><Given {...answer} /></div> : note ? <div className="flow-notice"><b>You typed this for it.</b><Given words={note} /></div> : <p>Nothing was sent.</p>}</div>
-      {entry && <Button type="button" size="compact" variant="secondary" onClick={() => onShow(entry)}>Open the question</Button>}
+      <h3>{entry ? plainWords(titleOf(entry).slice(0, 400)) : `${ask ?? id} is not in the list any more`}</h3>
+      <div className="mt-1.5">{came ? <CameBack answer={answer} words={note || answer.words} /> : answer ? <div className="flow-notice"><b>You have answered it since.</b><Given {...answer} /></div> : note ? <div className="flow-notice"><b>You typed this for it.</b><Given words={note} /></div> : <p>Nothing of yours is left here.</p>}</div>
+      <div className="flex flex-wrap gap-1.5">
+        {entry && <Button type="button" size="compact" variant="secondary" onClick={() => onShow(entry)}>Open the question</Button>}
+        {(came || note) && <Button type="button" size="compact" variant="secondary" onClick={() => { forget(of, came ? answer : undefined); onDelete(); }}>Delete</Button>}
+      </div>
     </section>
   );
 }
 
-/** Where a notice leads that is about several answers, or about one whose question is not in the list any more. */
-export function LostCard({ keys, find, answers, phone, onShow, onClose }: {
-  keys: readonly string[];
-  find: (key: string) => Entry | undefined;
+/** What the person answered or wrote where no question can show it, and several answers that came back at once. */
+export function LostCard({ fields, list, answers, phone, onShow, onDelete, onClose }: {
+  fields: readonly string[];
+  list: PlacedList;
   answers: ReadonlyMap<string, FlowAnswer>;
   phone: boolean;
   onShow: (entry: Entry) => void;
+  onDelete: (field: string) => void;
   onClose: () => void;
 }) {
   const head = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { head.current?.focus({ preventScroll: true }); }, [keys]);
+  useEffect(() => { head.current?.focus({ preventScroll: true }); }, [fields]);
   return (
     <div data-flow-card="lost" className="flex min-h-0 flex-1 flex-col">
       <header data-card-header className={cn('flow-card-head', phone && 'gap-0.5! pl-1! pt-[max(6px,var(--edge-top,env(safe-area-inset-top)))]')}>
         {phone && <Button type="button" size="icon-compact" variant="ghost" aria-label="Back to Flow" className="shrink-0" onClick={onClose}><ArrowLeft /></Button>}
-        <div className="min-w-0 flex-1"><h2 ref={head} tabIndex={-1}>{keys.length === 1 ? 'Your answer' : 'Your answers'}</h2></div>
+        <div className="min-w-0 flex-1 self-center"><h2 ref={head} tabIndex={-1}>What you wrote</h2></div>
         {!phone && <Button type="button" size="icon-compact" variant="ghost" aria-label="Close" className="shrink-0" onClick={onClose}><X /></Button>}
       </header>
       <div role="region" aria-label="What you answered" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-3 pt-3 pb-4">
         <div className="flow-about mx-auto w-full max-w-[820px]" data-first="">
-          {keys.map((key) => <LostAnswer key={key} of={key} entry={find(key)} answer={answers.get(key)} onShow={onShow} />)}
+          {fields.map((field) => {
+            const place = placeOfField(field);
+            const answer = answers.get(answerKey(place));
+            return <LostAnswer key={field} of={field} entry={entryAt(list, place)} answer={answer && fieldOf(answer) === field ? answer : undefined} onShow={onShow} onDelete={() => onDelete(field)} />;
+          })}
         </div>
       </div>
     </div>
@@ -184,7 +202,7 @@ function Question({ entry, asks, list, roomy, children }: { entry: Entry; asks: 
 }
 
 /** The card of an entry: its question with the answers, what is wrong, where it stands, and who gets what the person writes. */
-export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back to Flow', within = false, held = null, showNow, newest, takesFocus = false, onClose, onAnswered, answerOf }: Omit<Kept, 'showNow'> & {
+export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back to Flow', within = false, held = null, showNow, newest, takesFocus = false, onField, onClose, onAnswered, answerOf }: Omit<Kept, 'showNow'> & {
   showNow?: () => void;
   /** The list as it is now, where the card still shows the one before. */
   newest: PlacedList;
@@ -198,12 +216,18 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
   within?: boolean;
   /** The keyboard goes on here. */
   takesFocus?: boolean;
+  /** Hears which field opened here, and which one closed. */
+  onField?: (field: string, isOpen: boolean) => void;
   onClose: () => void;
   onAnswered: () => void;
   answerOf: (entry: Entry) => FlowAnswer | undefined;
 }) {
   const field = fieldAt(entry);
   const asks = questionOf(entry, list);
+  useEffect(() => {
+    onField?.(field, true);
+    return () => onField?.(field, false);
+  }, [onField, field]);
   const thread = threadOf(entry, list);
   const named = useMemo(() => (asks ? namedIn(asks.question, entry, list).groups : []), [asks, entry, list]);
   const by = list.from ?? 'The program';
@@ -263,7 +287,7 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
   };
   const reply = useFlowReply(field, entry.id, send);
   // Without its field the next letters would be keys of the page
-  const hasField = thread !== null && (isOpen || isGone || reply.note !== '');
+  const hasField = isOpen || isGone || reply.note !== '' || speaks;
 
   const product = isPoint(entry) ? list.products.find(({ id }) => id === entry.product) : undefined;
   const isStuck = isPoint(entry) && entry.state === 'stuck';
@@ -377,9 +401,9 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
         {hasField && (
           <div data-flow-dock className="flex max-h-[62%] shrink-0 flex-col overflow-y-auto overscroll-contain border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2 pb-[max(8px,env(safe-area-inset-bottom))]">
             <div className="mx-auto w-full max-w-[820px]">
-              {(held || stands) && (
-                <div role="status" data-flow-held={held ?? 'answered'} className="flow-notice flow-held">
-                  <p>{held === 'changed' ? 'This has changed in the list since you began to write.' : `${isGone ? 'This is not in the list any more' : 'This has an answer by now'}, so nothing can be sent. Your words stay here.`}</p>
+              {(held || !isOpen) && (
+                <div role="status" data-flow-held={held ?? (stands ? 'answered' : 'nobody')} className="flow-notice flow-held">
+                  <p>{held === 'changed' ? 'This has changed in the list since you began to write.' : `${isGone ? 'This is not in the list any more' : stands ? 'This has an answer by now' : 'The list names no thread for it'}, so nothing can be sent. Your words stay here.`}</p>
                   {held === 'changed' && <Button type="button" size="compact" variant="secondary" className="shrink-0" onClick={() => send()}>Show it as it is now</Button>}
                 </div>
               )}
@@ -398,11 +422,11 @@ export function FlowCard({ entry, list, answer, nowMs, own, phone, back = 'Back 
             </div>
           </div>
         )}
-        {!thread && asks && <p className="flow-nowhere">An answer has nowhere to go. The list names no thread for it.</p>}
+        {!thread && asks && !hasField && <p className="flow-nowhere">An answer has nowhere to go. The list names no thread for it.</p>}
       </div>
       {seen && (
         <div className="absolute inset-0 z-10 flex flex-col bg-[var(--surface)]">
-          <FlowCard key={seen.entry.id} {...seen} newest={newest} answer={answerOf(seen.entry)} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} within takesFocus back="Back to the question" onClose={goBack} onAnswered={goBack} />
+          <FlowCard key={seen.entry.id} {...seen} newest={newest} onField={onField} answer={answerOf(seen.entry)} answerOf={answerOf} nowMs={nowMs} own={own} phone={phone} within takesFocus back="Back to the question" onClose={goBack} onAnswered={goBack} />
         </div>
       )}
     </div>
