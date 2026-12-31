@@ -63,10 +63,10 @@ describe('the list a program writes', () => {
   it('drops bad fields without losing entries or sending unknown fields to the page', () => {
     const answers = [null, {}, { label: 'A', recommended: true }, { label: 'A' }, { label: 'B', recommended: true }];
     const result = read({
-      threads: JSON.parse('{"constructor":"thread-1","__proto__":12,"bad":"two words","none":null}'),
+      threads: JSON.parse('{" constructor ":"thread-1","__proto__":12,"bad":"two words","none":null}'),
       products: [{ ...product, steps: ['Live', 'Live', 4], secret: 1 }],
       points: [{ ...point, at: 'Other', since: 'no', link: 'http://example.test', why: { text: 'Wait', secret: 1 },
-        ask: { ...ask, answers, since: 'no', to: 'constructor', secret: 1 }, secret: 1 }],
+        ask: { ...ask, answers, since: 'no', to: ' constructor ', secret: 1 }, secret: 1 }],
       questions: [{ reason: 'Wait', question: 'Retry?', answers }], changesMade: 'later',
       groups: [group], changes: [{ ...change, gaveUp: true, link: 'https://example.test', since: made }],
     });

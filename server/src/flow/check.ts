@@ -78,9 +78,10 @@ export function checkFlow(input: unknown): FlowReading | string {
     made, from: text(input.from), threads: [], products: [], points: [], questions: [],
     changesMade: date(input.changesMade), groups: [], changes: [],
   };
-  for (const [name, value] of Object.entries(object(input.threads) ? input.threads : {})) {
+  for (const [key, value] of Object.entries(object(input.threads) ? input.threads : {})) {
+    const name = text(key);
     const id = idOf(value);
-    if (text(name) && id && isValidThreadId(id)) list.threads.push({ name, id });
+    if (name && id && isValidThreadId(id)) list.threads.push({ name, id });
   }
   for (const row of rows(input.products)) {
     const id = unique(row, 'This product', products);
