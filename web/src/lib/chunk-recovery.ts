@@ -251,7 +251,7 @@ export function installChunkPreloadRecovery(
   };
 }
 
-const parts: (() => Promise<unknown>)[] = [];
+const parts: { load: () => Promise<unknown>; isWanted?: () => boolean }[] = [];
 let loadingAhead = false;
 /** `loadAhead` was called while it ran, so it tries what got lost once more. */
 let onceMore = false;
@@ -265,16 +265,17 @@ function open<T>(load: () => Promise<T>): Promise<T> {
 
 /**
  * `React.lazy` for a part of the page that `loadAhead` loads too. One that is there already opens at once. Without this
- * React shows the placeholder first, and keeps it for a third of a second.
+ * React shows the placeholder first, and keeps it for a third of a second. `isWanted` keeps one that this Dusk does not use from
+ * being loaded ahead.
  */
-export function lazyPart<T extends ComponentType<any>>(load: () => Promise<{ default: T }>): ComponentType<ComponentProps<T>> {
+export function lazyPart<T extends ComponentType<any>>(load: () => Promise<{ default: T }>, isWanted?: () => boolean): ComponentType<ComponentProps<T>> {
   let there: ComponentType<any> | null = null;
   const bring = async () => {
     const part = await load();
     there = part.default;
     return part;
   };
-  parts.push(bring);
+  parts.push({ load: bring, isWanted });
   const Later = lazy(() => open(bring));
   return function Part(props) {
     const [Now] = useState<ComponentType<any>>(() => there ?? Later);
@@ -295,7 +296,7 @@ export async function loadAhead(): Promise<void> {
     const lost: typeof parts = [];
     // A part can bring parts of its own.
     while (parts.length) {
-      await Promise.all(parts.splice(0).map((load) => load().catch(() => void lost.push(load))));
+      await Promise.all(parts.splice(0).map((part) => (part.isWanted?.() === false ? lost.push(part) : part.load().catch(() => void lost.push(part)))));
     }
     parts.push(...lost);
   }
@@ -504,7 +505,7 @@ export function createRetryableLazy<T extends ComponentType<any>>(
     });
 
   let currentLazy: LazyExoticComponent<T> = buildLazy(0);
-  parts.push(loader);
+  parts.push({ load: loader });
 
   return {
     getComponent: () => currentLazy,

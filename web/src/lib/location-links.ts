@@ -5,7 +5,7 @@ import type { PeopleTab } from './comms-people';
  * these once on load and then takes them out of the address.
  */
 
-export type ViewId = 'inbox' | 'workstreams' | 'comms' | 'health' | 'settings';
+export type ViewId = 'inbox' | 'flow' | 'workstreams' | 'comms' | 'health' | 'settings';
 export type SettingsSectionId = 'general' | 'connections' | 'connectors' | 'about';
 
 /** Tab order in the Settings header. */
@@ -31,7 +31,7 @@ export const isSettingsPart = (place: SettingsPlace): place is SettingsPart => p
 /** The place of this name, which an answer of the maintenance agent can give. One that this page does not know is the first tab. */
 export const settingsPlace = (name: string): SettingsPlace =>
   [...SETTINGS_SECTIONS, ...(Object.keys(SETTINGS_PARTS) as SettingsPart[])].find((place) => place === name) ?? 'general';
-const VIEWS: readonly ViewId[] = ['inbox', 'workstreams', 'comms', 'health', 'settings'];
+const VIEWS: readonly ViewId[] = ['inbox', 'flow', 'workstreams', 'comms', 'health', 'settings'];
 const COMMS_TABS: readonly PeopleTab[] = ['waiting_on_you', 'drafts', 'all'];
 
 /** The view a `?view=` link names, or the inbox. */

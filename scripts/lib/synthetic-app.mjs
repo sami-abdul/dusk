@@ -543,7 +543,8 @@ const path = require('node:path');
 const query = process.argv[process.argv.length - 1] || '';
 const pick = (re) => (re.exec(query) || [])[1];
 if (!/FROM orchestration_v2_projection_messages/.test(query)) {
-  process.stdout.write('[]');
+  // Before an answer from Flow goes out the server asks whether its thread is open, which each of them is
+  process.stdout.write(/ AS closed,/.test(query) ? '[{"closed":0,"waits":0}]' : '[]');
   process.exit(0);
 }
 const store = JSON.parse(fs.readFileSync(path.join(__dirname, 'threads.json'), 'utf8'));
@@ -1555,6 +1556,7 @@ export async function bootSyntheticApp(options = {}) {
     excludeThreadTitlePatterns: [],
     prReviewerRules: [],
     mediaRoots: [dirs.media],
+    ...(options.flowFile && { flowFile: options.flowFile }),
     workspaces: [
       { ...FIXTURE.workspaces[0], githubRepos: ['studio/core'] },
       { ...FIXTURE.workspaces[1], trackerSources: ['plane'] },

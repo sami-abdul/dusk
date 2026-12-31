@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
+  ChartNoAxesGantt,
   CheckCheck,
   Clock,
   EyeOff,
@@ -72,8 +73,9 @@ interface Place<To> {
   about: string;
 }
 
-const SCREENS: (Place<'inbox' | 'workstreams' | 'comms' | 'health'> & { icon: typeof Inbox })[] = [
+const SCREENS: (Place<'inbox' | 'flow' | 'workstreams' | 'comms' | 'health'> & { icon: typeof Inbox })[] = [
   { to: 'inbox', label: 'Needs you', line: 'The cards that wait for your answer', names: ['inbox'], about: 'cards', icon: Inbox },
+  { to: 'flow', label: 'Flow', line: 'How far each point is, and where the work gets stuck', names: ['master documents', 'planned to live', 'open changes'], about: 'plan points steps', icon: ChartNoAxesGantt },
   {
     to: 'workstreams', label: 'Workstreams', line: 'What you work on, where it stands and what comes next', names: [],
     about: 'plane linear issues tasks projects pull requests reviews', icon: Activity,
@@ -199,6 +201,7 @@ export function CommandPalette({
   onClose,
   snapshot,
   workspaceFilter = 'all',
+  hasFlow = false,
   onNavigate,
   onSelectCard,
   onSelectWorkstream,
@@ -217,7 +220,9 @@ export function CommandPalette({
   onClose: () => void;
   snapshot: DashboardSnapshot;
   workspaceFilter?: string;
-  onNavigate: (view: 'inbox' | 'workstreams' | 'comms' | 'health') => void;
+  /** Whether there is a list for Flow. */
+  hasFlow?: boolean;
+  onNavigate: (view: 'inbox' | 'flow' | 'workstreams' | 'comms' | 'health') => void;
   onSelectCard: (id: string) => void;
   /** A thread. */
   onSelectWorkstream?: (ws: Workstream) => void;
@@ -298,6 +303,7 @@ export function CommandPalette({
 
     if (q) {
       for (const { to, label, line, names, about, icon } of SCREENS) {
+        if (to === 'flow' && !hasFlow) continue;
         command(names, about, { id: `screen:${to}`, group: 'Screen', label, sublabel: line, icon, onSelect: pick(() => onNavigate(to)) });
       }
     }
@@ -513,7 +519,7 @@ export function CommandPalette({
     return { results: lines, leftOut: q ? groups.flat().length + mentioned.length - lines.length : 0 };
     // A start or a text is kept while this is closed.
   }, [
-    open, query, snapshot, work, workspaceFilter, touch, dark, onNavigate, onSelectCard, onSelectWorkstream, onSelectWork, onSelectComms, onSyncNow,
+    open, query, snapshot, work, workspaceFilter, touch, dark, hasFlow, onNavigate, onSelectCard, onSelectWorkstream, onSelectWork, onSelectComms, onSyncNow,
     onOpenActivity, onNewWorkstream, onOpenChat, onOpenSettings, onShowShortcuts, onToggleTheme, onClose,
   ]);
 

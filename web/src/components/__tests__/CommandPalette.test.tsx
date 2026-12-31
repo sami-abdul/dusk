@@ -41,7 +41,7 @@ const card = (id: string, status: InboxCard['status'], more: Partial<InboxCard> 
   sender: null, threadId: null, threadTitle: null, askMessageId: null, updatedAt: '2026-12-24T09:00:00.000Z', ...more,
 }) as unknown as InboxCard;
 
-async function open(projects: DashboardSnapshot['projects'], threads: string[] = [], more: Partial<DashboardSnapshot> = {}, dark = false) {
+async function open(projects: DashboardSnapshot['projects'], threads: string[] = [], more: Partial<DashboardSnapshot> = {}, dark = false, hasFlow = false) {
   const snapshot = {
     workspaces: [{ id: 'work', label: 'Work' }],
     workstreams: threads.map((title) => ({ id: title, title, workspace: 'work' })),
@@ -52,7 +52,7 @@ async function open(projects: DashboardSnapshot['projects'], threads: string[] =
     setOpen = change;
     tree = CommandPalette({
       open, snapshot, onClose: nothing, onNavigate: nothing, onSelectCard, onSelectWork, onSelectComms: nothing,
-      onSyncNow: nothing, onOpenActivity: nothing, onNewWorkstream: nothing, onOpenChat, onOpenSettings, onShowShortcuts: nothing, dark, onToggleTheme: nothing,
+      onSyncNow: nothing, onOpenActivity: nothing, onNewWorkstream: nothing, onOpenChat, onOpenSettings, onShowShortcuts: nothing, dark, hasFlow, onToggleTheme: nothing,
     });
     return null;
   }
@@ -326,6 +326,20 @@ describe('the command palette', () => {
     const lines = inside(tree).flatMap(({ item }) => (item ? [[item.group, item.id]] : []));
     expect(lines.map(([group]) => group)).toEqual(['Health', 'Machine']);
     expect(new Set(lines.map(([, id]) => id)).size).toBe(2);
+  });
+
+  it('finds Flow by its name and by its tabs, and only while it has a list', async () => {
+    const found = async (hasFlow: boolean) => {
+      await open([site], [], {}, false, hasFlow);
+      const ids: boolean[] = [];
+      for (const words of ['Flow', 'master doc', 'planned to live', 'open changes']) {
+        await typeWords(words);
+        ids.push('screen:flow' in shown() || Object.values(shown()).some(({ id }) => id === 'screen:flow'));
+      }
+      return ids;
+    };
+    expect(await found(false)).toEqual([false, false, false, false]);
+    expect(await found(true)).toEqual([true, true, true, true]);
   });
 
   it('puts a place or an action before the cards only when the typed words begin its name', async () => {
