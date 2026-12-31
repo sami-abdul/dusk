@@ -6,6 +6,7 @@ import { inGroup } from '@dusk/shared/groups';
 import { dashboardSnapshotSchema } from '@dusk/shared/schemas';
 import { groupOpenCards, sortOpenCards } from '@dusk/shared/sorting';
 import type { FlowAnswer, InboxCard } from '@dusk/shared/types';
+import { FlowFile } from '../adapters/flow.js';
 import { cardsForView } from '../contexts/service.js';
 import { reconcileCards } from '../services/card-dedup.js';
 import { at, cleanUp, database, dusk, later, signUp } from './fixtures/linked-machine.js';
@@ -78,6 +79,9 @@ it('keeps the same card and snooze from point to part, then closes with the answ
   expect((await d.call('POST', '/cards/' + id + '/status', { status: 'snoozed', snoozedUntil: until })).status).toBe(200);
   await d.read({ ...list(0), products: [{ ...list(0).products[0], parts: [{ id: 'cart', name: 'Checkout', asks: [{ id: 'q1', question: 'Blue?' }] }] }] });
   expect(d.card()).toMatchObject({ id, status: 'snoozed', snoozedUntil: until, title: 'Web shop, Checkout', summary: 'Blue?' });
+  await d.read(list(0));
+  await d.read(list());
+  expect(d.card()).toMatchObject({ id, status: 'snoozed', snoozedUntil: until });
   expect(d.store.getCardByFingerprint('flow:bill')?.resolutionNote).toContain('no longer');
   d.answers({ id: 'one', ask: 'q1', answer: 'Yes', words: 'For the shop.', state: 'waiting', at: at(119) });
   expect(d.card()).toMatchObject({ status: 'done', resolutionNote: 'Yes\nFor the shop.' });
@@ -104,7 +108,9 @@ it('follows Undo, failed delivery and expiry across windows without repeating th
 });
 
 it('refuses actions from older pages, tidying and rules, even with two identical questions', async () => {
-  const d = await boot(list(2));
+  const same = list(2);
+  for (const a of same.products[0].asks) a.question = 'Which paint?';
+  const d = await boot(same);
   const { id } = d.card();
   const post = async (path: string, body: object) => {
     const result = await d.call('POST', '/cards/' + path, body);
@@ -169,4 +175,85 @@ it('adds no cards, heading or badge without a list', async () => {
   expect(groupOpenCards(snapshot.cards).some(s => s.label === 'Flow')).toBe(false);
   expect(computeRailBadges(snapshot, 'all').inbox.count).toBe(0);
   expect(d.store.getMeta('flow_cards')).toBeNull();
+});
+
+it('keeps cards and pending alerts still until the first reading ends', async () => {
+  const d = await boot(list(0), undefined, true);
+  await d.read(list());
+  const { id } = d.card();
+  await d.close();
+  vi.spyOn(FlowFile.prototype, 'start').mockResolvedValueOnce();
+  const again = await dusk(null, d.db, { flowFile: d.db + '.json' });
+  await again.app.ready();
+  await again.sync.syncNow();
+  await later();
+  expect(again.sync.flow?.health).toBeUndefined();
+  expect(again.store.getCardById(id)?.status).toBe('open');
+  expect(again.alerts).toEqual([]);
+  await again.sync.flow!.start(false);
+  await again.sync.syncNow();
+  await vi.waitFor(() => expect(again.alerts).toEqual([id]));
+});
+
+it('reopens a day after the answer without a file change or an alert', async () => {
+  const d = await boot(list());
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const at = new Date(Date.now() - 86_399_000).toISOString();
+    d.answers({ id: 'press', ask: 'q1', answer: 'Green', state: 'sent', at });
+    expect(d.card().status).toBe('done');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(d.card().status).toBe('open');
+    expect(d.alerts).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});
+
+it('keeps questions quiet when alerts for decisions are off', async () => {
+  const d = await boot(list(0));
+  expect((await d.call('PATCH', '/alerts', { alerts: { humanBlockingAsks: false } })).status).toBe(200);
+  await d.read(list(2));
+  await d.sync.syncNow();
+  await later();
+  expect(d.alerts).toEqual([]);
+  expect(waiting(d.snapshot().cards)).toHaveLength(2);
+});
+
+it('keeps the same place without another alert as a new question gets shorter', async () => {
+  const d = await boot(list(0));
+  const next = list(2);
+  const q = next.products[0].asks[1];
+  q.question = 'For the first version of the shop on the website, which colour?';
+  await d.read(next);
+  await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+  const { id, askCreatedAt } = d.card();
+  for (let i = 0; i < 10; i++) {
+    q.question = q.question.slice(q.question.indexOf(' ') + 1);
+    await d.read(next);
+    expect(d.card()).toMatchObject({ id, askCreatedAt, summary: q.question, metadata: { flowOrder: 0 } });
+  }
+  await d.sync.syncNow();
+  expect(d.alerts).toHaveLength(1);
+}, 20_000);
+
+it('leaves open cards alone while the folder never opens, even after a warning', async () => {
+  const d = await boot(list());
+  const { id } = d.card();
+  await d.close();
+  vi.spyOn(FlowFile.prototype, 'start').mockResolvedValueOnce();
+  const again = await dusk(null, d.db, { flowFile: d.db + '.json' });
+  await again.app.ready();
+  const held = new FlowFile(d.db + '.json', () => again.sync.announce(), () => new Promise(() => {}));
+  again.sync.flow = held;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const reading = held.start(false);
+    await vi.advanceTimersByTimeAsync(2000);
+    await reading;
+    expect(held.health?.state).toBe('degraded');
+    expect(again.store.getCardById(id)?.status).toBe('open');
+    expect(again.alerts).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+    held.close();
+  }
 });

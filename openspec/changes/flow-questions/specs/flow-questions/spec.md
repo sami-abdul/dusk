@@ -32,6 +32,11 @@ Cards SHALL close with the answer while it stands and when the question leaves. 
 - **WHEN** the list cannot be read
 - **THEN** cards follow the last good list until restart, then close quietly until the list returns
 
+#### Scenario: First reading in progress
+
+- **WHEN** a restart leaves Dusk waiting for a folder or a file
+- **THEN** it keeps the existing cards as they stand and holds their pending alerts until the reading ends
+
 #### Scenario: No list
 
 - **WHEN** the person has never set a file

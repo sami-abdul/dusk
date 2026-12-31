@@ -2350,9 +2350,10 @@ export class Store {
    * Opens the cards whose time in Later is over. Each keeps when that was, so that nothing asked up to then takes its place.
    * Due tasks wait for `alignDueCards`.
    */
-  wakeSnoozedCards(): void {
+  wakeSnoozedCards(includeFlow = true): void {
     const now = Date.now();
-    for (const { id, kind, snoozedUntil } of this.listCards('snoozed')) {
+    for (const { id, kind, snoozedUntil, metadata } of this.listCards('snoozed')) {
+      if (!includeFlow && metadata.flowAsk) continue;
       if (kind === 'tracker_triage' || !(Date.parse(snoozedUntil ?? '') <= now)) continue;
       this.updateCardStatus(id, 'open');
       this.db.prepare(`UPDATE cards SET metadata_json = json_set(metadata_json, '$.${BACK_AT}', ?) WHERE id = ?`).run(snoozedUntil, id);

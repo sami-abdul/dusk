@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { planMachine, t3Faults } from '@dusk/shared/sorting';
 import type { T3Health, TidyingFault } from '@dusk/shared/types';
+import { isFlowCard } from '@dusk/shared/flow';
 import type { FlowFile } from './adapters/flow.js';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
 import { localHistoryState, readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
@@ -519,7 +520,8 @@ export class SyncEngine {
     const filter = this.contexts.pushFilter();
     // A card may be about to close with what the person wrote. It alerts once it is known that something is open, and one alert
     // for several cards once that is known of each.
-    const open = this.store.listCards('open').filter((card) => this.environmentShows?.(card) ?? true);
+    const open = this.store.listCards('open').filter((card) =>
+      (!isFlowCard(card) || this.flow?.list) && (this.environmentShows?.(card) ?? true));
     const machineOf = this.push.toldWith?.() ?? (() => null);
     const unclear = open.filter((card) => this.isBeingRead(card));
     const machines = new Set(unclear.map(machineOf));
@@ -1582,7 +1584,7 @@ export class SyncEngine {
       }
 
       // Before the rules are applied again.
-      this.store.wakeSnoozedCards();
+      this.store.wakeSnoozedCards(!!this.flow?.list);
 
       const rules = this.store.listRules();
       this.reconcileSettlements(t3Res, runtime.cards);
@@ -2365,7 +2367,7 @@ export class SyncEngine {
     }
 
     // Before the rules are applied again.
-    this.store.wakeSnoozedCards();
+    this.store.wakeSnoozedCards(!!this.flow?.list);
 
     // Read fresh preference rules AFTER slow async collectors complete so mid-sync rule edits are never undone
     const rules = this.store.listRules();

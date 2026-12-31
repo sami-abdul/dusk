@@ -28,7 +28,10 @@ function align(store: Store, list: FlowList | undefined, answers: readonly FlowA
     for (const row of waiting) {
       const card = store.getCardById(String(row.id))!;
       if (!isFlowCard(card) || placed?.asks.has(card.metadata.flowAsk)) continue;
-      store.updateCardStatus(card.id, 'done', { resolutionNote: list ? 'This question is no longer in Flow.' : 'The Flow list is unavailable.' });
+      store.updateCardStatus(card.id, 'done', {
+        snoozedUntil: card.snoozedUntil,
+        resolutionNote: list ? 'This question is no longer in Flow.' : 'The Flow list is unavailable.',
+      });
     }
     if (!placed) return;
     for (const [flowOrder, entry] of askedFirst(placed.asks.values()).entries()) {
@@ -39,9 +42,9 @@ function align(store: Store, list: FlowList | undefined, answers: readonly FlowA
       const closed = answer && answerStands(answer, now);
       if (closed) next = Math.min(next, Date.parse(answer.at) + FLOW_ANSWER_STANDS_MS);
       const back = answer?.state === 'back' && answer.id !== old?.metadata.flowBack;
-      const notify = back || (!first && !old && !closed);
+      const notify = !first && (back || (!old && !closed));
       const waiting = old?.status === 'open' || old?.status === 'snoozed';
-      const snoozedUntil = !closed && !back && old?.snoozedUntil && Date.parse(old.snoozedUntil) > now ? old.snoozedUntil : null;
+      const snoozedUntil = !back && old?.snoozedUntil && Date.parse(old.snoozedUntil) > now ? old.snoozedUntil : null;
       const { card } = store.upsertCard({
         fingerprint, kind: 'decision', workspace: 'flow', groupId: null, priority: 'normal', basePriority: 'normal', score: 60,
         title: isWholeAsk(entry) ? wholeOf(entry, placed) : entry.title,
@@ -73,7 +76,7 @@ export function watchFlowCards(sync: SyncEngine, store: Store, configured: boole
   let previous: { list?: FlowList; answers: FlowAnswer[]; next: number } | undefined;
   let timer: NodeJS.Timeout | undefined;
   const stop = sync.subscribe(() => {
-    if (!sync.flow?.health) return;
+    if (!sync.flow?.hasRead) return;
     const list = sync.flow.list;
     const answers = sync.flowAnswers?.() ?? [];
     const now = Date.now();
@@ -81,7 +84,10 @@ export function watchFlowCards(sync: SyncEngine, store: Store, configured: boole
     const { next, notices } = align(store, list, answers, now);
     previous = { list, answers, next };
     clearTimeout(timer);
-    if (Number.isFinite(next)) timer = setTimeout(() => sync.announce(), Math.min(next - now, FLOW_ANSWER_STANDS_MS)).unref();
+    if (Number.isFinite(next)) timer = setTimeout(() => {
+      previous = undefined;
+      sync.announce();
+    }, Math.min(next - now, FLOW_ANSWER_STANDS_MS)).unref();
     if (notices.length) sync.notifyTogether(notices);
   });
   return () => { stop(); clearTimeout(timer); };
