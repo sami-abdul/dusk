@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { defaultT3Home, expandHome, resolveT3DataDir } from '../../scripts/lib/t3-data.mjs';
 import { BRAND } from '@dusk/shared/brand';
 import { defaultOnboardingPreferences } from '@dusk/shared/types';
 import { quietHoursFromFile } from './onboarding/quiet-hours.js';
 import type { RuntimeConfig, WorkspaceDefinition } from './types.js';
+
+export { defaultT3Home, expandHome, hasT3Marker, resolveT3DataDir } from '../../scripts/lib/t3-data.mjs';
 
 /** The vault updater writes this file, so a folder that has it really is the operator's vault. */
 const VAULT_MARKER = path.join('_index', 'source-sync-state.json');
@@ -108,61 +111,6 @@ const DEFAULT_META_PATTERNS = [
   '^Morning brief$',
   '^Fleet health$',
 ];
-
-/** Files T3 writes into its data folder. A folder that holds one of them is T3's. */
-const T3_MARKERS = ['environment-id', 'server-runtime.json', 'statev2.sqlite'] as const;
-
-/** `~` and `~/...` as T3 itself reads them. Any other path is used as it is. */
-export function expandHome(value: string, homeDir: string): string {
-  if (value === '~') return homeDir;
-  return value.startsWith('~/') ? path.join(homeDir, value.slice(2)) : value;
-}
-
-/**
- * The folder T3 and its tools use when no folder is named to them: `$T3CODE_HOME`, else `~/.t3`.
- * Its `userdata` holds T3's runtime state.
- */
-export function defaultT3Home(env: NodeJS.ProcessEnv = process.env, homeDir: string = os.homedir()): string {
-  const t3Home = env.T3CODE_HOME?.trim();
-  return t3Home ? expandHome(t3Home, homeDir) : path.join(homeDir, '.t3');
-}
-
-export function hasT3Marker(dir: string): boolean {
-  return T3_MARKERS.some((name) => {
-    try {
-      return fs.statSync(path.join(dir, name)).isFile();
-    } catch {
-      return false;
-    }
-  });
-}
-
-/**
- * T3's data folder. `T3_DATA_DIR` or the settings file name it outright, and `T3CODE_HOME` moves it
- * the way T3 does. Otherwise it is the first of T3's default folder and, on macOS, the T3 Code
- * application folders that holds one of T3's own files. These are fixed paths, never a search, and
- * with no match T3's default is kept, so T3 can create it later.
- */
-export function resolveT3DataDir(
-  homeDir: string,
-  configured: string | undefined,
-  env: NodeJS.ProcessEnv = process.env,
-  platform: NodeJS.Platform = process.platform
-): string {
-  // The settings file is written by hand and read without a schema.
-  const explicit = env.T3_DATA_DIR?.trim() || (typeof configured === 'string' ? configured.trim() : '');
-  if (explicit) return expandHome(explicit, homeDir);
-  if (env.T3CODE_HOME?.trim()) return path.join(defaultT3Home(env, homeDir), 'userdata');
-  const fallback = path.join(homeDir, '.t3', 'userdata');
-  const candidates = [
-    fallback,
-    ...(platform === 'darwin'
-      ? // `t3code` and `t3code-v2` there are T3's Electron profiles, not its data folder.
-        ['T3 Code', 't3-code'].map((name) => path.join(homeDir, 'Library', 'Application Support', name, 'userdata'))
-      : []),
-  ];
-  return candidates.find(hasT3Marker) ?? fallback;
-}
 
 export function isExecutableFile(file: string): boolean {
   try {
