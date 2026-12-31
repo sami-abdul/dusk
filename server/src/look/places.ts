@@ -63,6 +63,13 @@ export class PlaceUnread extends Error {
   }
 }
 
+/** The link is away or the next part has to wait. Only an actual part breaks a run of failures. */
+export class ThreadWaits extends PlaceUnread {
+  constructor(ms: number, readonly advanced = false) {
+    super('The conversation is still being read.', Math.max(1, Math.ceil(ms)));
+  }
+}
+
 /** The places for one card, without those of another client and of a hidden group. */
 export interface PlacesFor {
   /** `isAgreed` is asked before each question to a service, since reading one back can go on for minutes. */

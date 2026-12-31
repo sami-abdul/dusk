@@ -172,6 +172,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     plain: oldAsksUntil(deps.store, 'plain'), agentTurns: oldAsksUntil(deps.store, 'agentTurns'),
     discovery: oldAsksUntil(deps.store, 'discovery') };
   const asks = new EnvironmentAskStore(deps.store.db);
+  const linkedThreads = new LinkedThreads();
   const aggregate = new EnvironmentAggregator(config, asks, deps.store, () => sync.groupOf(), deps.answers ?? null);
   aggregate.oldUntil = oldUntil;
   aggregate.pulls = deps.pulls;
@@ -1216,6 +1217,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const pruning = deps.disableTimer ? undefined : setInterval(() => asks.prune(), 3_600_000).unref();
   app.addHook('preClose', async () => {
     closing.abort();
+    linkedThreads.close();
     aggregate.stop();
     clearTimeout(flush);
     clearTimeout(newsTimer);
@@ -1361,7 +1363,6 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
 
   // Keep the existing receipt, stale-ask and duplicate protections for upgraded local cards.
   /** The machine of a thread and its ID there, by the name a page has for it: `@machine/thread`, or this device's by its own ID. */
-  const linkedThreads = new LinkedThreads();
   const placeOf = (name: string) => {
     const [, id = config.t3EnvironmentId, thread = name] = /^@([^/]+)\/(.+)$/.exec(name) ?? [];
     const adapter = hosts.get(id);
@@ -1431,11 +1432,14 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       return {
         ...reader,
         shared: { cache: linkedThreads, link: adapter, name },
-        /** Fails for a thread that is none for this inbox, by the list that the connection keeps. Of one that is not in it, or is there with a name to leave out, T3 has the last word. */
+        newest: (ms?: number) => adapter.reader(thread, ms).newest(),
+        online: () => Boolean(adapter.spoke),
+        news: () => aggregate.lookup(adapter.host.id, thread)?.news,
         allowed: async () => {
-          reader.connected();
+          if (hosts.get(adapter.host.id) !== adapter || !adapter.host.enabled) throw new HostError('Machine unavailable.', 403);
           const row = aggregate.lookup(adapter.host.id, thread)?.row;
-          if (!row || row.deletedAt || !replyEligible(config, { ...row, handoff: null })) await reader.newest();
+          if (!row) return 'unlisted' as const;
+          if (row.deletedAt || !replyEligible(config, { ...row, handoff: null })) throw new HostError('Thread unavailable.', 403);
         },
       };
     },

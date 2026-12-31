@@ -888,15 +888,14 @@ export class T3HostAdapter {
   }
 
   /** What T3 says of one thread, each time as it is now. */
-  reader(id: string) {
+  reader(id: string, newestMs?: number) {
     const client = () => {
       if (!this.client?.ready || !this.connected) throw offline();
       return this.client;
     };
     return {
-      connected: () => { client(); },
       newest: async () => {
-        const live = await client().newest(id);
+        const live = await client().newest(id, newestMs);
         const { thread } = live;
         // The old copy of a thread that moved to another machine takes no reply, but can still be read.
         if (thread?.id !== id || thread.deletedAt || !replyEligible(this.config, { ...thread, handoff: null })) {

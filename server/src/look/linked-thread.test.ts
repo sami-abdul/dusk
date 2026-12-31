@@ -31,12 +31,21 @@ function rig(count = 26_000) {
   const calls: { thread: string; before: number; start: number; end: number }[] = [];
   const plans: string[] = [];
   const done: string[] = [];
-  const state = { count, ms: 100, online: true, allowed: true, fail: (_before: number) => false, entry: message };
+  const state = { count, ms: 100, news: undefined as number | undefined, unlisted: false, online: true, allowed: true, fail: (_before: number) => false, entry: message };
   const source = (name: string) => linkedThread({
     shared: { cache, name, link }, marked: (lines) => lines,
-    newest: async () => { throw new Error('Unexpected read'); },
+    newest: async () => {
+      if (!state.unlisted) throw new Error('Unexpected read');
+      const start = performance.now();
+      calls.push({ thread: name, before: -1, start, end: start + state.ms });
+      await new Promise((resolve) => setTimeout(resolve, state.ms));
+      return {} as never;
+    },
+    news: () => state.news,
+    online: () => state.online,
     allowed: async () => {
-      if (!state.online || !state.allowed) throw new Error('Thread unavailable.');
+      if (!state.allowed) throw new Error('Thread unavailable.');
+      if (state.unlisted) return 'unlisted';
     },
     async part(cursor) {
       const before = cursor === null ? state.count : Number(cursor);
@@ -49,8 +58,9 @@ function rig(count = 26_000) {
       return { entries, cursor: from ? String(from) : null };
     },
   });
+  const tools: ReturnType<typeof threadPlace>[] = [];
   const looker = new Looker({ getMeta: () => null, setMeta: () => {} }, results, {
-    thread: ({ threadId }) => threadPlace(source(threadId)), connected: () => [], isAgreed: () => true,
+    thread: ({ threadId }) => threadPlace(source(threadId)), connected: () => tools, isAgreed: () => true,
     ask: async (prompt) => {
       plans.push(prompt);
       return { data: { look: [], found: [], finished: false, state: 'not there' }, by: 'test' };
@@ -70,7 +80,7 @@ function rig(count = 26_000) {
     expect(peak).toBe(busiest);
     expect(peak).toBeLessThanOrEqual(6_000);
   }
-  return { state, calls, done, plans, check, looker, results, db, source };
+  return { state, tools, calls, done, plans, check, looker, results, db, source };
 }
 
 it('reads 26,000 messages once, asks no plan partway through and shares them across ten looks', async () => {
@@ -160,8 +170,9 @@ it('finishes after the link goes away and comes back', async () => {
   looker.want([wanted('shop')]);
   await wait(60_000);
   state.online = false;
-  await wait(90_000);
+  await wait(50 * 60_000);
   expect(plans).toEqual([]);
+  expect(done).toEqual([]);
   state.online = true;
   await wait(300_000);
   expect(done).toEqual(['ask']);
@@ -169,7 +180,7 @@ it('finishes after the link goes away and comes back', async () => {
 });
 
 it('ends after four failures and waits for news that can help or a restart', async () => {
-  const { state, looker, plans, done, check, results, db } = rig();
+  const { state, looker, plans, done, check, results, db, tools, source } = rig();
   state.fail = () => true;
   const one = wanted('shop');
   looker.want([one]);
@@ -181,6 +192,95 @@ it('ends after four failures and waits for news that can help or a restart', asy
   looker.heard(one.card, [{ id: 'later', text: 'The door is open.', at }]);
   expect(looker.isOld(one.card, need)).toBe(false);
   expect(new LookResults(db).of('shop', 'ask', need)?.isOld).toBe(true);
+  tools.push({ ...threadPlace(source('shop')), id: 'notes' });
+  expect(looker.isOld(one.card, need)).toBe(true);
+  tools.pop();
   looker.heard(one.card, [{ id: 'news', text: 'Kim needs it tomorrow.', at }]);
   expect(looker.isOld(one.card, need)).toBe(true);
+});
+
+it('finishes ten large conversations without evicting another unfinished read', async () => {
+  const { looker, done, check } = rig();
+  looker.want(Array.from({ length: 10 }, (_, i) => wanted('shop' + i, 'ask' + i)));
+  await wait(2_900_000);
+  expect(done).toHaveLength(10);
+  check(2_600, 6_000);
+}, 30_000);
+
+it('allows for a part that takes several seconds even after the five second pause', async () => {
+  const { looker, done, state, check } = rig(300);
+  state.ms = 4_000;
+  looker.want([wanted('shop')]);
+  await wait(140_000);
+  expect(done).toEqual(['ask']);
+  check(3, 4_000);
+});
+
+it('reports the missing start, keeps the newest messages and hides a short reply at the cut', async () => {
+  const { looker, done, state, plans, results, check } = rig(32_100);
+  state.entry = (n) => {
+    if (n === 99) return message(n, 'Which password should Kim use?');
+    if (n === 100) return { ...message(n, 'Kim uses orange striped socks.'), type: 'user_message', createdBy: 'user', startedAt: new Date(n * 1_000).toISOString() };
+    return message(n, n === 32_099 ? 'Kim needs the newest timetable.' : undefined);
+  };
+  looker.want([wanted('shop')]);
+  await wait(350_000);
+  expect(done).toEqual(['ask']);
+  expect(plans.join('')).toContain('newest timetable');
+  expect(plans.join('')).not.toContain('striped socks');
+  expect(results.of('shop', 'ask', need)?.end).toMatchObject({ incomplete: [{ entry: 'this conversation', what: 'the older messages' }] });
+  check(320, 6_000);
+});
+
+it('counts only consecutive failures, even when the same look loses four parts', async () => {
+  const { looker, done, plans, state, check } = rig(500);
+  const missing = new Set([500, 400, 300, 200]);
+  state.fail = (before) => missing.delete(before);
+  looker.want([wanted('shop')]);
+  await wait(9 * 60_000);
+  expect(done).toEqual(['ask']);
+  expect(plans.length).toBeGreaterThan(0);
+  check(9, 200);
+});
+
+it('paces the permission check for an unlisted thread and honours a later exclusion at once', async () => {
+  const { looker, state, calls, done, plans, source, check } = rig(300);
+  state.unlisted = true;
+  looker.want([wanted('shop')]);
+  await wait(5_000);
+  expect(done).toEqual(['ask']);
+  expect(calls.map(({ before }) => before)).toEqual([-1, 300, 200, 100]);
+  expect(plans.length).toBeGreaterThan(0);
+  state.allowed = false;
+  await expect(source('shop').read(['1'], new AbortController().signal)).rejects.toThrow('Thread unavailable');
+  check(4, 400);
+});
+
+it('checks the newest part after a change during a long read, even if the agent keeps writing', async () => {
+  const { looker, state, done, plans, check } = rig(500);
+  state.news = 1;
+  state.entry = (n) => message(n, n === 490 ? 'Kim has the old timetable.' : undefined);
+  looker.want([wanted('shop')]);
+  await wait(3_000);
+  state.news++;
+  state.entry = (n) => message(n, n === 490 ? 'Kim has the corrected timetable.' : undefined);
+  await wait(2_100);
+  state.news++;
+  await wait(2_000);
+  expect(done).toEqual(['ask']);
+  expect(plans[0]).toContain('corrected timetable');
+  expect(plans.join('')).not.toContain('old timetable');
+  check(6, 600);
+});
+
+it('keeps a quiet conversation for an hour, then reads it afresh', async () => {
+  const { looker, done, check } = rig(300);
+  looker.want([wanted('shop')]);
+  await wait(45 * 60_000);
+  looker.want([wanted('shop', 'second')]);
+  await wait(61 * 60_000);
+  looker.want([wanted('shop', 'third')]);
+  await wait(5_000);
+  expect(done).toEqual(['ask', 'second', 'third']);
+  check(7, 300);
 });

@@ -842,10 +842,10 @@ export class RpcClient {
   }
 
   /** The newest messages of a thread, with no gap between them. `timeline` has older ones too, but not all of them. */
-  async newest(id: string) {
+  async newest(id: string, ms?: number) {
     return projection.parse(await this.call('orchestration.getThreadProjection', {
       threadId: threadId.parse(id), fields: ['messages', 'runtimeRequests', 'runs'], omitCheckpointFiles: true,
-    }, { waits: SLOW_WAITS }));
+    }, ms === undefined ? { waits: SLOW_WAITS } : { ms }));
   }
 
   /** The part of a thread before the place `cursor` names, or with `null` its newest part, within `ms`. */

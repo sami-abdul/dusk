@@ -3,21 +3,23 @@ import { inOrder, partLines, type ThreadReader } from '../t3-host/conversation.j
 import type { ThreadPart } from '../t3-host/types.js';
 import { withoutLongRuns } from '../long-texts.js';
 import type { ThreadMessageItem } from '../types.js';
-import { PlaceUnread } from './places.js';
+import { PlaceUnread, ThreadWaits } from './places.js';
 import { readThread, type ThreadSource } from './thread.js';
 
 export interface LinkedThread extends ThreadReader {
   /** One key per conversation, one pace for everything on the same link. */
   shared?: { cache: LinkedThreads; link: object; name: string };
   /** Fails when the thread is none for this inbox now. Without it the newest messages say so. */
-  allowed?(): Promise<unknown>;
+  allowed?(): Promise<void | 'unlisted'>;
+  newest(ms?: number): ReturnType<ThreadReader['newest']>;
+  online?(): boolean;
+  news?(): number | undefined;
   marked(lines: ThreadMessageItem[]): ThreadMessageItem[];
 }
 
 const LETTERS = 32_000_000;
 const MESSAGES = 32_000;
 const MINUTE = 60_000;
-const waiting = (ms: number) => new PlaceUnread('The conversation is still being read.', Math.max(1, Math.ceil(ms)));
 
 /** Even when the trip itself takes most of the time, count it all. The rolling minute also covers slow reads whose pause was capped. */
 class Pace {
@@ -25,17 +27,17 @@ class Pace {
   private after = 0;
   private recent: { end: number; ms: number }[] = [];
 
-  async part(thread: LinkedThread, cursor: string | null): Promise<ThreadPart> {
-    if (this.busy) throw waiting(100);
+  async request<T>(read: (ms: number) => Promise<T>): Promise<T> {
+    if (this.busy) throw new ThreadWaits(100);
     const start = performance.now();
-    if (start < this.after) throw waiting(this.after - start);
+    if (start < this.after) throw new ThreadWaits(this.after - start);
     this.recent = this.recent.filter(({ end }) => end > start - MINUTE);
     const left = Math.floor(6_000 - this.recent.reduce((sum, { ms }) => sum + ms, 0));
     // Leave enough room for a part like the last one, even when the pause had to stop at five seconds.
-    if (left < Math.max(100, this.recent.at(-1)?.ms ?? 0)) throw waiting(this.recent[0].end + MINUTE - start);
+    if (left < Math.max(100, this.recent.at(-1)?.ms ?? 0)) throw new ThreadWaits(this.recent[0].end + MINUTE - start);
     this.busy = true;
     try {
-      return await thread.part(cursor, Math.min(left, 5_000));
+      return await read(Math.min(left, 5_000));
     } finally {
       this.busy = false;
       const end = performance.now();
@@ -51,14 +53,20 @@ class Pace {
 /** Newest first. During a refresh, keep the old copy only until a part reaches it. */
 class Back {
   readonly lines: ThreadMessageItem[] = [];
-  readonly ids = new Set<string>();
+  readonly sizes = new Map<string, number>();
   readonly cursors = new Set<string>();
   letters = 0;
   cut = false;
   cursor?: string | null;
   expires = 0;
+  activeUntil = 0;
+  news?: number;
+  checkedUntil = 0;
 
-  constructor(readonly link: object, public previous?: Back) {}
+  previous?: Pick<Back, 'lines' | 'sizes' | 'letters' | 'cut'>;
+  constructor(readonly link: object, old?: Back) {
+    if (old) this.previous = { lines: old.lines, sizes: old.sizes, letters: old.letters, cut: old.cut };
+  }
 
   add(part: ThreadPart) {
     if (part.cursor !== null && this.cursors.has(part.cursor)) throw new PlaceUnread('T3 did not give the earlier messages.');
@@ -69,16 +77,25 @@ class Back {
     }
     // Replace the entire overlap, including any messages that disappeared or changed while the agent was writing.
     const old = this.previous;
-    if (this.cursor !== null && old && lines.some(({ id }) => old.ids.has(id))) {
+    if (this.cursor !== null && old && lines.some(({ id }) => old.sizes.has(id))) {
       const oldest = lines.at(-1)!;
-      for (const one of old.lines) if (inOrder(one, oldest) < 0 && !this.keep(one)) break;
+      for (const one of old.lines) if (inOrder(one, oldest) < 0 && !this.keep(one, old.sizes.get(one.id))) break;
       this.cut ||= old.cut;
       this.cursor = null;
     }
     if (this.cursor !== null) {
       this.cursors.add(this.cursor);
       this.letters += this.cursor.length;
-      if (this.letters > LETTERS || this.cursors.size >= MESSAGES) this.stop();
+      if (this.lines.length >= MESSAGES || this.letters >= LETTERS || this.cursors.size >= MESSAGES) this.stop();
+    }
+    // A full conversation still has room for new messages. Let go of the oldest as new parts arrive.
+    if (this.cursor !== null && old) {
+      while (old.lines.length && (this.letters + old.letters > LETTERS || this.lines.length + old.lines.length > MESSAGES)) {
+        const last = old.lines.pop()!;
+        old.letters -= old.sizes.get(last.id)!;
+        old.sizes.delete(last.id);
+        old.cut = true;
+      }
     }
     if (this.cursor === null) {
       this.previous = undefined;
@@ -86,12 +103,11 @@ class Back {
     }
   }
 
-  private keep(line: ThreadMessageItem) {
-    if (this.ids.has(line.id)) return true;
-    const size = JSON.stringify(line).length;
+  private keep(line: ThreadMessageItem, size = JSON.stringify(line).length) {
+    if (this.sizes.has(line.id)) return true;
     if (this.letters + size > LETTERS || this.lines.length >= MESSAGES) return this.stop();
     this.letters += size;
-    this.ids.add(line.id);
+    this.sizes.set(line.id, size);
     this.lines.push(line);
     return true;
   }
@@ -109,28 +125,65 @@ export class LinkedThreads {
   private readonly paces = new WeakMap<object, Pace>();
   private timer?: NodeJS.Timeout;
 
-  async read(name: string, link: object, thread: LinkedThread, signal: AbortSignal, again: boolean) {
+  close() {
+    clearTimeout(this.timer);
+    this.byName.clear();
+  }
+
+  async read(name: string, link: object, thread: LinkedThread, signal: AbortSignal, look: { begun: boolean }) {
+    const listed = await thread.allowed?.();
+    if (thread.online?.() === false) throw new ThreadWaits(30_000);
+    signal.throwIfAborted();
     let back = this.byName.get(name);
     if (back?.link !== link || back.expires <= Date.now()) back = undefined;
-    if (!back || (!again && back.cursor === null)) back = new Back(link, back);
     const pace = this.paces.get(link) ?? new Pace();
     this.paces.set(link, pace);
-    this.keep(name, back);
-    if (back.cursor !== null) {
-      const part = await pace.part(thread, back.cursor ?? null);
-      signal.throwIfAborted();
-      back.add(part);
-      this.keep(name, back);
-      // Other threads waiting for this same pause get the first chance at the next part.
-      if (back.cursor !== null) throw waiting(pace.pause + 10);
-      await (thread.allowed ?? thread.newest)();
+    if (!back || (!look.begun && back.cursor === null)) back = new Back(link, back);
+
+    // Reserve room for two growing conversations. Starting more could evict the first parts before anyone finishes.
+    if (back.cursor !== null && back.activeUntil <= Date.now()) {
+      const active = [...this.byName.values()].filter((one) => one.activeUntil > Date.now());
+      if (active.length >= 2) throw new ThreadWaits(1_000);
     }
-    return back;
+    look.begun = true;
+    this.keep(name, back);
+    if (back.cursor !== null) back.activeUntil = Date.now() + 65_000;
+    try {
+      // For an unlisted thread, ask T3 itself at most once a minute. A refusal in the list always wins.
+      if ((!thread.allowed || listed === 'unlisted') && back.checkedUntil <= Date.now()) {
+        await pace.request((ms) => thread.newest(ms));
+        back.checkedUntil = Date.now() + 65_000;
+        await thread.allowed?.();
+        signal.throwIfAborted();
+      }
+      if (back.cursor !== null) {
+        if (back.cursor === undefined && !back.previous) back.news = thread.news?.();
+        const cursor = back.cursor ?? null;
+        const part = await pace.request((ms) => thread.part(cursor, ms));
+        signal.throwIfAborted();
+        back.add(part);
+        // An agent can write while a long conversation is on the way. Refresh once, even if it keeps writing.
+        if (back.cursor === null && back.news !== undefined && back.news !== thread.news?.() && !back.previous) {
+          back = new Back(link, back);
+          back.activeUntil = Date.now() + 65_000;
+        }
+        this.keep(name, back);
+        // Other threads waiting for this same pause get the first chance at the next part.
+        if (back.cursor !== null) throw new ThreadWaits(pace.pause + 10, true);
+        back.activeUntil = 0;
+        if (await thread.allowed?.() === 'unlisted' && back.checkedUntil <= Date.now()) throw new ThreadWaits(pace.pause, true);
+        if (thread.online?.() === false) throw new ThreadWaits(30_000);
+      }
+      return back;
+    } catch (error) {
+      if (!(error instanceof ThreadWaits)) back.activeUntil = 0;
+      if (thread.online?.() === false) throw new ThreadWaits(30_000);
+      throw error;
+    }
   }
 
   private keep(name: string, back: Back) {
-    // A retry after a failure can be thirty minutes away.
-    back.expires = Date.now() + (back.cursor === null ? 10 : 35) * MINUTE;
+    back.expires = Date.now() + 60 * MINUTE;
     this.byName.delete(name);
     this.byName.set(name, back);
     this.trim();
@@ -142,7 +195,7 @@ export class LinkedThreads {
     for (const [name, back] of [...this.byName].reverse()) {
       letters += back.letters + (back.previous?.letters ?? 0);
       messages += back.lines.length + (back.previous?.lines.length ?? 0);
-      if (back.expires <= Date.now() || ++count > 64 || letters > 4 * LETTERS || messages > 4 * MESSAGES) this.byName.delete(name);
+      if (back.expires <= Date.now() || ++count > 64 || letters > 2 * LETTERS || messages > 2 * MESSAGES) this.byName.delete(name);
       else next = Math.min(next, back.expires);
     }
     if (next < Infinity) this.timer = setTimeout(() => this.trim(), Math.max(1, next - Date.now())).unref();
@@ -153,14 +206,10 @@ export class LinkedThreads {
 export function linkedThread(thread: LinkedThread): ThreadSource {
   const { cache, name, link } = thread.shared ?? { cache: new LinkedThreads(), name: '', link: thread };
   const views = new WeakMap<Back, ThreadSource>();
-  let begun = false;
+  const look = { begun: false };
   const from = async <T>(signal: AbortSignal, read: (one: ThreadSource) => Promise<T>): Promise<T> => {
     signal.throwIfAborted();
-    await (thread.allowed ?? thread.newest)();
-    signal.throwIfAborted();
-    const again = begun;
-    begun = true;
-    const back = await cache.read(name, link, thread, signal, again);
+    const back = await cache.read(name, link, thread, signal, look);
     signal.throwIfAborted();
     let source = views.get(back);
     if (!source) {

@@ -62,7 +62,6 @@ export class Looker {
   isOld(card: LookCard, need: Need): boolean {
     const known = this.results.of(card.threadId, card.askMessageId, need);
     if (!known || known.isOld) return true;
-    if (known.failed) return false;
     const isWhole = known.end.is === 'found' && known.end.finished;
     return !isWhole && this.deps.connected(card).some(({ id }) => !known.places.includes(id));
   }
@@ -144,6 +143,7 @@ export class Looker {
 
   private async run(name: string, entry: Entry): Promise<void> {
     const { wanted: { card, need }, stop } = entry;
+    const progress = entry.look?.progress ?? 0;
     let end: LookEnd;
     try {
       entry.look ??= this.begin(name, entry);
@@ -156,13 +156,14 @@ export class Looker {
         return;
       }
       if (!(error instanceof LookWaits)) console.warn('[look] A look could not go on:', error instanceof Error ? error.message : error);
+      if ((entry.look?.progress ?? 0) > progress) entry.failures = 0;
       if (error instanceof LookWaits && !error.failed) {
         entry.notBefore = this.now + error.againMs!;
         return;
       }
       if (++entry.failures < 4) {
         const again = this.deps.againMs ?? AGAIN_MS;
-        entry.notBefore = this.now + again[Math.min(entry.failures - 1, again.length - 1)];
+        entry.notBefore = this.now + ((error instanceof LookWaits ? error.againMs : null) ?? again[Math.min(entry.failures - 1, again.length - 1)]);
         return;
       }
       const unread = error instanceof LookWaits ? error.failed! : 'This conversation';

@@ -4,7 +4,7 @@ import type { Sentence, SentMessage } from '../asks/question.js';
 import { hidesSomething, holdsMost, isMasked, loose, SentText, touches, wholeText } from '../asks/words.js';
 import { withoutLinksAndKeys } from '../services/automation-llm.js';
 import type { AtOnceAnswer } from '../services/ask-at-once.js';
-import { MOST_HITS, NoLongerAgreed, PlaceUnread, type LookMessage, type LookPlace, type Writer } from './places.js';
+import { MOST_HITS, NoLongerAgreed, PlaceUnread, ThreadWaits, type LookMessage, type LookPlace, type Writer } from './places.js';
 import { stepQuestion, type Done, type Entry, type Need, type OpenedMessage, type StepAnswer } from './question.js';
 import { cleanOf, HIDDEN, holdsWord, partWith, searchWords } from './words.js';
 
@@ -98,6 +98,9 @@ export class Look {
   private dry = 0;
   private hasBegun = false;
   private namedOpened = false;
+  /** The thread went away while doing what the plan asked. Resume that step before asking again. */
+  private pending?: { answer: StepAnswer; sentences: Sentence[] };
+  progress = 0;
   /** How often the plan was asked. */
   steps = 0;
 
@@ -121,6 +124,7 @@ export class Look {
     if (!this.hasBegun) {
       await this.begin(signal);
       this.hasBegun = true;
+      this.progress++;
     }
     const wasResting = this.isResting;
     const isNews = await this.readAgain(signal);
@@ -128,17 +132,20 @@ export class Look {
     this.isResting = false;
     for (;;) {
       signal.throwIfAborted();
-      this.dropHidden();
-      const { prompt, sentences } = stepQuestion({ need: this.sought, request: this.request, places: this.places, done: this.done, note: this.note, now: Date.now() });
-      const said = await this.ask(prompt, signal);
-      signal.throwIfAborted();
-      if ('none' in said) {
-        // Such an answer would most likely come again, so it counts as a step that brought nothing.
-        if (said.none !== 'unusable') throw new LookWaits(said.why, null, 'The plan');
+      if (this.dropHidden()) this.pending = undefined;
+      if (!this.pending) {
+        const { prompt, sentences } = stepQuestion({ need: this.sought, request: this.request, places: this.places, done: this.done, note: this.note, now: Date.now() });
+        const said = await this.ask(prompt, signal);
+        signal.throwIfAborted();
+        // An unusable answer would most likely come again, so it counts as a step that brought nothing.
+        if ('none' in said && said.none !== 'unusable') throw new LookWaits(said.why, null, 'The plan');
+        this.steps++;
+        this.progress++;
+        const answer: StepAnswer = 'data' in said ? said.data : { look: [], found: [], finished: false, state: 'looking' };
+        this.pending = { answer, sentences };
       }
-      this.steps += 1;
-      const answer: StepAnswer = 'data' in said ? said.data : { look: [], found: [], finished: false, state: 'looking' };
-      const end = await this.take(answer, sentences, signal);
+      const end = await this.take(this.pending.answer, this.pending.sentences, signal);
+      this.pending = undefined;
       if (!end) continue;
       if (!this.dropHidden()) return end;
       // The end can rest on something that went away while the plan was asked, so it is asked once more without that.
@@ -330,6 +337,7 @@ export class Look {
 
   /** The end without anything. While another place is still being read or could not be, the look waits for it first. */
   private absent(): LookEnd {
+    this.pending = undefined;
     const reading = [...this.reading.values()].filter(({ place, returns }) => returns < MOST.returns && !this.unread.has(place.id));
     if (reading.length) {
       this.isResting = true;
@@ -404,7 +412,11 @@ export class Look {
       signal.throwIfAborted();
       if (error instanceof NoLongerAgreed) throw error;
       const { why, againMs } = error instanceof PlaceUnread ? error : { why: `${place.name} could not be read.`, againMs: undefined };
-      if (place.id === THREAD) throw new LookWaits(why, againMs ?? null, againMs === undefined ? place.name : null);
+      if (error instanceof ThreadWaits) {
+        if (error.advanced) this.progress++;
+        throw new LookWaits(why, error.againMs);
+      }
+      if (place.id === THREAD) throw new LookWaits(why, againMs ?? null, place.name);
       const now = known ?? { place, tries: 0, againMs, isBroken: true, notBefore: 0, missed: new Map() };
       this.unread.set(place.id, Object.assign(now, { tries: now.tries + 1, againMs, isBroken: true, notBefore: Date.now() + (againMs ?? AGAIN_MS) }));
       now.missed.set(again.name, again.read);

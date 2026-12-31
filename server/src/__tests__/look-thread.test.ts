@@ -185,7 +185,7 @@ it('keeps a short reply on a linked computer to itself when it lacks a letter th
 
 /** A linked thread by what its T3 answers. */
 const answers = (over: Partial<LinkedThread>) => threadPlace(linkedThread({
-  newest: async () => ({}) as never, part: async () => ({ entries: [], cursor: null }), marked: (lines) => lines, ...over,
+  allowed: async () => {}, newest: async () => ({}) as never, part: async () => ({ entries: [], cursor: null }), marked: (lines) => lines, ...over,
 }));
 
 it('rejects a cursor that leads back to the same part', async () => {

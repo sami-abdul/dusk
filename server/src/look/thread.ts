@@ -1,3 +1,4 @@
+import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { isCut } from '@dusk/shared/long-text';
 import { namedReply, withoutReplyContext } from '@dusk/shared/reply-context';
 import { asksForAccess, asksForSecretItem } from '../asks/reading.js';
@@ -115,9 +116,21 @@ export function threadPlace(source: ThreadSource): LookPlace {
 export function readThread(lines: readonly ThreadMessageItem[], missingStart = false): ThreadSource {
   const places = new Map(lines.map(({ id }, place) => [id, place]));
   return {
-    async find(words) {
-      const held = lines.map(({ id, text }) => ({ id, words: words.filter((word) => text.toLowerCase().includes(word)) })).filter((one) => one.words.length);
-      const heldBy = Object.fromEntries(words.map((word) => [word, held.filter((one) => one.words.includes(word)).length]));
+    async find(words, signal) {
+      const held: { id: string; words: string[] }[] = [];
+      const heldBy = Object.fromEntries(words.map((word) => [word, 0]));
+      let until = performance.now() + 5;
+      for (const line of lines) {
+        if (performance.now() >= until) {
+          await yieldTurn();
+          signal.throwIfAborted();
+          until = performance.now() + 5;
+        }
+        const text = line.text.toLowerCase();
+        const found = words.filter((word) => text.includes(word));
+        if (found.length) held.push({ id: line.id, words: found });
+        for (const word of found) heldBy[word]++;
+      }
       const worth = (one: { words: string[] }) => one.words.reduce((sum, word) => sum + 1 / heldBy[word], 0);
       return { ...(missingStart && { incomplete: 'the older messages' }), ids: held.reverse().sort((a, b) => worth(b) - worth(a)).map(({ id }) => id), heldBy };
     },
@@ -128,11 +141,16 @@ export function readThread(lines: readonly ThreadMessageItem[], missingStart = f
       return new Map(ids.flatMap((id): [string, Before][] => {
         const place = places.get(id);
         if (place === undefined) return [];
-        const earlier = lines.slice(0, place);
-        return [[id, {
-          agents: knownBefore(agentsBefore(earlier), !missingStart || thirdBefore(earlier) !== -1),
-          person: earlier.findLast((line) => writerOf(line) === 'person' && line.text.trim().length > REAL_ORDER)?.id ?? null,
-        }]];
+        const agents: string[] = [];
+        let replies = 0, person: string | null = null;
+        for (let i = place - 1; i >= 0 && (replies < REPLIES || !person); i--) {
+          const line = lines[i];
+          if (writerOf(line) === 'person') {
+            replies++;
+            if (!person && line.text.trim().length > REAL_ORDER) person = line.id;
+          } else if (line.role === 'assistant' && replies < REPLIES && agents.length <= MOST_BEFORE) agents.push(line.text);
+        }
+        return [[id, { agents: knownBefore(agents, !missingStart || replies >= REPLIES), person }]];
       }));
     },
   };
@@ -146,14 +164,8 @@ const asksBefore = (messages: readonly string[]): boolean => messages.some((text
   return Boolean(closing?.items.some(asksForSecretItem));
 });
 
-/** What the agent wrote before a message and after the person's third one before it, the newest first. */
-export function agentsBefore(earlier: readonly ThreadMessageItem[]): string[] {
-  return earlier.slice(thirdBefore(earlier) + 1).filter(({ role }) => role === 'assistant').map(({ text }) => text).reverse();
-}
 /** The newest of these, or undefined when not all can be looked at. A question for an access among the ones that were read is known all the same. */
 export function knownBefore(agents: readonly string[], isAll = true): readonly string[] | undefined {
   const newest = agents.slice(0, MOST_BEFORE);
   return (isAll && agents.length <= MOST_BEFORE) || asksBefore(newest) ? newest : undefined;
 }
-/** The place of that third message, or -1. */
-export const thirdBefore = (earlier: readonly ThreadMessageItem[]): number => earlier.flatMap((line, at) => (writerOf(line) === 'person' ? [at] : [])).at(-REPLIES) ?? -1;
