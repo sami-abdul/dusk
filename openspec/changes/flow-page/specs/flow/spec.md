@@ -34,6 +34,32 @@ The page SHALL count points by state in each part and at each step, name where m
 - **WHEN** a product has seven steps with names of up to 21 letters and its card is as wide as a phone
 - **THEN** every name stands there in full and no word is broken
 
+### Requirement: Nothing moves under somebody who types
+While something is typed or spoken for a question, the page SHALL keep that question, its field and the words, whatever a new list brings, and SHALL send nothing for a question that has changed or gone.
+
+#### Scenario: Another question
+- **WHEN** a new list asks something else there, or brings another reason
+- **THEN** a line says that it has changed, and Enter, the arrow, an answer and the button of that line all show it as it is now, with the words and the keyboard in its field
+
+#### Scenario: Entry gone
+- **WHEN** a new list does not have the entry any more
+- **THEN** its field stays with the words, and only the sending is off
+
+#### Scenario: Nothing typed
+- **WHEN** a new list asks something else and nothing is typed
+- **THEN** the new question shows at once
+
+#### Scenario: Narrowed list
+- **WHEN** the chosen reason, or everything that the program gave up on, is not in the new list any more
+- **THEN** all rows show again
+
+### Requirement: Ways to Flow
+Key 6 SHALL open Flow and the search SHALL find it by its name and the names of its tabs, both only while there is a list. Keys 1 to 5 SHALL lead where they led before.
+
+#### Scenario: Back on a phone
+- **WHEN** the card of a named point lies on a question and the person goes back
+- **THEN** that card closes and the question stays
+
 ### Requirement: Answers from Flow
 A press on an answer SHALL send it together with what is typed in the field, exactly once, to the thread that the list names. The page SHALL say "Sent" with Undo for five seconds, and the row SHALL say "Answered" at once, in every window.
 
@@ -41,17 +67,41 @@ A press on an answer SHALL send it together with what is typed in the field, exa
 - **WHEN** the person presses Undo in time
 - **THEN** nothing goes out, and the question is open with the typed words in the field
 
+#### Scenario: Undo that takes long
+- **WHEN** Undo gets its answer after two seconds, after the person pressed anything else, or on another load of the page
+- **THEN** the page stays where it is, and a notice says that the answer was taken back and offers to open the question
+
+#### Scenario: Undo too late
+- **WHEN** the server no longer holds the answer back
+- **THEN** the notice with Undo goes away, also under a resting pointer
+
+#### Scenario: Double click
+- **WHEN** a second press comes less than 700 ms after another question opened in the card, by the time at which it was made
+- **THEN** it sends nothing
+
 #### Scenario: Refused
 - **WHEN** the server refuses an answer
 - **THEN** the page says that nothing was sent and why, and the question is open with the typed words in the field
 
 #### Scenario: No answer from the server
-- **WHEN** a press gets no answer, its page closes, or the server has no list yet after a start
+- **WHEN** a press gets no answer or its page closes
 - **THEN** the page tries the same press again or takes it back, so that it goes out once or not at all, and no typed word is lost
 
 #### Scenario: Did not get through
 - **WHEN** an answer comes back later
-- **THEN** a notice says so and opens the question, whose card shows what was answered, why it came back and the typed words in the field
+- **THEN** a notice says so once, and its button leads to what was answered, why it came back and the typed words, also when the question is not in the list any more
+
+#### Scenario: Nobody knows whether it arrived
+- **WHEN** an answer comes back that is not sure
+- **THEN** the notice and the card say "Not sure it arrived" and not that it did not get through
+
+#### Scenario: Several come back
+- **WHEN** several answers come back at the same look
+- **THEN** one notice says how many, and its button leads to all of them
+
+#### Scenario: Words for another question
+- **WHEN** an entry asks something else than when the words for it were written
+- **THEN** they stand beside the question, and its field stays as it is
 
 #### Scenario: Answer from yesterday
 - **WHEN** a question is still in the list a day after its answer

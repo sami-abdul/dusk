@@ -4,6 +4,7 @@ import { installSessionStorage } from '@/components/composer/__tests__/card-harn
 
 const ask = 'ask-12';
 const KEY = `ask:${ask}`;
+const FIELD = `${KEY}?`;
 const press = { ask, answer: 'Both', words: 'Send a copy to Dana Reyes.' };
 
 /** What the server does with a press and with an Undo. */
@@ -27,7 +28,7 @@ async function loadWindow() {
   const state = (...answers: FlowAnswer[]): FlowState => ({ made: '2027-03-02T09:00:00Z', rev: 'r', answers });
   return {
     ...sending,
-    box: () => sending.draftNote(readCardDraft(sending.flowDraftKey(KEY))),
+    box: () => sending.draftNote(readCardDraft(sending.flowDraftKey(FIELD))),
     hears: (...answers: FlowAnswer[]) => sending.followAnswers(state(...answers)),
     now: (...answers: FlowAnswer[]) => sending.answersNow(answers).get(KEY),
   };
@@ -58,7 +59,7 @@ afterEach(() => {
 describe('an answer from Flow', () => {
   it('goes out once with the pressed answer and the words, and says only "Sent" with Undo for five seconds', async () => {
     const page = await loadWindow();
-    page.writeNote(KEY, press.words);
+    page.writeNote(FIELD, press.words);
     page.sendAnswer(press);
     expect(page.box()).toBe('');
     // The row says so at once
@@ -84,7 +85,7 @@ describe('an answer from Flow', () => {
 
   it('is taken back when nobody answers for long, and its words are in the box again', async () => {
     const page = await loadWindow();
-    page.writeNote(KEY, press.words);
+    page.writeNote(FIELD, press.words);
     onAnswer = silent;
     onUndo = silent;
     page.sendAnswer(press);
@@ -103,7 +104,7 @@ describe('an answer from Flow', () => {
 
   it('counts as sent when it had arrived all the same', async () => {
     const page = await loadWindow();
-    page.writeNote(KEY, press.words);
+    page.writeNote(FIELD, press.words);
     onAnswer = silent;
     onUndo = says(200, { fate: 'sent' });
     page.sendAnswer(press);
@@ -115,7 +116,7 @@ describe('an answer from Flow', () => {
 
   it('says why when it is refused, and gives the words back', async () => {
     const page = await loadWindow();
-    page.writeNote(KEY, press.words);
+    page.writeNote(FIELD, press.words);
     onAnswer = says(409, { error: 'This has changed since. Look at it again.' });
     page.sendAnswer(press);
     await later(100);
@@ -130,7 +131,7 @@ describe('an answer from Flow', () => {
 
   it('does not say that nothing was sent when it is signed out after a try that may have arrived', async () => {
     const page = await loadWindow();
-    page.writeNote(KEY, press.words);
+    page.writeNote(FIELD, press.words);
     onAnswer = silent;
     page.sendAnswer(press);
     await later(500);
@@ -146,7 +147,7 @@ describe('an answer from Flow', () => {
 
   it('gives the words back at once when the server has no list any more', async () => {
     const page = await loadWindow();
-    page.writeNote(KEY, press.words);
+    page.writeNote(FIELD, press.words);
     onAnswer = says(404, { error: 'Flow has no list yet.' });
     page.sendAnswer(press);
     await later(100);
@@ -158,10 +159,10 @@ describe('an answer from Flow', () => {
 describe('Undo', () => {
   it('takes the answer back, puts the words before what was typed since and opens the question', async () => {
     const page = await loadWindow();
-    page.writeNote(KEY, press.words);
+    page.writeNote(FIELD, press.words);
     page.sendAnswer(press);
     await later(100);
-    page.writeNote(KEY, 'And one more thing.');
+    page.writeNote(FIELD, 'And one more thing.');
     toast.success.mock.calls[0][1].action.onAction();
     await later(100);
     expect(undone().map(({ body }) => body)).toEqual([{ id: answersSent()[0].body.id }]);
@@ -178,7 +179,7 @@ describe('Undo', () => {
   ])('leads nobody away when %s', async (_, meanwhile) => {
     const page = await loadWindow();
     page.hears();
-    page.writeNote(KEY, press.words);
+    page.writeNote(FIELD, press.words);
     page.sendAnswer(press);
     await later(100);
     let undo = () => undefined as void;
@@ -236,7 +237,7 @@ describe('an answer whose window closed', () => {
   it('is settled by the next window, and no word is lost', async () => {
     onAnswer = () => new Promise(() => undefined);
     const closed = await loadWindow();
-    closed.writeNote(KEY, press.words);
+    closed.writeNote(FIELD, press.words);
     closed.sendAnswer(press);
     // The closed window does nothing any more
     vi.clearAllTimers();
@@ -270,7 +271,7 @@ describe('an answer that did not get through', () => {
     one.hears(back());
     expect(one.box()).toBe(press.words);
     expect(toast.error).toHaveBeenCalledExactlyOnceWith('Your answer did not get through', expect.objectContaining({ description: 'T3 did not take the answer.', action: expect.objectContaining({ label: 'Open' }) }));
-    one.writeNote(KEY, '');
+    one.writeNote(FIELD, '');
     const other = await loadWindow();
     other.hears(back());
     await later(60_000);
@@ -289,6 +290,15 @@ describe('an answer that did not get through', () => {
     expect(toast.error).toHaveBeenCalledOnce();
   });
 
+  it('brings its words back to the question that they were written for, and to no other one of that entry', async () => {
+    const page = await loadWindow();
+    page.hears(kept('gone', 'back', { ask: undefined, entry: 'cart-14', reason: 'Tests are red' }));
+    expect(page.noteNow(page.fieldOf({ entry: 'cart-14', reason: 'Tests are red' }))).toBe(press.words);
+    expect(page.noteNow(page.fieldOf({ entry: 'cart-14', reason: 'Waits for another change' }))).toBe('');
+    toast.error.mock.calls[0][1].action.onAction();
+    expect(opened).toEqual([['entry:cart-14']]);
+  });
+
   it('is not called lost when nobody knows whether it arrived', async () => {
     const page = await loadWindow();
     page.hears(kept('gone', 'back', { unsure: true, why: 'T3 did not say whether it has your answer.' }));
@@ -304,7 +314,7 @@ describe('an answer that did not get through', () => {
     expect(toast.error).toHaveBeenCalledExactlyOnceWith('58 of your answers did not get through', expect.objectContaining({ description: 'Nobody knows whether 2 more arrived.' }));
     toast.error.mock.calls[0][1].action.onAction();
     expect(opened).toEqual([many.map(({ ask }) => `ask:${ask}`)]);
-    page.writeNote(KEY, '');
+    page.writeNote(FIELD, '');
     // Nearly as long as they stay
     vi.setSystemTime(Date.now() + 6 * 24 * 3_600_000);
     page.hears(...many, kept('newer', 'back', { ask: 'ask-99' }));

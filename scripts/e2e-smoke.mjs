@@ -2698,6 +2698,27 @@ async function main() {
         await until(`!document.querySelector('[data-flow-card]')`, 'Escape closes it');
       });
 
+      await section('words for one question of Flow never go out with an answer to the next', async () => {
+        const red = (reason) => withPoint('cart-17', (point) => ({ ...point, why: { reason } }));
+        await bring((list) => ({ ...red('Tests are red')(list), questions: [...list.questions, { reason: 'Nobody has looked', question: 'Shall somebody look at it today?', answers: [{ label: 'Yes, today' }] }] }));
+        await flowAt({ width: 1440, height: 900 });
+        const before = answers().length;
+        await openStuck('cart');
+        await cdp.click(row('cart-17'), 'a point with a standard question');
+        await until(`Boolean(document.querySelector(${q(field)}))`, 'its field');
+        await focusOn(field);
+        await cdp.send('Input.insertText', { text: 'Leave the old test out.' });
+        await cdp.click('[data-flow-card] [aria-label="Close"]', 'the card closes');
+        await bring((list) => ({ ...red('Nobody has looked')(list), questions: [...list.questions, { reason: 'Nobody has looked', question: 'Shall somebody look at it today?', answers: [{ label: 'Yes, today' }] }] }));
+        await until(`document.querySelector('[data-flow-line="part:cart"]').innerText.includes('Nobody has looked')`, 'the new reason');
+        await cdp.click(row('cart-17'), 'the point again');
+        await until(`document.querySelector('[data-flow-card="cart-17"]')?.innerText.includes('Leave the old test out.')`, 'the words stand beside the new question');
+        check(await js(boxHas('')), 'and not in its field');
+        await answer('Yes, today');
+        for (let i = 0; i < 100 && answers().length === before; i += 1) await sleep(50);
+        equal(answers().slice(before).map(({ entry, reason, answer, words }) => [entry, reason, answer, words]), [['cart-17', 'Nobody has looked', 'Yes, today', undefined]], 'the answer goes out without them');
+      });
+
       await section('nothing that a new list has no more goes on to hide rows of Flow', async () => {
         await bring();
         await flowAt({ width: 1440, height: 900 });

@@ -78,7 +78,7 @@ Dusk shows Flow in its navigation once it has read a list. A view that would be 
 
 A point stuck at `Reviewed` stands between that step and the next one, because `at` names the step it reached. Steps of up to 21 letters fit on every screen.
 
-Dusk puts the choices as buttons under a question, the recommended one first. An answer waits five seconds for **Undo** and then goes out once. The question counts as answered for a day. If the list still has it then, it opens again. When the list names no thread, the page shows the question and offers no answer. Entries that Dusk left out stand at the bottom of the page. Point at one, or move to it with the keyboard, to see why.
+Dusk puts the choices as buttons under a question, the recommended one first. An answer waits five seconds for **Undo** and then goes out once. The question counts as answered for a day. If the list still has it then, it opens again. An answer that did not get through stays on the page for seven days with what you wrote, also when your program has taken the question off the list. When the list names no thread, the page shows the question and offers no answer. Entries that Dusk left out stand at the bottom of the page. Point at one, or move to it with the keyboard, to see why.
 
 ## Check what Dusk read
 

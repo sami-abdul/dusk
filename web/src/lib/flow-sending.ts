@@ -39,9 +39,13 @@ const DONE = { words: 'ci.flow.words-back', told: 'ci.flow.told' } as const;
 /** `back`: it is on its way back, because the person pressed Undo or because nobody answered. */
 interface Press { request: FlowAnswerRequest; at: string; step: 'new' | 'taken' | 'back'; undo?: true }
 
+/** Every field of what an answer belongs to. */
+const fieldsOf = (key: string): string => `${key}?`;
+/** The field of a question. An entry has another one for each reason, so what somebody wrote for one never goes out with an answer to the next. */
+export const fieldOf = (of: Pick<FlowAnswer, 'ask' | 'entry' | 'reason'>): string => fieldsOf(answerKey(of)) + (of.ask === undefined ? encodeURIComponent(of.reason ?? '') : '');
 /** The box of a question is the one of a card with this ID. */
-export const flowCardId = (key: string): string => FLOW_CARDS + key;
-export const flowDraftKey = (key: string): string => draftStorageKey(flowCardId(key));
+export const flowCardId = (field: string): string => FLOW_CARDS + field;
+export const flowDraftKey = (field: string): string => draftStorageKey(flowCardId(field));
 export function draftNote(raw: string | null): string {
   try {
     return raw ? String((JSON.parse(raw) as { note?: string }).note ?? '') : '';
@@ -49,25 +53,31 @@ export function draftNote(raw: string | null): string {
     return '';
   }
 }
-export const writeNote = (key: string, note: string): void =>
-  writeCardDraft(flowDraftKey(key), note ? JSON.stringify({ askMessageId: null, rows: {}, note, reopened: [] }) : null);
+export const writeNote = (field: string, note: string): void =>
+  writeCardDraft(flowDraftKey(field), note ? JSON.stringify({ askMessageId: null, rows: {}, note, reopened: [] }) : null);
 /** What stands in the field of a question at this moment. The last letter may not be drawn yet. */
-export const noteNow = (key: string): string => draftNote(readCardDraft(flowDraftKey(key)));
+export const noteNow = (field: string): string => draftNote(readCardDraft(flowDraftKey(field)));
 /** Whether something is typed for it. A page that asks for no more is not drawn again with every letter. */
-export function useIsTyped(key: string | null): boolean {
-  const read = () => key !== null && noteNow(key) !== '';
+export function useIsTyped(field: string | null): boolean {
+  const read = () => field !== null && noteNow(field) !== '';
   return useSyncExternalStore(subscribeCardDrafts, read, read);
 }
-export function useDraftNote(key: string): string {
-  const read = () => readCardDraft(flowDraftKey(key));
+export function useDraftNote(field: string): string {
+  const read = () => readCardDraft(flowDraftKey(field));
   const raw = useSyncExternalStore(subscribeCardDrafts, read, read);
   return useMemo(() => draftNote(raw), [raw]);
 }
+/** All that is typed for what an answer belongs to, by its field, whatever was asked there at the time. */
+export function useNotes(key: string): { field: string; note: string }[] {
+  const read = () => JSON.stringify([...sharedUnder(flowDraftKey(fieldsOf(key)))].flatMap(([rest, raw]) => (draftNote(raw).trim() ? [{ field: fieldsOf(key) + rest, note: draftNote(raw) }] : [])));
+  const raw = useSyncExternalStore(subscribeCardDrafts, read, read);
+  return useMemo(() => JSON.parse(raw) as { field: string; note: string }[], [raw]);
+}
 /** Puts words back into their box, before what was typed there since. */
-function putBack(key: string, words: string | undefined): void {
+function putBack(field: string, words: string | undefined): void {
   if (!words?.trim()) return;
-  const others = noteNow(key);
-  if (others.trim() !== words.trim()) writeNote(key, others.trim() ? `${words.trim()}\n\n${others}` : words);
+  const others = noteNow(field);
+  if (others.trim() !== words.trim()) writeNote(field, others.trim() ? `${words.trim()}\n\n${others}` : words);
 }
 /** Takes what is typed for one question to the field of another. */
 export function moveNote(from: string, to: string): void {
@@ -121,7 +131,7 @@ export function sendAnswer(answer: Omit<FlowAnswerRequest, 'id'>): void {
   const id = newTryId();
   asOne(() => {
     keepPress(id, { request: { ...answer, id }, at: new Date().toISOString(), step: 'new' });
-    writeNote(answerKey(answer), '');
+    writeNote(fieldOf(answer), '');
   });
   offered.add(id);
   toast.success('Sent', { ...noteOf(id), duration: REPLY_UNDO_MS, action: { label: 'Undo', onAction: () => void takeBack(id) } });
@@ -168,8 +178,8 @@ export async function takeBack(id: string): Promise<void> {
   const [before, since] = [presses, Date.now()];
   await bringBack(id, press, true, () => presses === before && Date.now() - since < QUICK_MS);
 }
-const requestOf = ({ id, ask, entry, answer, words }: FlowAnswer): FlowAnswerRequest =>
-  ({ id, ...(ask === undefined ? { entry } : { ask }), ...(answer !== undefined && { answer }), ...(words !== undefined && { words }) });
+const requestOf = ({ id, ask, entry, reason, answer, words }: FlowAnswer): FlowAnswerRequest =>
+  ({ id, ...(ask === undefined ? { entry, ...(reason !== undefined && { reason }) } : { ask }), ...(answer !== undefined && { answer }), ...(words !== undefined && { words }) });
 
 /** Has the server take a press back, and asks until it answers. `waits`: the person still waits for the question to open. */
 async function bringBack(id: string, press: Press, undo = press.undo, waits = () => false): Promise<void> {
@@ -214,7 +224,7 @@ function giveBack(id: string, { request }: Press, why: string | null, waits = fa
   gone.add(id);
   asOne(() => {
     keepPress(id, null);
-    putBack(key, request.words);
+    putBack(fieldOf(request), request.words);
   });
   if (why !== null) toast.error('Nothing was sent', { ...noteOf(id), description: why, action: openAction(key) });
   else if (waits) {
@@ -261,7 +271,7 @@ function look(): void {
     // Undo can do nothing any more. The notice would stand on under a pointer
     if (answer.state !== 'waiting' && offered.delete(answer.id) && answer.state !== 'back') toast.dismiss(noteOf(answer.id).id);
     if (answer.state !== 'back' || gone.has(answer.id)) continue;
-    if (once('words', answer.id)) putBack(answerKey(answer), answer.words);
+    if (once('words', answer.id)) putBack(fieldOf(answer), answer.words);
     // A window that nobody looks at leaves the notice to the others
     if (!document.hidden && once('told', answer.id)) news.push(answer);
   }
@@ -296,7 +306,7 @@ export function followAnswers(state: FlowState): () => void {
 export function answersNow(of: readonly FlowAnswer[]): Map<string, FlowAnswer> {
   const now = new Map(of.filter(({ id }) => !gone.has(id)).map((one) => [answerKey(one), one]));
   const shown = new Set(of.map(({ id }) => id));
-  for (const { request: { reason: _, ...request }, at } of pressesNow()) if (!shown.has(request.id)) now.set(answerKey(request), { ...request, at, state: 'waiting' });
+  for (const { request, at } of pressesNow()) if (!shown.has(request.id)) now.set(answerKey(request), { ...request, at, state: 'waiting' });
   return now;
 }
 

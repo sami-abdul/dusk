@@ -262,7 +262,7 @@ function Shown({ state, nowMs, own, onCover, wanted, reading, failure }: FlowPag
     if (!wanted) return;
     const [key, ...more] = wanted.keys;
     const entry = find(list, key);
-    if (more.length === 0 && entry && keyOf(entry) === key) return show(entry, true);
+    if (more.length === 0 && entry) return show(entry, true);
     choose(null);
     setLost(wanted.keys);
   }, [wanted]);

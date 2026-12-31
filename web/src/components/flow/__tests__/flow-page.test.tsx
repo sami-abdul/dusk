@@ -5,7 +5,7 @@ import { placeList, type Entry } from '@dusk/shared/flow';
 import { flowShop } from '../../../../../packages/shared/src/__tests__/fixtures/flow-shop';
 import { installSessionStorage } from '@/components/composer/__tests__/card-harness';
 import { FluidProvider } from '@/lib/fluid-provider';
-import { writeNote } from '@/lib/flow-sending';
+import { fieldOf, writeNote } from '@/lib/flow-sending';
 import { daysAgo, FlowCard, LostCard } from '../FlowCard';
 import { FlowPage } from '../FlowPage';
 import { useFlowList } from '../useFlowList';
@@ -128,7 +128,7 @@ describe('the card', () => {
     ['gone', 'This is not in the list any more, so nothing can be sent. Your words stay here.', true],
     ['changed', 'This has changed in the list since you began to write. Show it as it is now', false],
   ] as const)('keeps the question and the field of somebody who types, and says what the list did: %s', (held, says, off) => {
-    writeNote('ask:ask-12', 'Send a copy.');
+    writeNote('ask:ask-12?', 'Send a copy.');
     const html = card(asked, undefined, { held });
     expect(words(html)).toContain(says);
     expect(words(html)).toContain('Whose address is on the bill?');
@@ -137,7 +137,7 @@ describe('the card', () => {
   });
 
   it('keeps the field also when another computer answers meanwhile', () => {
-    writeNote('ask:ask-12', 'Send a copy.');
+    writeNote('ask:ask-12?', 'Send a copy.');
     const html = card(asked, given);
     expect(words(html)).toContain('This has an answer by now, so nothing can be sent. Your words stay here.');
     expect(html).toMatch(/<textarea[^>]*>Send a copy\.<\/textarea>/);
@@ -151,11 +151,25 @@ describe('the card', () => {
 
   it('shows what came back where the list does not ask it any more', () => {
     const back = (of: Partial<FlowAnswer>): FlowAnswer => ({ id: 'one', answer: 'Both', at: ago(30), state: 'back', why: 'Nothing went out.', ...of });
-    const answers = new Map([['ask:ask-99', back({ ask: 'ask-99', words: 'Send Dana Reyes a copy.' })], ['entry:cart-12', back({ entry: 'cart-12', answer: 'Repair and test again' })], ['ask:ask-14', back({ ask: 'ask-14', answer: 'The shop' })]]);
-    const said = words(render(<LostCard keys={[...answers.keys()]} find={(key) => (key.startsWith('ask:') ? list.asks : list.entries).get(key.slice(key.indexOf(':') + 1))} answers={answers} phone={false} onShow={none} onClose={none} />));
+    const answers = new Map([['ask:ask-99', back({ ask: 'ask-99', words: 'Send Dana Reyes a copy.' })], ['ask:ask-14', back({ ask: 'ask-14', answer: 'The shop' })]]);
+    const said = words(render(<LostCard keys={[...answers.keys()]} find={(key) => list.asks.get(key.slice(4))} answers={answers} phone={false} onShow={none} onClose={none} />));
     expect(said).toContain('Not in the list any more ask-99 Your answer did not get through. Nothing went out. Both “Send Dana Reyes a copy.”');
-    expect(said).toContain('Two people can pay for one order cart-12 Something else is asked there now. Your answer did not get through. Nothing went out. Repair and test again Show what is asked now');
     expect(said).toContain('A return is paid back in one day ask-14 Your answer did not get through. Nothing went out. The shop Open the question');
+  });
+
+  it.each([
+    ['another reason', list.entries.get('cart-14')!, 'What you write goes to the thread'],
+    ['a question of an agent', asked, 'Whose address is on the bill?'],
+  ])('keeps words for what stood there before out of the field, where there is now %s', (_, entry, now) => {
+    const field = fieldOf({ entry: entry.id, reason: 'The bill is late' });
+    writeNote(field, 'Ask Dana Reyes.');
+    const back: FlowAnswer = { id: 'one', entry: entry.id, reason: 'The bill is late', answer: 'Yes', words: 'Ask Dana Reyes.', at: ago(1), state: 'back', why: 'This has changed since.' };
+    const html = card(entry, entry.ask ? undefined : back, { answerOf: ({ ask }) => (ask ? undefined : back) });
+    expect(words(html)).toContain('Your answer did not get through. This has changed since. It was for what stood here before. Yes “Ask Dana Reyes.”');
+    expect(words(html)).toContain(now);
+    expect(html).toMatch(/<textarea[^>]*><\/textarea>/);
+    // The same for words that a refusal brought back, which no answer of the server shows
+    expect(words(card(entry))).toContain('You wrote this for what stood here before. “Ask Dana Reyes.” Delete');
   });
 
   it('offers the standard question of its reason, and words of the person for anything else', () => {
