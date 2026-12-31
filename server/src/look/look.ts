@@ -4,7 +4,7 @@ import type { Sentence, SentMessage } from '../asks/question.js';
 import { hidesSomething, holdsMost, isMasked, loose, SentText, touches, wholeText } from '../asks/words.js';
 import { withoutLinksAndKeys } from '../services/automation-llm.js';
 import type { AtOnceAnswer } from '../services/ask-at-once.js';
-import { MOST_HITS, NoLongerAgreed, PlaceUnread, type LookMessage, type LookPlace, type Writer } from './places.js';
+import { MOST_HITS, NoLongerAgreed, PlaceUnread, ThreadWaits, type LookMessage, type LookPlace, type Writer } from './places.js';
 import { stepQuestion, type Done, type Entry, type Need, type OpenedMessage, type StepAnswer } from './question.js';
 import { cleanOf, HIDDEN, holdsWord, partWith, searchWords } from './words.js';
 
@@ -33,7 +33,7 @@ export type LookEnd =
 
 /** The look cannot go on now. The same one goes on later from where it stood. */
 export class LookWaits extends Error {
-  constructor(readonly why: string, readonly againMs: number | null = null) { super(why); }
+  constructor(readonly why: string, readonly againMs: number | null = null, readonly pause?: ThreadWaits) { super(why); }
 }
 
 export type AskStep = (prompt: string, signal: AbortSignal) => Promise<AtOnceAnswer<StepAnswer>>;
@@ -117,6 +117,19 @@ export class Look {
 
   /** Goes on until it has an end. Throws `LookWaits` when the plan or the thread cannot be read now. */
   async run(signal: AbortSignal): Promise<LookEnd> {
+    const thread = this.places.find(({ id }) => id === THREAD);
+    const release = thread?.prepare && await this.from(thread, thread.prepare, { name: 'prepare', read: async () => false }, signal);
+    let finished = false;
+    try {
+      const end = await this.stepsOfLook(signal);
+      finished = true;
+      return end;
+    } finally {
+      release?.(finished);
+    }
+  }
+
+  private async stepsOfLook(signal: AbortSignal): Promise<LookEnd> {
     if (!this.hasBegun) {
       await this.begin(signal);
       this.hasBegun = true;
@@ -400,7 +413,7 @@ export class Look {
       signal.throwIfAborted();
       if (error instanceof NoLongerAgreed) throw error;
       const { why, againMs } = error instanceof PlaceUnread ? error : { why: `${place.name} could not be read.`, againMs: undefined };
-      if (place.id === THREAD) throw new LookWaits(why, againMs ?? null);
+      if (place.id === THREAD) throw new LookWaits(why, againMs ?? null, error instanceof ThreadWaits ? error : undefined);
       const now = known ?? { place, tries: 0, againMs, isBroken: true, notBefore: 0, missed: new Map() };
       this.unread.set(place.id, Object.assign(now, { tries: now.tries + 1, againMs, isBroken: true, notBefore: Date.now() + (againMs ?? AGAIN_MS) }));
       now.missed.set(again.name, again.read);

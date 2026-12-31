@@ -326,13 +326,19 @@ async function make(p, given) {
     '', `This is unofficial: it is not affiliated with, endorsed by or maintained by T3 Tools, Inc.`);
 }
 
+/** Also used by remove.sh, which checks T3's choice again under the lock. */
+export function removeBuild(p, check = () => {}) {
+  return takeAway(p, async () => {
+    checkFetched(p);
+    if (fs.existsSync(p.source)) await checkSource(p, gitIn(p, envFor(p.folder)), T3, OWN);
+    check();
+  });
+}
+
 async function remove(p) {
   if (!isOurs(p)) return line(`There is nothing of this command in ${p.folder}.`);
   line('If T3 Code still shows it, choose View > Restore Bundled Frontend there.');
-  const gone = await takeAway(p, async () => {
-    checkFetched(p);
-    if (fs.existsSync(p.source)) await checkSource(p, gitIn(p, envFor(p.folder)), T3, OWN);
-  });
+  const gone = await removeBuild(p);
   line(gone ? `${p.folder} is gone.` : `${p.folder} has other files in it, and those stay.`);
 }
 

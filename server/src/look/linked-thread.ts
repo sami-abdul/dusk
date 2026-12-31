@@ -1,233 +1,252 @@
 import { asWholeText } from '@dusk/shared/long-text';
 import { inOrder, partLines, type ThreadReader } from '../t3-host/conversation.js';
-import { UnknownMethod, type ThreadFind } from '../t3-host/types.js';
+import { HostError, type ThreadPart } from '../t3-host/types.js';
 import { withoutLongRuns } from '../long-texts.js';
 import type { ThreadMessageItem } from '../types.js';
-import { PlaceUnread } from './places.js';
-import { agentsBefore, knownBefore, MOST_BEFORE, MOST_READ, readThread, REAL_ORDER, thirdBefore, writerOf, type Before, type ThreadSource } from './thread.js';
+import { PlaceUnread, ThreadWaits } from './places.js';
+import { readThread, type ThreadSource } from './thread.js';
 
-/** What a linked T3 can be asked about one thread. */
 export interface LinkedThread extends ThreadReader {
-  /** The places of some words, counted from the oldest on. Fails with `UnknownMethod` on a T3 that has no such search. */
-  find(query: string, at: { index: number } | { start: { entryId: string; occurrence: number } }): Promise<ThreadFind>;
-  /** One message whole, null when T3 gives none with this ID, and 'gone' when it was taken back. */
-  said(messageId: string): Promise<ThreadMessageItem | 'gone' | null>;
+  /** One key per conversation, one pace for everything on the same link. */
+  shared?: { cache: LinkedThreads; link: object; name: string };
   /** Fails when the thread is none for this inbox now. Without it the newest messages say so. */
-  allowed?(): Promise<unknown>;
-  /** Marks what the person sent from here. */
+  allowed?(): Promise<void | 'unlisted'>;
+  newest(ms?: number): ReturnType<ThreadReader['newest']>;
+  online?(): boolean;
+  news?(): number | undefined;
   marked(lines: ThreadMessageItem[]): ThreadMessageItem[];
 }
 
-const MOST = {
-  /** So many searches of T3 for all words of one search here. Each of them brings about nine more entries. */
-  finds: 40,
-  /** A word with more places than this is followed only at both ends of the thread. */
-  whole: 120, ends: 6,
-  atOnce: 6,
-  /** Entries before a message that are read to see what the agent had asked, and so many searches for them with each letter. */
-  near: MOST_BEFORE, steps: 20,
-};
-/** Each word for a password, a key, a PIN or a code has one of these letters, so a question for one is found with one of them. */
-const IN_EACH_QUESTION = [...'eiao'];
-/** One look at a thread that has to be read back lasts so long. Then others have their turn, and it goes on from there. */
-const READ_BACK_MS = 20_000;
+const LETTERS = 32_000_000;
+const MESSAGES = 32_000;
+const MINUTE = 60_000;
 
-/**
- * A thread on another computer. T3 looks through all of it with its own search. One that has none is read back part by part to the
- * first message, and the messages stay only as long as this source does.
- */
+/** A slow request gets the full twenty seconds, then the same ninefold pause as a fast one. */
+class Pace {
+  private busy = false;
+  private after = 0;
+
+  async request<T>(read: (ms: number) => Promise<T>): Promise<T> {
+    if (this.busy) throw new ThreadWaits(100);
+    if (this.pause > 0) throw new ThreadWaits(this.pause);
+    this.busy = true;
+    const start = performance.now();
+    try {
+      return await read(20_000);
+    } finally {
+      this.busy = false;
+      const end = performance.now();
+      this.after = end + 9 * (end - start);
+    }
+  }
+
+  get pause() { return this.after - performance.now(); }
+}
+
+/** Newest first. During a refresh, keep the old copy only until a part reaches it. */
+class Back {
+  readonly lines: ThreadMessageItem[] = [];
+  readonly sizes = new Map<string, number>();
+  readonly cursors = new Set<string>();
+  letters = 0;
+  cut = false;
+  cursor?: string | null;
+  expires = 0;
+  activeUntil = 0;
+  news?: number;
+  checkedUntil = 0;
+
+  previous?: Pick<Back, 'lines' | 'sizes' | 'letters' | 'cut'>;
+  constructor(readonly link: object, old?: Back) {
+    if (old) this.previous = { lines: old.lines, sizes: old.sizes, letters: old.letters, cut: old.cut };
+  }
+
+  add(part: ThreadPart) {
+    if (part.cursor !== null && this.cursors.has(part.cursor)) throw new PlaceUnread('T3 did not give the earlier messages.');
+    const lines = partLines(part).sort(inOrder).reverse();
+    this.cursor = part.cursor;
+    for (const line of lines) {
+      if (!this.keep({ ...line, text: withoutLongRuns(asWholeText(line.text)) })) break;
+    }
+    // Replace the entire overlap, including any messages that disappeared or changed while the agent was writing.
+    const old = this.previous;
+    if (this.cursor !== null && old && lines.some(({ id }) => old.sizes.has(id))) {
+      const oldest = lines.at(-1)!;
+      for (const one of old.lines) if (inOrder(one, oldest) < 0 && !this.keep(one, old.sizes.get(one.id))) break;
+      this.cut ||= old.cut;
+      this.cursor = null;
+    }
+    if (this.cursor !== null) {
+      this.cursors.add(this.cursor);
+      this.letters += this.cursor.length;
+      if (this.lines.length >= MESSAGES || this.letters >= LETTERS || this.cursors.size >= MESSAGES) this.stop();
+    }
+    // A full conversation still has room for new messages. Let go of the oldest as new parts arrive.
+    if (this.cursor !== null && old) {
+      while (old.lines.length && (this.letters + old.letters > LETTERS || this.lines.length + old.lines.length > MESSAGES)) {
+        const last = old.lines.pop()!;
+        old.letters -= old.sizes.get(last.id)!;
+        old.sizes.delete(last.id);
+        old.cut = true;
+      }
+    }
+    if (this.cursor === null) {
+      this.previous = undefined;
+      this.cursors.clear();
+    }
+  }
+
+  private keep(line: ThreadMessageItem, size = JSON.stringify(line).length) {
+    if (this.sizes.has(line.id)) return true;
+    if (this.letters + size > LETTERS || this.lines.length >= MESSAGES) return this.stop();
+    this.letters += size;
+    this.sizes.set(line.id, size);
+    this.lines.push(line);
+    return true;
+  }
+
+  private stop() {
+    this.cut = true;
+    this.cursor = null;
+    return false;
+  }
+}
+
+/** One per inbox. Count unfinished reads and the previous messages of a refresh too. */
+export class LinkedThreads {
+  private readonly byName = new Map<string, Back>();
+  private readonly paces = new WeakMap<object, Pace>();
+  private timer?: NodeJS.Timeout;
+
+  close() {
+    clearTimeout(this.timer);
+    this.byName.clear();
+  }
+
+  async allowed(name: string, thread: LinkedThread) {
+    try {
+      return await thread.allowed?.();
+    } catch (error) {
+      this.byName.delete(name);
+      throw error;
+    }
+  }
+
+  async read(name: string, link: object, thread: LinkedThread, signal: AbortSignal, look: { begun: boolean }) {
+    const listed = await this.allowed(name, thread);
+    if (thread.online?.() === false) throw new ThreadWaits(30_000);
+    signal.throwIfAborted();
+    let back = this.byName.get(name);
+    if (back?.link !== link || back.expires <= Date.now()) back = undefined;
+    const pace = this.paces.get(link) ?? new Pace();
+    this.paces.set(link, pace);
+    if (!back || (!look.begun && back.cursor === null)) back = new Back(link, back);
+
+    // Reserve room for two growing conversations per link. Starting more could evict the first parts before anyone finishes.
+    if (back.cursor !== null && back.activeUntil <= Date.now()) {
+      const active = [...this.byName.values()].filter((one) => one.link === link && one.activeUntil > Date.now());
+      if (active.length >= 2) throw new ThreadWaits(1_000);
+    }
+    look.begun = true;
+    this.keep(name, back);
+    if (back.cursor !== null) back.activeUntil = Date.now() + 65_000;
+    try {
+      // Keep the permission for at least the pause itself. A refusal in the list always wins.
+      if ((!thread.allowed || listed === 'unlisted') && back.checkedUntil <= Date.now()) {
+        await pace.request((ms) => thread.newest(ms));
+        back.checkedUntil = Date.now() + Math.max(65_000, pace.pause + 5_000);
+        await this.allowed(name, thread);
+        signal.throwIfAborted();
+      }
+      if (back.cursor !== null) {
+        if (back.cursor === undefined && !back.previous) back.news = thread.news?.();
+        const cursor = back.cursor ?? null;
+        const part = await pace.request((ms) => thread.part(cursor, ms));
+        signal.throwIfAborted();
+        back.add(part);
+        // An agent can write while a long conversation is on the way. Refresh once, even if it keeps writing.
+        if (back.cursor === null && back.news !== undefined && back.news !== thread.news?.() && !back.previous) {
+          back = new Back(link, back);
+          back.activeUntil = Date.now() + 65_000;
+        }
+        this.keep(name, back);
+        // Other threads waiting for this same pause get the first chance at the next part.
+        if (back.cursor !== null) throw new ThreadWaits(pace.pause + 10, true);
+        back.activeUntil = 0;
+        if (await this.allowed(name, thread) === 'unlisted' && back.checkedUntil <= Date.now()) throw new ThreadWaits(pace.pause);
+        if (thread.online?.() === false) throw new ThreadWaits(30_000);
+      }
+      return back;
+    } catch (error) {
+      if (error instanceof HostError && error.status === 403) this.byName.delete(name);
+      back.activeUntil = error instanceof ThreadWaits && back.cursor !== null ? Date.now() + Math.max(65_000, pace.pause + 5_000) : 0;
+      if (thread.online?.() === false) throw new ThreadWaits(30_000);
+      throw error;
+    }
+  }
+
+  private keep(name: string, back: Back) {
+    back.expires = Date.now() + (back.cursor === null ? 60 : 75) * MINUTE;
+    this.byName.delete(name);
+    this.byName.set(name, back);
+    this.trim();
+  }
+
+  private trim() {
+    clearTimeout(this.timer);
+    let next = Infinity, letters = 0, messages = 0, count = 0;
+    for (const [name, back] of [...this.byName].reverse()) {
+      letters += back.letters + (back.previous?.letters ?? 0);
+      messages += back.lines.length + (back.previous?.lines.length ?? 0);
+      if (back.expires <= Date.now() || ++count > 64 || letters > 2 * LETTERS || messages > 2 * MESSAGES) this.byName.delete(name);
+      else next = Math.min(next, back.expires);
+    }
+    if (next < Infinity) this.timer = setTimeout(() => this.trim(), Math.max(1, next - Date.now())).unref();
+  }
+}
+
+/** A plan never sees a partial read. Yield between parts so that unrelated looks can use either slot. */
 export function linkedThread(thread: LinkedThread): ThreadSource {
-  const known = new Map<string, Promise<ThreadMessageItem | null>>();
-  /** The messages that T3 named in a search. */
-  const named = new Set<string>();
-  const said = (id: string) => {
-    const line = known.get(id) ?? thread.said(id).then((one) => {
-      if (!one && named.has(id)) throw new PlaceUnread('T3 did not give one of the messages.');
-      return one && one !== 'gone' ? thread.marked([{ ...one, text: textOf(one) }])[0] : null;
-    });
-    known.set(id, line);
-    line.catch(() => known.delete(id));
-    return line;
-  };
-  /** One search of T3. What it names and does not give, and a search that it did not end, is not read. */
-  const find: LinkedThread['find'] = async (word, at) => {
-    const answer = await thread.find(word, at);
-    if (answer.complete === false) throw new PlaceUnread('T3 did not search all of the conversation.');
-    // A step of the agent has such a name, and is no message.
-    for (const { entryId } of answer.navigation) if (!isStep(entryId)) named.add(entryId);
-    return answer;
-  };
-
-  /** Which entries hold a word. `heldBy` counts places, or entries once all are known. */
-  const entriesOf = async (word: string, room: { left: number }, signal: AbortSignal) => {
-    const found = new Map<number, { id: string; count: number }>();
-    let total = 0;
-    const ask = async (index: number) => {
-      signal.throwIfAborted();
-      room.left -= 1;
-      const { totalMatches, navigation } = await find(word, { index });
-      total = totalMatches;
-      const before = found.size;
-      for (const { entryId, startIndex, count } of navigation) found.set(startIndex, { id: entryId, count });
-      return found.size > before;
-    };
-    const next = (index: number) => {
-      let at = index;
-      for (let one = found.get(at); one; one = found.get(at)) at += Math.max(one.count, 1);
-      return at;
-    };
-    await ask(0);
-    if (total > MOST.whole) for (let end = 0; end < MOST.ends && room.left > 0; end += 1) {
-      // From the last one back.
-      let at = total;
-      for (const start of [...found.keys()].sort((a, b) => b - a)) if (start + found.get(start)!.count >= at) at = start;
-      if (at <= 0 || !(await ask(at - 1))) break;
+  const { cache, name, link } = thread.shared ?? { cache: new LinkedThreads(), name: '', link: thread };
+  const views = new WeakMap<Back, ThreadSource>();
+  const look = { begun: false };
+  let active: Back | undefined;
+  const view = (back: Back) => {
+    let source = views.get(back);
+    if (!source) {
+      source = readThread(thread.marked([...back.lines].sort(inOrder)), back.cut);
+      views.set(back, source);
     }
-    else for (let at = next(0); at < total && room.left > 0; at = next(at)) if (!(await ask(at))) break;
-    const ids = [...new Set([...found].sort(([a], [b]) => b - a).map(([, { id }]) => id))].filter((id) => !isStep(id));
-    const isWhole = next(0) >= total;
-    return { word, ids, count: isWhole ? ids.length : total, isWhole };
-  };
-
-  const searched: ThreadSource = {
-    async find(words, signal) {
-      const room = { left: MOST.finds };
-      const held = [];
-      for (const word of words) held.push(await entriesOf(word, room.left > 0 ? room : { left: 1 }, signal));
-      const worth = new Map<string, number>();
-      for (const { ids, count } of held) for (const id of ids) worth.set(id, (worth.get(id) ?? 0) + 1 / count);
-      return { ids: [...worth.keys()].sort((a, b) => worth.get(b)! - worth.get(a)!), heldBy: Object.fromEntries(held.map(({ word, count }) => [word, count])),
-        cut: held.filter(({ isWhole }) => !isWhole).map(({ word }) => word) };
-    },
-    async read(ids, signal) {
-      return (await inTurns(ids.slice(0, 2 * MOST_READ), (id) => said(id), signal)).flatMap((line) => line ?? []);
-    },
-    async before(ids, signal) {
-      return new Map<string, Before>((await inTurns(ids, async (id): Promise<[string, Before] | null> => {
-        const line = await said(id);
-        return line ? [id, await near(line)] : null;
-      }, signal)).flatMap((one) => (one ? [one] : [])));
-    },
-  };
-
-  /** With a letter, the entry that stands before another one of those that hold it. Null before the first of them. */
-  const held = new Map<string, string | null>();
-  /** Up to eight entries before this one that hold the letter, the newest first, and whether they go back to the first of them. */
-  const earlierWith = async (letter: string, id: string): Promise<{ ids: string[]; isFirst: boolean } | null> => {
-    const nameOf = (entry: string) => `${letter}${entry}`;
-    if (!held.has(nameOf(id))) {
-      const { match, navigation } = await find(letter, { start: { entryId: id, occurrence: 0 } });
-      const own = navigation.find(({ entryId }) => entryId === id);
-      if (match?.entryId !== id || !own) return null;
-      // T3 goes round at both ends of a thread, so only what follows without a gap stands right before it.
-      for (let one: typeof own | undefined = own; one;) {
-        const { entryId, startIndex }: typeof own = one;
-        one = navigation.find(({ startIndex: start, count }) => start + count === startIndex);
-        if (one || startIndex === 0) held.set(nameOf(entryId), one?.entryId ?? null);
-      }
-    }
-    const ids: string[] = [];
-    let before = held.get(nameOf(id));
-    for (; before && ids.length < 8; before = held.get(nameOf(before))) ids.push(before);
-    return ids.length || before === null ? { ids, isFirst: before === null } : null;
-  };
-
-  /**
-   * T3 names the neighbours of an entry only among those that hold the same words. Letters that nearly every message has bring the
-   * ones before it, and their times say how they follow each other. A text without one of them could follow a question that only
-   * that one finds, such as "Which PIN?" with its "i", so nobody can say what it answers.
-   */
-  const near = async ({ id, text }: ThreadMessageItem): Promise<Before> => {
-    const low = text.toLowerCase();
-    const earlier = new Map<string, ThreadMessageItem>();
-    const sorted = () => [...earlier.values()].sort(inOrder);
-    /** With each letter, whether the entries that hold it were read back to the person's third message before, or to the first of them. */
-    const reached: boolean[] = [];
-    for (const [place, letter] of IN_EACH_QUESTION.filter((one) => low.includes(one)).entries()) {
-      let from = id;
-      let isDone = false;
-      // Their last order can stand further back. One letter is enough for that.
-      const hasOrder = () => place > 0 || [...earlier.values()].some(isOrder);
-      for (let step = 0, read = 0; step < MOST.steps && read < MOST.near && !(isDone && hasOrder()); step += 1) {
-        const nearest = await earlierWith(letter, from);
-        if (!nearest) break;
-        for (const entryId of nearest.ids) {
-          read += 1;
-          const line = await said(entryId);
-          if (!line) continue;
-          earlier.set(entryId, line);
-          const lines = sorted();
-          const third = lines[thirdBefore(lines)];
-          // What another letter brought does not say what stands between, so each letter goes back that far by itself.
-          isDone ||= Boolean(third) && inOrder(line, third) <= 0;
-          if (isDone && hasOrder()) break;
-        }
-        if (nearest.isFirst) {
-          isDone = true;
-          break;
-        }
-        from = nearest.ids.at(-1) ?? from;
-      }
-      reached.push(isDone);
-    }
-    const lines = sorted();
-    const isWhole = reached.length === IN_EACH_QUESTION.length && reached.every(Boolean);
-    return {
-      agents: knownBefore(agentsBefore(lines), isWhole),
-      person: lines.findLast(isOrder)?.id ?? null,
-    };
-  };
-
-  let source = searched;
-  let isReadBack = false;
-  const back: { lines: ThreadMessageItem[]; cursor: string | null | undefined } = { lines: [], cursor: undefined };
-  /** Reads the thread to its first message, some of it with each call. */
-  const readBack = async (signal: AbortSignal) => {
-    const until = performance.now() + READ_BACK_MS;
-    while (back.cursor !== null) {
-      signal.throwIfAborted();
-      if (performance.now() > until) throw new PlaceUnread('The conversation is still being read.', 1_000);
-      const part = await thread.part(back.cursor ?? null);
-      const ids = new Set(back.lines.map(({ id }) => id));
-      const lines = partLines(part).filter(({ id }) => !ids.has(id));
-      // A place that leads to itself would go on forever.
-      if (part.cursor !== null && part.cursor === back.cursor) throw new PlaceUnread('T3 did not give the earlier messages.');
-      back.lines.unshift(...lines.map((line) => ({ ...line, text: textOf(line) })));
-      back.cursor = part.cursor;
-    }
-    source = readThread(thread.marked(back.lines.sort(inOrder)));
+    return source;
   };
   const from = async <T>(signal: AbortSignal, read: (one: ThreadSource) => Promise<T>): Promise<T> => {
-    // The person can leave a thread out at any time, so nothing is read before this, also of what is known here.
-    await (thread.allowed ?? thread.newest)();
-    if (!isReadBack) {
-      try {
-        return await read(source);
-      } catch (error) {
-        if (!(error instanceof UnknownMethod)) throw error;
-        isReadBack = true;
-      }
+    signal.throwIfAborted();
+    if (active) {
+      const listed = await cache.allowed(name, thread);
+      if (listed === 'unlisted' && !active.checkedUntil) throw new ThreadWaits(1);
     }
-    if (source === searched) await readBack(signal);
-    return read(source);
+    const back = active ?? await cache.read(name, link, thread, signal, look);
+    signal.throwIfAborted();
+    return read(view(back));
   };
   return {
+    async prepare(signal) {
+      const back = await cache.read(name, link, thread, signal, look);
+      signal.throwIfAborted();
+      // Take the copy before a concurrent refresh can replace the old messages.
+      view(back);
+      active = back;
+      return (finished) => {
+        if (!finished) {
+          // The next run may come hours later. Read back from the newest part to this copy before using it.
+          look.begun = false;
+          back.expires = Date.now() + 75 * MINUTE;
+        }
+        active = undefined;
+      };
+    },
     find: (words, signal) => from(signal, (one) => one.find(words, signal)),
     read: (ids, signal) => from(signal, (one) => one.read(ids, signal)),
     before: (ids, signal) => from(signal, (one) => one.before(ids, signal)),
   };
-}
-
-const isStep = (entryId: string) => entryId.startsWith('turn-item:');
-/** A message whole, also a very long one. A search can be for words in its middle. */
-const textOf = ({ text }: ThreadMessageItem) => withoutLongRuns(asWholeText(text));
-const isOrder = (line: ThreadMessageItem) => writerOf(line) === 'person' && line.text.trim().length > REAL_ORDER;
-
-async function inTurns<T, R>(all: readonly T[], read: (one: T) => Promise<R>, signal: AbortSignal): Promise<R[]> {
-  const results: R[] = [];
-  for (let at = 0; at < all.length; at += MOST.atOnce) {
-    signal.throwIfAborted();
-    results.push(...await Promise.all(all.slice(at, at + MOST.atOnce).map(read)));
-  }
-  return results;
 }

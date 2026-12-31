@@ -5,6 +5,7 @@ import { FLOW_ANSWER_STANDS_MS as DAY, type FlowAnswer, type FlowAnswerFate, typ
 import { answeredInFlow } from '../activity.js';
 import { hashReplyText } from '../collectors/t3.js';
 import type { Store } from '../db.js';
+import { closeMissingQuestion } from './cards.js';
 
 const LATE = 30_000;
 const STALL = 1_500;
@@ -312,6 +313,14 @@ export function createFlowAnswers({ store, list, changed, deliver }: Dependencie
     const fate = store.transaction(() => {
       const row = get(id);
       if (row && row.state !== 'waiting') return row.state;
+      // The snapshot omits a missing question both before and after Undo. Clear its card while we still know the press.
+      if (row) {
+        const press = request(row);
+        if (press.ask && !where(press)) {
+          const card = store.getCardByFingerprint('flow:' + press.ask);
+          if (card?.status === 'done' && card.resolvedAt === new Date(row.at).toISOString()) closeMissingQuestion(store, card, list());
+        }
+      }
       // Keep a tombstone even when this request won the race against the press.
       db.prepare("INSERT OR REPLACE INTO flow_answers(id, state, at) VALUES (?, 'undone', ?)").run(id, Date.now());
       return 'undone' as const;

@@ -242,6 +242,25 @@ it('hides a missing question from Closed if its answer comes back after it left'
   expect(d.alerts).toEqual([]);
 }, 15_000);
 
+it('takes the answer out of Closed on Undo after the question has already left', async () => {
+  const shop = { ...list(), threads: { lead: 'shop' } };
+  const d = await boot(shop);
+  const { id } = d.card();
+  const press = { id: 'press', ask: 'q1', answer: 'Green', words: 'For the cart.' };
+  expect((await d.call('POST', '/flow/answers', press)).body).toEqual({ taken: true });
+  await d.read(list(0));
+  expect(d.card()).toMatchObject({ status: 'done', resolutionNote: 'Green\nFor the cart.' });
+  expect((await d.call('POST', '/flow/answers/undo', { id: press.id })).body).toEqual({ fate: 'undone' });
+  expect(d.card()).toMatchObject({ status: 'done', resolutionNote: 'This question is no longer in Flow.' });
+  expect(d.snapshot().cards.some(c => c.id === id)).toBe(false);
+  expect((await d.call('GET', '/cards/closed?id=' + id)).body.cards).toEqual([]);
+  await d.read(shop);
+  expect(d.card()).toMatchObject({ id, status: 'open', resolutionNote: null });
+  expect(d.snapshot().flow?.answers).toEqual([]);
+  await d.sync.syncNow();
+  expect(d.alerts).toEqual([]);
+});
+
 it('keeps an untold return through an unreadable start but never repeats a delivered alert', async () => {
   const d = await boot(list(), undefined, true);
   const { id } = d.card();

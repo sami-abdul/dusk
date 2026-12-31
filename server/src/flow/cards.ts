@@ -14,6 +14,14 @@ export function canMove(card: InboxCard | null, to: string, until?: string | nul
     (to === 'open' || (to === 'snoozed' && !!until)));
 }
 
+export function closeMissingQuestion(store: Store, card: InboxCard, list: FlowList | undefined) {
+  store.updateCardMetadata(card.id, { ...card.metadata, flowGone: true });
+  store.updateCardStatus(card.id, 'done', {
+    snoozedUntil: card.snoozedUntil,
+    resolutionNote: list ? 'This question is no longer in Flow.' : 'The Flow list is unavailable.',
+  });
+}
+
 /** The list owns the questions. Only their place in the inbox, including a snooze, belongs to the cards. */
 function align(store: Store, list: FlowList | undefined, answers: readonly FlowAnswer[], now: number) {
   const placed = list && placeList(list);
@@ -41,11 +49,7 @@ function align(store: Store, list: FlowList | undefined, answers: readonly FlowA
         store.updateCardStatus(id, 'done', { resolvedAt: flowSentAt, resolutionNote: flowSentNote, snoozedUntil: card.snoozedUntil });
         continue;
       }
-      store.updateCardMetadata(id, { ...card.metadata, flowGone: true });
-      store.updateCardStatus(id, 'done', {
-        snoozedUntil: card.snoozedUntil,
-        resolutionNote: list ? 'This question is no longer in Flow.' : 'The Flow list is unavailable.',
-      });
+      closeMissingQuestion(store, card, list);
     }
     if (!placed) return;
     for (const [flowOrder, entry] of askedFirst(placed.asks.values()).entries()) {

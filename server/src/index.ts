@@ -5439,7 +5439,10 @@ export async function createApp(opts?: {
     // The history reader can stop in the middle of a look, and come back.
     const now = () => (local && !(localHistoryState(config) === 'unreadable' && environments.localConnected()) ? local
       : linked ??= linkedThread({ ...environments.threadReader(threadId), marked: (lines) => markOperatorMessages(lines, receipts.filter((one) => one.messageId)) }));
-    return { find: (...asked) => now().find(...asked), read: (...asked) => now().read(...asked), before: (...asked) => now().before(...asked) };
+    return {
+      prepare: async (signal) => (await now().prepare?.(signal)) ?? (() => {}),
+      find: (...asked) => now().find(...asked), read: (...asked) => now().read(...asked), before: (...asked) => now().before(...asked),
+    };
   };
 
   app.get('/api/threads/:threadId/messages', async (req, reply) => {

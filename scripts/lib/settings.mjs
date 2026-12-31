@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { again, CODE } from './product.mjs';
 import { run } from './shell.mjs';
+import { defaultT3Home, expandHome } from './t3-data.mjs';
 import { Stop } from './talk.mjs';
 import { fill, writeWhole } from './versions.mjs';
 
@@ -46,6 +47,21 @@ function read(file) {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (err) {
     throw new Stop(`${file} cannot be read: ${err.message}. Fix it, then run this again:${again()}`);
+  }
+}
+
+/** A terminal and a settings file can name different T3 profiles. Removal must check both. */
+export function namedT3Folders() {
+  try {
+    const home = os.homedir();
+    const files = settingsFolders().map((dir) => path.join(dir, SETTINGS[0]));
+    if (process.env.COMMAND_INBOX_CONFIG) files.push(process.env.COMMAND_INBOX_CONFIG);
+    const names = [process.env.T3_DATA_DIR, ...files.map((file) => read(file).t3DataDir)];
+    const folders = names.filter((name) => typeof name === 'string' && name.trim()).map((name) => expandHome(name.trim(), home));
+    if (process.env.T3CODE_HOME?.trim()) folders.push(path.join(defaultT3Home(), 'userdata'));
+    return folders.every((dir) => path.isAbsolute(dir)) ? folders : null;
+  } catch {
+    return null;
   }
 }
 
