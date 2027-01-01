@@ -1,5 +1,3 @@
-import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
 import { constants } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
 import { Worker } from 'node:worker_threads';
@@ -18,9 +16,8 @@ type Checked = string | { made: string } | { reading: FlowReading; body: string 
 function check(bytes: Uint8Array<ArrayBuffer>, rev?: string): Promise<Checked> {
   return new Promise((resolve, reject) => {
     const source = import.meta.url.endsWith('.ts');
-    const worker = new Worker(new URL(source ? '../flow/worker.ts' : '../flow/worker.js', import.meta.url), {
-      execArgv: source ? ['--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm')).href] : [],
-      workerData: { bytes, rev }, transferList: [bytes.buffer],
+    const worker = new Worker(new URL(source ? '../flow/worker-source.mjs' : '../flow/worker.js', import.meta.url), {
+      execArgv: [], workerData: { bytes, rev }, transferList: [bytes.buffer],
     });
     worker.once('message', resolve);
     worker.once('error', reject);

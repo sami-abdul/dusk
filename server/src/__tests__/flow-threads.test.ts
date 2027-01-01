@@ -98,14 +98,17 @@ it('alerts for a third thread and for a new question in the first one, until ans
   name(d, third.row.id);
   await check(d, third.row.id);
   await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
-  const row = { ...first.row, updatedAt: at(121), latestRunCompletedAt: at(121) };
-  const messages = [...first.messages, said('paint', 'assistant', NEEDS('Choose the paint'), 121)];
+  // The first list silences earlier questions. Setup can take us past minute 121 of the fixture.
+  const question = Math.floor((Date.now() - Date.parse(at(0))) / 60_000) + 1;
+  const row = { ...first.row, updatedAt: at(question), latestRunCompletedAt: at(question) };
+  const messages = [...first.messages, said('paint', 'assistant', NEEDS('Choose the paint'), question)];
   t3.hold(row, messages);
   t3.send(t3.updated(row));
   await check(d, first.row.id, third.row.id);
   await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
-  const answered = { ...row, updatedAt: at(122), latestUserAuthoredMessageAt: at(122), latestUserMessageAt: at(122) };
-  t3.hold(answered, [...messages, said('blue', 'user', 'Blue, please.', 122)]);
+  const reply = question + 1;
+  const answered = { ...row, updatedAt: at(reply), latestUserAuthoredMessageAt: at(reply), latestUserMessageAt: at(reply) };
+  t3.hold(answered, [...messages, said('blue', 'user', 'Blue, please.', reply)]);
   t3.send(t3.updated(answered));
   await check(d, third.row.id);
 });
