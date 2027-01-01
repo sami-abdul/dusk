@@ -8,7 +8,7 @@ import { linkOfRawItem, matchesSibling, siblingItemIds } from './approvals.js';
 import type { Launch } from './new-thread.js';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
 import { socketOptions } from './address.js';
-import { authorization, requestJson, socketUrl, type Target } from './transport.js';
+import { authorization, requestJson, rpcMessages, socketUrl, type Target } from './transport.js';
 import {
   AuthError, HostError, UnknownOutcome, actionItem, approvalItem, dispatchPayload, ending, failure, followed, message, messageStep, newThreadSettings, notGiven,
   project, projection, provider, questionItem, run, runtimeRequest, sequence, shellThread, signInItem, threadId, threadPart, type AuthSession,
@@ -331,8 +331,12 @@ export class RpcClient {
       socket.on('message', (data) => {
         if (socket !== this.socket) return;
         this.told = this.heard;
-        try { this.receive(envelope.parse(JSON.parse(data.toString()))); }
-        catch { lost(); }
+        try {
+          for (const message of rpcMessages(data.toString())) {
+            this.receive(envelope.parse(message));
+            if (socket !== this.socket) return;
+          }
+        } catch { lost(); }
       });
     } catch (error) {
       if (!controller.signal.aborted) this.disconnected(error instanceof AuthError);

@@ -428,7 +428,7 @@ function socketUrl(t3: Address, ticket: string, protocol = '2') {
 /** Opens a socket. Resolves with it, or with T3's answer when T3 refuses it. */
 function dial(url: URL): Promise<{ socket: WebSocket } | { status: number; data: Json }> {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(url, { maxPayload: 64 * 1024 * 1024, handshakeTimeout: 15_000 });
+    const socket = new WebSocket(url, { maxPayload: 64 * 1024 * 1024, handshakeTimeout: 15_000, perMessageDeflate: false });
     socket.once('open', () => resolve({ socket }));
     socket.once('error', reject);
     socket.once('unexpected-response', (_request, answer) => {
@@ -455,9 +455,11 @@ class Line {
   constructor(socket: WebSocket, acknowledges: boolean) {
     this.socket = socket;
     socket.on('message', (raw) => {
-      const frame = JSON.parse(raw.toString());
-      this.frames.push(frame);
-      if (frame._tag === 'Chunk' && acknowledges) this.acknowledge(frame.requestId);
+      const data = JSON.parse(raw.toString());
+      for (const frame of Array.isArray(data) ? data : [data]) {
+        this.frames.push(frame);
+        if (frame._tag === 'Chunk' && acknowledges) this.acknowledge(frame.requestId);
+      }
       this.wake();
     });
     socket.on('close', () => { this.closed = true; this.wake(); });
@@ -840,12 +842,16 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       const before = await line.value(THREAD, readOf(open));
       assert.deepEqual(first.projection.messages.map((one: Json) => one.id), before.messages.map((one: Json) => one.id));
 
-      await t3.script(open, says('Halfway there.', 'All of it is done.'));
+      // Give the list time to show the running turn before the agent finishes it.
+      await t3.script(open, [{ say: 'Halfway there.' }, { wait: 1000 }, { say: 'All of it is done.' }]);
       const sent = message(open, 'Go on, please.');
       const { sequence } = await line.value(COMMAND, sent);
       assert.ok(Number.isInteger(sequence) && sequence > 0);
-      await over(line, stream, sent.messageId);
-      await line.until('the end of the turn in the list', () => rowsOf(line, rows, open).at(-1)?.status === 'completed');
+      const run = await over(line, stream, sent.messageId);
+      await line.until('the end of the turn in the list', () => {
+        const last = rowsOf(line, rows, open).at(-1);
+        return last?.latestRunId === run.id && last.status === 'completed';
+      });
 
       const steps = line.values(stream).slice(1);
       steps.forEach(threadItem);
@@ -860,9 +866,9 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
         assert.ok(next > at, `"${step}" comes in its turn: ${told.join(' | ')}`);
         at = next;
       }
-      const states = rowsOf(line, rows, open).map((one) => [one.status, Boolean(one.activeRunId)]);
-      assert.ok(states.some(([status, active]) => status !== 'completed' && active), 'the list shows the turn while it runs');
-      assert.deepEqual(states.at(-1), ['completed', false]);
+      const states = rowsOf(line, rows, open);
+      assert.ok(states.some((row) => row.activeRunId === run.id), 'the list shows the turn while it runs');
+      assert.equal(states.at(-1)!.activeRunId, null);
 
       const after = fits(threadRead, await line.value(THREAD, readOf(open)), 'the thread after the turn');
       assert.equal(after.runs.length, before.runs.length + 1);

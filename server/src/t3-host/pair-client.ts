@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { endT3Session, issueT3Session, type AskingSession } from '../adapters/t3-links.js';
 import type { RuntimeConfig } from '../types.js';
 import { socketOptions, type Target } from './address.js';
-import { socketUrl } from './transport.js';
+import { rpcMessages, socketUrl } from './transport.js';
 import { HostError, MACHINE_SCOPES, pairingCredential, type AuthSession } from './types.js';
 
 /*
@@ -55,14 +55,18 @@ export async function callOnce(
     socket.on('close', () => fail(gone()));
     socket.on('open', () => socket.send(JSON.stringify({ _tag: 'Request', id: '1', tag, payload, headers: [] })));
     socket.on('message', (data) => {
-      const parsed = frame.safeParse((() => { try { return JSON.parse(data.toString()); } catch { return null; } })());
-      if (!parsed.success) return;
-      const { _tag, requestId, exit } = parsed.data;
-      if (_tag === 'Ping') { socket.send(JSON.stringify({ _tag: 'Pong' })); return; }
-      if (_tag === 'Defect') { fail(gone()); return; }
-      if (_tag !== 'Exit' || requestId !== '1') return;
-      end();
-      resolve(exit?._tag === 'Success' ? { value: exit.value } : { failure: exit?.cause });
+      let messages: unknown[];
+      try { messages = rpcMessages(data.toString()); } catch { return; }
+      for (const message of messages) {
+        const parsed = frame.safeParse(message);
+        if (!parsed.success) continue;
+        const { _tag, requestId, exit } = parsed.data;
+        if (_tag === 'Ping') { socket.send(JSON.stringify({ _tag: 'Pong' })); continue; }
+        if (_tag === 'Defect') return fail(gone());
+        if (_tag !== 'Exit' || requestId !== '1') continue;
+        end();
+        return resolve(exit?._tag === 'Success' ? { value: exit.value } : { failure: exit?.cause });
+      }
     });
   });
 }
