@@ -1,4 +1,4 @@
-/** A plan finds a request the rules missed on the linked machine. */
+/** Local tools stay on this computer with T3 Connect on. A plan finds a request the rules missed on the linked machine. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';

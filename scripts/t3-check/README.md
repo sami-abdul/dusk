@@ -41,7 +41,7 @@ watches for ten minutes instead of four.
 | `update` | An older Dusk that alerted for its asks is updated to the commit. Threads and cards stay, a card that was done or snoozed stays away, and nothing alerts again. |
 | `contract` | Both T3 servers are asked for all that Dusk relies on in T3's own interface: who may do what, what is refused and in which words, and what comes in which order. The list is `server/src/__tests__/t3-contract.ts`, from the same branch as the rest of the check. |
 | `workstreams` | The person's work is found on both machines, and a repository that both have is one workstream. One of the linked machine is dismissed as out of date. It stays away while an agent works there, after a restart and while that machine is gone, and comes back with its name when the person writes in its thread there. |
-| `endings` | A stand-in plan spots a question without closing lines on the linked machine. An answer from the card reaches that thread once and the card closes. |
+| `endings` | With T3 Connect on, Dusk reads plans and settles a local thread without contacting the relay. A stand-in plan spots a question without closing lines on the linked machine. An answer from the card reaches that thread once and the card closes. |
 | `looks` | On each machine an agent asks for a text to be sent that stands 3,000 messages earlier, in an order that has none of the words of the ask. A stand-in plan asks T3 for the places, and the card shows the lines. |
 | `flow` | A shop supplies a list. Its questions, alerts and answers are checked against both T3 servers through restarts, outages and changes to the file. |
 

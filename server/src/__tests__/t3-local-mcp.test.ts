@@ -19,13 +19,13 @@ function write(origin?: string, pid = 123) {
   fs.writeFileSync(runtime, JSON.stringify({ origin, pid, startedAt: String(pid), connectTunnel: { pid, hostname: 'relay.example.test' } }));
 }
 
-async function listener() {
+async function listener(host = '127.0.0.1') {
   const calls: string[] = [];
   const auth: (string | undefined)[] = [];
-  const listener = { environmentId: 'shop', calls, auth, url: '', probes: 0, challenged: () => {}, checked: () => {}, lose: false };
+  const listener = { environmentId: 'shop', calls, auth, url: '', probes: 0, delay: 0, challenged: () => {}, checked: () => {}, lose: false };
   const server = createServer(async (req, res) => {
     if (req.url === '/.well-known/t3/environment') {
-      listener.probes++;
+      if (++listener.probes === 1 && listener.delay) await new Promise(resolve => setTimeout(resolve, listener.delay));
       listener.checked();
       expect(req.headers.authorization).toBeUndefined();
       res.end(JSON.stringify({ environmentId: listener.environmentId, platform: {}, label: 'Shop' }));
@@ -52,10 +52,13 @@ async function listener() {
     res.end(JSON.stringify({ id, result: { ok: true, responded: true, settled: true } }));
   });
   servers.push(server);
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, host, resolve);
+  });
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Missing local port');
-  listener.url = 'http://127.0.0.1:' + address.port;
+  listener.url = 'http://' + (host === '::1' ? '[::1]' : host) + ':' + address.port;
   return listener;
 }
 
@@ -82,7 +85,7 @@ fi
   remote = [];
   const realFetch = globalThis.fetch;
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-    if (new URL(String(url)).hostname === '127.0.0.1') return realFetch(url, init);
+    if (['127.0.0.1', '[::1]', 'localhost'].includes(new URL(String(url)).hostname)) return realFetch(url, init);
     remote.push(String(url));
     return new Response(null, { status: 503 });
   });
@@ -148,7 +151,9 @@ it('uses the new port and negotiates a new session on the first call after resta
   write(second.url, 456);
   expect((await plans()).ok).toBe(true);
   expect(first.auth).toHaveLength(before);
-  expect(second.auth[0]).toBeUndefined();
+  expect(second.probes).toBeGreaterThan(0);
+  expect(second.auth[0]).toBe('Bearer synthetic');
+  expect(commands()).toEqual(['auth session issue']);
   expect(second.calls).toEqual(['orchestrator_capabilities']);
   expect(remote).toEqual([]);
 });
@@ -252,10 +257,41 @@ it('drops a cached relay when a local origin appears in the same run', async () 
   expect(remote).toEqual([relay]);
 });
 
-it.each(['localhost', '[::1]'])('uses the verified IPv4 loopback for %s', async host => {
-  const here = await listener();
-  write(here.url.replace('127.0.0.1', host));
+it.for(['localhost', '::1'])('uses the same origin for the identity and the tool on %s', async (host, { skip }) => {
+  const here = await listener(host).catch(error => {
+    if (host === '::1' && ['EAFNOSUPPORT', 'EADDRNOTAVAIL'].includes(error.code)) skip('No IPv6 loopback');
+    throw error;
+  });
+  write(here.url);
   expect((await plans()).ok).toBe(true);
+  expect(vi.mocked(fetch).mock.calls.every(([url]) => new URL(String(url)).origin === here.url)).toBe(true);
   expect(here.calls).toEqual(['orchestrator_capabilities']);
   expect(remote).toEqual([]);
+});
+
+it('lets a busy T3 use the call timeout for its identity check', async () => {
+  const here = await listener();
+  here.delay = 2200;
+  write(here.url);
+  expect((await client.callTool('orchestrator_capabilities', {}, { timeoutMs: 4000 })).ok).toBe(true);
+  expect(here.calls).toEqual(['orchestrator_capabilities']);
+}, 8000);
+
+it.each(['http://localhost:80', 'http://[::1]:800'])('uses the local origin %s on a low port', async origin => {
+  write(origin);
+  const request = vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 404 }));
+  expect((await plans()).ok).toBe(false);
+  expect(request).toHaveBeenCalledExactlyOnceWith(new URL(origin).origin + '/.well-known/t3/environment',
+    expect.objectContaining({ redirect: 'error' }));
+  expect(commands()).toEqual([]);
+});
+
+it.each(['incomplete', 'too large'])('refuses an identity response that is %s even with the right ID', async problem => {
+  write('http://127.0.0.1:3773');
+  const info = problem === 'incomplete' ? { environmentId: 'shop' }
+    : { environmentId: 'shop', label: 'Shop', platform: {}, padding: 'x'.repeat(4 * 1024 * 1024) };
+  const request = vi.mocked(fetch).mockResolvedValue(Response.json(info));
+  expect(await plans()).toMatchObject({ ok: false, unavailable: true });
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(commands()).toEqual([]);
 });
