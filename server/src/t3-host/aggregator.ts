@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { Ending } from '../asks/endings.js';
 import { MOST } from '../asks/question.js';
+import { asksForAccessBefore } from '../asks/reading.js';
+import { readingSteps, withSteps } from './conversation.js';
 import { endingHash } from '../asks/readings.js';
 import { readableText } from '../long-texts.js';
 import { ASKED_AGAIN } from '../activity.js';
@@ -2453,10 +2455,17 @@ export class EnvironmentAggregator {
             if (sender && (sender.linkedSender || (sender.senderThreadId && sender.senderThreadId !== id) ||
               (sender.createdBy === 'agent' && sender.senderThreadId !== id))) return null;
             checked = end;
-            return messages.filter((m) => m.role !== 'system').slice(-MOST.messages).map((m) => ({
-              id: m.id, by: m.role === 'assistant' ? 'agent' : m.createdBy === 'user' && !m.scheduledTaskId ? 'person' : 'other',
-              // What a reply is about is none of the person's words.
-              text: readableText(m.role === 'user' ? withoutReplyContext(m.text) : m.text), at: m.createdAt ?? m.updatedAt,
+            const page = messages.filter((m) => m.role !== 'system').slice(-MOST.messages).map((m) => ({
+              id: m.id, role: m.role, createdAt: m.createdAt ?? m.updatedAt, createdBy: m.createdBy ?? null,
+              byProgram: m.scheduledTaskId || m.senderThreadId || m.linkedSender || m.idleCompaction ? true as const : undefined,
+              text: readableText(m.role === 'user' ? withoutReplyContext(m.text) : m.text),
+            }));
+            const { shown, unknownSteps, earlier } = await readingSteps(host.adapter.reader(id), page);
+            // A tool result after the ending cannot replace the message being checked.
+            return withSteps(page, shown, false).map((m) => ({
+              id: m.id, by: m.role === 'assistant' ? 'agent' : m.createdBy === 'user' && !m.byProgram ? 'person' : 'other',
+              text: m.text, at: m.createdAt, unknownSteps: unknownSteps.has(m.id),
+              askedForSecret: asksForAccessBefore(earlier.get(m.id) ?? []),
             }));
           },
           found: () => {

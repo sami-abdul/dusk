@@ -1,3 +1,4 @@
+import { isShown } from '../shown-text.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { ASK_READ_WAIT_MS, type AskRead, type InboxCard, type NeedsOperatorItem } from '@dusk/shared/types';
@@ -393,9 +394,11 @@ export class AskReader {
     const readAt = new Date().toISOString();
     // A machine can be away, and T3 busy.
     const thread = await this.deps.conversation(threadId, askMessageId).catch(() => null);
-    const upTo = thread?.messages.at(-1)?.id;
-    if (!thread || !upTo) return 'later';
-    this.looker?.heard(card, thread.messages);
+    // Showing another draft alone cannot reopen a look or move the last message this card was read through.
+    const spoken = thread?.messages.filter(({ id }) => !isShown(id));
+    const upTo = spoken?.at(-1)?.id;
+    if (!thread || !spoken || !upTo) return 'later';
+    this.looker?.heard(card, spoken);
     const asks = asksIn(card);
     const last = this.readings.get(threadId, askMessageId);
     if (last?.asks === asks) {
@@ -581,7 +584,7 @@ export class AskReader {
  * plan can say it again, so what the agent wrote takes its place.
  */
 function withoutPersonsWords(reading: ReadAsk, { messages }: AskQuestion): ReadAsk {
-  const isAgents = (messageId: string) => messages.some(({ id, by }) => id === messageId && by === 'agent');
+  const isAgents = (messageId: string | null) => messageId === null || messages.some(({ id, by }) => id === messageId && by === 'agent');
   return {
     ...reading, title: '', finished: null, next: null,
     gone: reading.gone.map((one) => (one.settledBy?.by === 'person' ? { ...one, settledBy: { ...one.settledBy, quote: '' } } : one)),

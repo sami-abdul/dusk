@@ -36,6 +36,7 @@ export type Said = {
   id: string; role: 'user' | 'assistant'; text: string; createdBy: string; createdAt: string; updatedAt: string; streaming: boolean;
   /** The run it belongs to. Left out, as by an older T3, the message names none. */
   runId?: string;
+  delegatedCompletion?: object;
   /** The schedule that sent it. T3 names the person who made that schedule as the one who wrote it. */
   scheduledTaskId?: string;
   /** The thread whose agent sent it, on this machine, or on another one. */
@@ -135,8 +136,11 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     wentWrong: new Map<string, object[]>(),
     /** How many commands an agent ran after a message, by the message's ID. */
     work: new Map<string, number>(),
+    shown: new Map<string, { id: string; at: string; text: string }[]>(),
     /** How many entries of a thread, commands and all, T3 has in its newest part and looks through for one before. */
     window: Infinity, part: 40,
+    /** A reply can arrive after the card appears, just before the plan reads the thread. */
+    beforeNewest: (_threadId: string) => {},
     /** The reads of a conversation, in order, and how many of the next ones for a part fail. */
     talk: [] as ('newest' | 'bounded' | 'history')[], failParts: 0,
     /** What a part waits for, as on a slow line. It does not come when this fails. */
@@ -206,9 +210,9 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
         projection: { messages: [], turnItems: [], visibleTurnItems: all.slice(from) } });
     }
     const to = all.findIndex((_, index) => index > 0 && place(index) === url.searchParams.get('cursor'));
-    if (to < 0 || url.searchParams.get('view') !== 'conversation') return respond({ code: 'invalid_request', reason: 'invalid_history_cursor' }, 400);
+    if (to < 0 || (url.searchParams.get('view') !== 'conversation' && url.searchParams.get('deferWork') !== '1')) return respond({ code: 'invalid_request', reason: 'invalid_history_cursor' }, 400);
     const from = Math.max(0, to - state.part);
-    respond({ items: all.slice(from, to).filter(({ item }) => 'text' in item), nextCursor: place(from), hasMoreHistory: from > 0 });
+    respond({ items: all.slice(from, to).filter(({ item }) => 'text' in item || url.searchParams.get('deferWork') === '1'), nextCursor: place(from), hasMoreHistory: from > 0 });
   });
   const sockets = new WebSocketServer({ server, path: '/ws' });
   let socket: WebSocket | undefined;
@@ -240,6 +244,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     ?? [{ id: `run:${threadId}:1`, status: rows.get(threadId)?.status, startedAt: rows.get(threadId)?.latestRunStartedAt as string }];
   /** A thread entry by entry. A person's message is one from when the agent began with it, a moment before its run. */
   const entries = (threadId: string) => (messages.get(threadId) ?? []).flatMap((m) => {
+    if (m.delegatedCompletion) return [];
     const own = runs(threadId).find((r) => r.userMessageId === m.id);
     const run = own?.id === (m.runId ?? own?.id) ? own : undefined;
     // The message is an entry as soon as its run starts, while the run gets its time only once the agent works. The run
@@ -251,6 +256,9 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     return [
       { ...item, id: 'turn-item:message:' + m.id, type: m.role + '_message', messageId: m.id, text: m.text,
         ...(m.role === 'user' ? { createdBy: m.createdBy, scheduledTaskId: m.scheduledTaskId, senderThreadId: m.senderThreadId, linkedSender: m.linkedSender, idleCompaction: m.idleCompaction } : {}) },
+      ...(state.shown.get(m.id) ?? []).map(({ id, at, text }) => ({
+        ...item, id, startedAt: at, completedAt: at, updatedAt: at, type: 'dynamic_tool', toolName: 't3-code.send_to_user', output: { sentMessage: text },
+      })),
       ...Array.from({ length: state.work.get(m.id) ?? 0 }, (_, i) => ({ ...item, id: `turn-item:command:${m.id}:${i}`, type: 'command_execution', output: 'ok' })),
     ];
   }).sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))
@@ -403,7 +411,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
         state.reads.push(payload.threadId);
         // Only with this does T3 add messages from before its newest part. It leaves out others then.
         const whole = payload.acceptPrunedOffWindowMessages === true;
-        if (!whole) state.talk.push('newest');
+        if (!whole) { state.talk.push('newest'); state.beforeNewest(payload.threadId); }
         const fails = state.failReads > 0;
         if (fails) state.failReads--;
         const answer = fails ? { _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2ReadError' } } }

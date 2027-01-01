@@ -1,3 +1,4 @@
+import { shownText } from '../shown-text.js';
 import { asWholeText } from '@dusk/shared/long-text';
 import { inOrder, partLines, type ThreadReader } from '../t3-host/conversation.js';
 import { HostError, type ThreadPart } from '../t3-host/types.js';
@@ -64,7 +65,7 @@ class Back {
 
   add(part: ThreadPart) {
     if (part.cursor !== null && this.cursors.has(part.cursor)) throw new PlaceUnread('T3 did not give the earlier messages.');
-    const lines = partLines(part).sort(inOrder).reverse();
+    const lines = [...partLines(part), ...part.entries.flatMap((entry) => shownText(entry) ?? [])].sort(inOrder).reverse();
     this.cursor = part.cursor;
     for (const line of lines) {
       if (!this.keep({ ...line, text: withoutLongRuns(asWholeText(line.text)) })) break;
@@ -162,7 +163,9 @@ export class LinkedThreads {
       if (back.cursor !== null) {
         if (back.cursor === undefined && !back.previous) back.counter = thread.counter?.();
         const cursor = back.cursor ?? null;
-        const part = await pace.request((ms) => thread.part(cursor, ms));
+        // Every deferred part also carries commands. After four, ask for messages alone.
+        const withShown = back.cursors.size < 4;
+        const part = await pace.request((ms) => thread.part(cursor, ms, withShown));
         signal.throwIfAborted();
         back.add(part);
         // An agent can write while a long conversation is on the way. Refresh once, even if it keeps writing.

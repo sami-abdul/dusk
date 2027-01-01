@@ -207,6 +207,7 @@ const threadSnapshot = z.object({
 const isSaid = (one: { type: string }) => one.type === 'user_message' || one.type === 'assistant_message';
 /** One thing in a thread as T3's parts of it list it: something that was said, or what an agent did between that. T3 numbers them. */
 const threadThing = z.object({ item: z.object({
+  toolName: text.nullish(), output: z.unknown().optional(),
   id, threadId: id, ordinal: count, type: id, status: id, runId: id.nullable(), messageId: id.nullish(), createdBy: creator.nullish(), text: text.nullish(),
   startedAt: moment.nullable(), completedAt: moment.nullable(), updatedAt: moment,
 }).refine((one) => !isSaid(one) || (one.messageId && typeof one.text === 'string' && one.startedAt), 'says which message was said, its words and when') });
@@ -312,7 +313,7 @@ export const settingsItem = (value: Json) => fits(settingsChange, value, 'the se
 /* ---------- A client that hides nothing ---------- */
 
 /** What an agent does in a turn, one after the other. The agents of the rig in `scripts/t3-rig` take the same steps. */
-export type AgentStep = { say: string } | { fail: string } | { ask: { question: string; options: string[]; then: AgentStep[] } }
+export type AgentStep = { say: string } | { show: string } | { fail: string } | { ask: { question: string; options: string[]; then: AgentStep[] } }
   /** Asks leave to run a command, in a thread whose agent has to. What it does then goes by the answer. */
   | { approve: { command: string; then: AgentStep[]; otherwise: AgentStep[] } }
   /** Uses a tool. */
@@ -1240,10 +1241,12 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
 
       // More than the 500 things that T3 gives at once.
       const chairs = Array.from({ length: 520 }, (_, i) => `Chair ${i + 1}.`);
-      await t3.script(open, [{ say: 'One by one.' }, { wait: 2000 }, ...says(...chairs), { wait: 3000 }]);
+      const older = 'The chairs go in the dining room.';
+      const recent = 'The tables go in the hall.';
+      await t3.script(open, [{ show: older }, { say: 'One by one.' }, { wait: 2000 }, ...says(...chairs), { wait: 3000 }]);
       await line.value(COMMAND, message(open, 'Name each chair, please.'));
       await heard('One by one.');
-      await t3.script(open, says('Nobody.'));
+      await t3.script(open, [{ show: recent }, ...says('Nobody.')]);
       const waits = message(open, 'And who sits on them?', { dispatchMode: { type: 'queue_after_active' } });
       await line.value(COMMAND, waits);
       await heard(chairs.at(-1)!);
@@ -1280,6 +1283,23 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       assert.deepEqual(working.messages.filter((one) => !ids.includes(one.id)), [], 'none that was listed before is missing');
       assert.ok(said.every((one, i) => i === 0 || said[i - 1].startedAt! <= one.startedAt!), 'they stand in the order of their time');
       assert.ok(said.every((one, i) => one.threadId === open && (i === 0 || said[i - 1].ordinal <= one.ordinal)), 'and of their numbers in the thread');
+
+      const shown = (items: typeof things) => items.flatMap(({ item }) => {
+        if (item.type !== 'dynamic_tool' || item.status !== 'completed' || !item.toolName?.endsWith('send_to_user')) return [];
+        const result = z.object({ sentMessage: text, isError: z.literal(false).optional() }).safeParse(item.output);
+        return result.success ? [result.data.sentMessage] : [];
+      });
+      const bounded = fits(newestPart, await part('bounded?compactTurnItems=1&compactItemBodies=1&deferWork=1'), 'the newest part for the plan');
+      assert.ok(shown(bounded.projection.visibleTurnItems).includes(recent), 'bounded gives the text the agent just showed');
+      let previous = bounded.historyCursor;
+      const earlier: string[] = [];
+      for (let n = 0; previous && n < 50; n++) {
+        const query = new URLSearchParams({ cursor: previous, deferWork: '1', compactItemBodies: '1' });
+        const page = fits(partBefore, await part(`history?${query}`), 'an earlier part for the plan');
+        earlier.push(...shown(page.items));
+        previous = page.nextCursor;
+      }
+      assert.ok(earlier.includes(older), 'history gives the text the agent showed before the long turn');
 
       const after = (await newest()).messages.map((one) => one.id);
       assert.ok(after.length > 1 && after.length < ids.length, `a part of the messages are the newest ones: ${after.length} of ${ids.length}`);

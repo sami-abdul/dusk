@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as history from '../adapters/t3-history.js';
 import { loadConfig } from '../config.js';
-import { linkedThread, type LinkedThread } from '../look/linked-thread.js';
+import { linkedThread, LinkedThreads, type LinkedThread } from '../look/linked-thread.js';
 import { localThread } from '../look/local-thread.js';
-import { PlaceUnread, type LookPlace } from '../look/places.js';
+import { PlaceUnread, ThreadWaits, type LookPlace } from '../look/places.js';
 import { threadPlace } from '../look/thread.js';
 import { RpcClient } from '../t3-host/rpc-client.js';
 import { anotherMachine, cleanup, cleanUp, listed, ownHistory, said, type Said } from './fixtures/linked-machine.js';
@@ -40,7 +40,7 @@ async function linked(messages: Said[], canSearch = true) {
   await opened;
   const place = threadPlace(linkedThread({
     allowed: async () => { if (!client.ready) throw new Error('Offline.'); },
-    newest: () => client.newest('thread'), part: (cursor, ms) => client.part('thread', cursor, ms), marked: (lines) => lines,
+    newest: () => client.newest('thread'), part: (cursor, ms, shown) => client.part('thread', cursor, ms, shown), marked: (lines) => lines,
   }));
   return { t3, client, place };
 }
@@ -238,4 +238,33 @@ it('answers nothing for a linked thread while its line is broken', async () => {
   const { client, place } = await linked(LONG);
   client.stop();
   await expect(place.search('Kim', never)).rejects.toThrow();
+});
+
+it('asks for steps only in the first four parts of each linked walk', async () => {
+  const cache = new LinkedThreads();
+  const link = {};
+  const modes: boolean[] = [];
+  const read = () => answers({
+    shared: { cache, name: 'thread', link },
+    part: async (cursor, _ms, shown) => {
+      modes.push(!!shown);
+      const n = Number(cursor ?? 0);
+      return { entries: [], cursor: n < 5 ? String(n + 1) : null };
+    },
+  });
+  try {
+    for (const thread of [read(), read()]) {
+      for (let i = 0; i < 12; i++) {
+        try {
+          expect((await thread.search('lantern', never)).incomplete).toBeUndefined();
+          break;
+        } catch (error) {
+          if (!(error instanceof ThreadWaits)) throw error;
+          await new Promise((resolve) => setTimeout(resolve, error.againMs));
+        }
+      }
+    }
+    const walk = [true, true, true, true, false, false];
+    expect(modes).toEqual([...walk, ...walk]);
+  } finally { cache.close(); }
 });

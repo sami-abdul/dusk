@@ -141,7 +141,8 @@ import {
   normalizeRuntimeQuestions,
 } from './collectors/t3-runtime-requests.js';
 import { hasMaskedLink, matchesCleanedMaskedText, restoreTimelineLinks, stripMaskedMarkdownLinks } from './collectors/t3-sign-in-links.js';
-import { inOrder } from './t3-host/conversation.js';
+import { inOrder, withSteps } from './t3-host/conversation.js';
+import { isShown } from './shown-text.js';
 import { unsortable } from './collectors/signed-in-trackers.js';
 import { draftNames, hasWords, type DraftCheck } from './collectors/thread-drafts.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
@@ -5424,16 +5425,23 @@ export async function createApp(opts?: {
     // The agent may still be writing its newest one, and a message that was read is not read again.
     const isCut = isRunning && newest?.role === 'assistant' && newest.id !== askMessageId;
     if (isCut) messages.pop();
+    // A shown text can give context, but never decides which message is newest or still being written.
     const written = asWritten(messages, askMessageId);
     if (page.messages.length >= MOST_TO_READ || linkedPage?.more) {
       for (const message of written) {
-        if (message.role === 'assistant' && !unknownPrevious.has(message.id) && message !== asked) break;
+        // The linked part can cover the start of the page. A message fetched by ID still stands alone.
+        const covered = message.role === 'assistant' || (linkedPage && !linkedPage.unknownSteps.has(message.id));
+        if (covered && !unknownPrevious.has(message.id) && message !== asked) break;
         unknownPrevious.add(message.id);
       }
     }
+    const shown = local?.shown ?? linkedPage?.shown ?? [];
+    const first = written[0]?.writtenAt ?? written[0]?.createdAt;
+    const context = withSteps(written, shown.filter((one) => !local || page.messages.length < MOST_TO_READ || one.createdAt >= first));
     return {
-      messages: written.map(({ id, runId, role, createdBy, byProgram, sentByOperator, text, createdAt, writtenAt }): ThreadMessage => ({
-        id, runId, unknownPrevious: unknownPrevious.has(id), askedForSecret: asksForAccessBefore(local?.earlier.get(id) ?? []),
+      messages: context.map(({ id, runId, role, createdBy, byProgram, sentByOperator, text, createdAt, writtenAt }): ThreadMessage => ({
+        id, runId, unknownPrevious: unknownPrevious.has(id), unknownSteps: linkedPage?.unknownSteps.has(id),
+        askedForSecret: asksForAccessBefore(isShown(id) ? [text] : page.earlier.get(id) ?? []),
         by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other',
         // What a reply is about is none of the person's words.
         text: role === 'user' ? withoutReplyContext(text) : text,

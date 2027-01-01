@@ -423,7 +423,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       const to = cursor ? all.findIndex((_, at) => place(at) === cursor) : -1;
       if (to < 0) return respond({ _tag: 'EnvironmentRequestInvalidError', code: 'invalid_request', reason: 'invalid_history_cursor' }, 400);
       const from = Math.max(0, to - BEFORE);
-      return respond({ items: all.slice(from, to), nextCursor: place(from), hasMoreHistory: from > 0 });
+      const conversation = new URL(req.url!, 'http://localhost').searchParams.get('view') === 'conversation';
+      return respond({ items: all.slice(from, to).filter(({ item }) => !conversation || item.type !== 'dynamic_tool'), nextCursor: place(from), hasMoreHistory: from > 0 });
     }
     respond({ _tag: 'NotFound' }, 404);
   });
@@ -501,13 +502,16 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
   /** What was said in a thread, as its parts list it: a person's message where its turn began, and none that still waits for one. */
   function thingsOf(held: Held): { position: number; visibility: string; item: Fields }[] {
     const turns = turnsOf(held);
-    return held.messages.flatMap((one) => {
+    const messages: Fields[] = held.messages.flatMap((one) => {
       const { id, role, runId, createdBy, text, createdAt, updatedAt } = written(held.told.id, one, turns);
       const turn = turns.find((run) => run.userMessageId === id);
       const at = turn?.startedAt ?? (['queued', 'cancelled'].includes(turn?.status) ? null : createdAt);
       return at ? [{ id: 'turn-item:message:' + id, threadId: held.told.id, type: role + '_message', status: 'completed', runId, messageId: id, text,
         ...(role === 'user' && { createdBy }), startedAt: at, completedAt: at, updatedAt }] : [];
-    }).map((item, position) => ({ position, visibility: 'local', item: { ...item, ordinal: position + 1 } }));
+    });
+    const shown = held.entries.filter((one) => one.type === 'dynamic_tool');
+    return [...messages, ...shown].sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+      .map((item, position) => ({ position, visibility: 'local', item: { ...item, ordinal: position + 1 } }));
   }
   /**
    * What T3 says of one thread to somebody who asks once, or who begins to watch it. With `whole` it was not told that
@@ -642,6 +646,11 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         [status, lastError] = ['failed', step.fail];
         happened(held, 'turn-item.updated', { id: 'turn-item:error:' + id, threadId: held.told.id, runId: id, nodeId: 'root:' + id, type: 'error', status,
           title: 'Provider error', failure: { class: 'provider_error', message: lastError, code: null, retryable: false } });
+      }
+      else if ('show' in step) {
+        const at = next(held);
+        happened(held, 'turn-item.updated', { id: 'shown:' + at, threadId: held.told.id, runId: id, type: 'dynamic_tool',
+          toolName: 't3-code.send_to_user', status, output: { sentMessage: step.show }, startedAt: at, completedAt: at, updatedAt: at });
       }
       else if ('command' in step) {
         const before = held.messages.findLast((one) => turnOf(one, held.runs) === id)!;

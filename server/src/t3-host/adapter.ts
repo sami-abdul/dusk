@@ -912,7 +912,7 @@ export class T3HostAdapter {
         if (active && !this.follows(id)) return null;
         return { key: `${spoke.connection}/${thread.news}`, active };
       },
-      part: async (cursor: string | null, ms?: number) => client().part(id, cursor, ms),
+      part: async (cursor: string | null, ms?: number, withShown?: boolean) => client().part(id, cursor, ms, withShown),
     };
   }
 

@@ -247,7 +247,7 @@ export function findDraftForMessage(
 
   // Prefer a real DRAFT_BLOCK draft from the same message first so it always wins over a generated draft_read_ row,
   // unless it was already confirmed for an earlier ask before this card was asked.
-  const sameMessage = threadDrafts.filter((d) => d.sourceMessageId === message.messageId);
+  const sameMessage = message.messageId === null ? [] : threadDrafts.filter((d) => d.sourceMessageId === message.messageId);
   const byBlock = sameMessage.find(
     (d) =>
       !d.id.startsWith(READ_DRAFT_PREFIX) &&
