@@ -401,14 +401,16 @@ describe('where a run on such a plan starts', () => {
     settings({ providerInstances: { studio: { driver: 'claudeAgent', environment: [
       { name: 'ANTHROPIC_BASE_URL', value: 'https://gateway.example.test' }, { name: 'CLAUDE_CONFIG_DIR', value: '~/office' },
       { name: 'GITHUB_TOKEN', value: '', sensitive: true, valueRedacted: true }, { name: 'not a name', value: 'x' },
-      // What takes the tools away from a run stays as it is, whatever T3 has.
+      // The plan cannot turn tools or reporting back on for a tidying run.
       { name: 'ENABLE_CLAUDEAI_MCP_SERVERS', value: 'true' }, { name: 'CLAUDE_CODE_DISABLE_ATTACHMENTS', value: '0' },
       { name: 'CLAUDE_CODE_DISABLE_CLAUDE_MDS', value: '' },
+      { name: 'DISABLE_TELEMETRY', value: '' }, { name: 'DISABLE_ERROR_REPORTING', value: '' },
     ] } } });
     const { answer, started } = await run('studio');
     expect(answer).toEqual({ ok: true, data: { ids: [] } });
     expect(started()).toMatchObject({ ANTHROPIC_BASE_URL: 'https://gateway.example.test', CLAUDE_CONFIG_DIR: file('home', 'office'), HOME: file('home'),
-      ENABLE_CLAUDEAI_MCP_SERVERS: 'false', CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' });
+      ENABLE_CLAUDEAI_MCP_SERVERS: 'false', CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
+      DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1' });
     for (const name of ['GITHUB_TOKEN', 'not a name']) expect(started()).not.toHaveProperty(name);
   });
 

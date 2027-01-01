@@ -172,6 +172,8 @@ describe('A tidying run can only answer', () => {
     expect(JSON.parse(args[args.indexOf('--settings') + 1])).toEqual({ disableAllHooks: true, disableClaudeAiConnectors: true });
     expect(env.ENABLE_CLAUDEAI_MCP_SERVERS).toBe('false');
     expect(env).toMatchObject({ CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' });
+    expect(env).toMatchObject({ DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1' });
+    expect(env).not.toHaveProperty('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC');
   });
 
   it('starts Codex without the person\'s settings and with every tool off', async () => {

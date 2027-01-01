@@ -46,6 +46,8 @@ If you installed Dusk with `--no-service`, press `Ctrl+C` in its terminal and ru
 
 Pick any plan in **Settings** under **Tidying plan**. **May be billed by use** means that each question could cost you money. Dusk uses that plan only if you pick it.
 
+Claude Code sends no usage figures or error reports while it tidies for Dusk, and your usual settings still apply when you run it yourself.
+
 If your plan cannot run, Dusk tries another fixed-price plan for that pass. If none can run, the fixed rules still run and **Give tidying a plan** explains why Dusk is waiting.
 
 ## Groups
