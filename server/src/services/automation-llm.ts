@@ -83,9 +83,13 @@ const CLAUDE_ANSWER_ONLY = [
   '--tools', '', '--strict-mcp-config', '--no-chrome', '--disable-slash-commands', '--no-session-persistence',
   '--settings', JSON.stringify({ disableAllHooks: true, disableClaudeAiConnectors: true }),
 ];
-/** The same for what only a variable switches off. A version that does not know one passes over it. */
+/**
+ * The same for what only a variable switches off. A version that does not know one passes over it.
+ * Tidying questions can contain other people's messages, so turn off usage and error reporting to Anthropic.
+ */
 const CLAUDE_ANSWER_ONLY_ENV = {
   ENABLE_CLAUDEAI_MCP_SERVERS: 'false', CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
+  DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
 };
 const CODEX_ANSWER_ONLY = [
   '--ephemeral', '--sandbox', 'read-only', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules',
