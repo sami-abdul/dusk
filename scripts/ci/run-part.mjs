@@ -68,27 +68,40 @@ function install() {
   return code === 0 ? { ok: true, details: [versions] } : { ok: false, trouble: 'pnpm install failed', details: [versions, ...errorsIn(output)] };
 }
 
-/** `pnpm start` as a person types it, in a home folder without settings: the page opens, and Ctrl+C ends it. */
+/** Start the built app in a fresh home, open the page, read a Flow list and stop with Ctrl+C. */
 async function start() {
   if (!built) return notBuilt;
   const home = fs.mkdtempSync(path.join(scratch, 'home-'));
+  const flowFile = path.join(home, 'flow.json');
+  const config = path.join(home, 'workspaces.json');
+  const sample = { version: 1, made: new Date().toISOString(), from: 'Northwind' };
+  fs.writeFileSync(flowFile, JSON.stringify(sample));
+  fs.writeFileSync(config, JSON.stringify({ flowFile }));
   const file = path.join(scratch, 'start.log');
   const out = fs.openSync(file, 'w');
   const port = await freePort();
   // In a process group of its own, as a terminal does it. Ctrl+C reaches all of them.
-  const env = { PATH: process.env.PATH, HOME: home, COMMAND_INBOX_PORT: String(port) };
+  const env = { PATH: process.env.PATH, HOME: home, COMMAND_INBOX_PORT: String(port), COMMAND_INBOX_CONFIG: config };
   const program = spawn('pnpm', ['start'], { cwd: root, detached: true, stdio: ['ignore', out, out], env });
   fs.closeSync(out);
   let ended = false;
   program.on('error', () => (ended = true)).on('exit', () => (ended = true));
   const failed = (trouble) => ({ ok: false, trouble, details: errorsIn(fs.readFileSync(file, 'utf8')) });
-  const open = (route) => fetch(`http://127.0.0.1:${port}${route}`, { signal: AbortSignal.timeout(5_000) }).then((answer) => answer.ok, () => false);
+  const get = (route) => fetch(`http://127.0.0.1:${port}${route}`, { signal: AbortSignal.timeout(5_000) }).catch(() => null);
+  const open = async (route) => (await get(route))?.ok;
   try {
     for (const end = Date.now() + 60_000; !(await open('/api/health')); await pause(250)) {
       if (ended) return failed('pnpm start ended by itself');
       if (Date.now() > end) return failed('pnpm start did not answer within a minute');
     }
     if (!(await open('/'))) return failed('the page does not open');
+    // The server can answer before the worker finishes its first read.
+    for (const end = Date.now() + 15_000; ; await pause(250)) {
+      const response = await get('/api/flow');
+      const reading = await response?.json().catch(() => null);
+      if (response?.ok && reading?.list?.made === sample.made && reading.list.from === sample.from) break;
+      if (ended || Date.now() > end) return failed('Flow did not read the sample list');
+    }
     if (!tell(program, 'SIGINT')) return failed('pnpm start ended by itself');
     for (const end = Date.now() + 20_000; !ended || (await open('/api/health')); await pause(100)) {
       if (Date.now() > end) return failed('Ctrl+C did not end it within 20 seconds');
