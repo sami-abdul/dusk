@@ -12,4 +12,6 @@ Read completed results with T3's name, error and length checks. Use private look
 
 ## Risks / Trade-offs
 
-A missing part leaves the preceding question uncertain. Apply the existing privacy rule for unknown history. A rig thread had 600 runs, 3,000 messages and 12,000 commands. Each command returned 1,500 characters. All three views returned the same 3,000 messages exactly once in 17 parts. The conversation view needed 5,864,472 bytes and a median 350 ms of server CPU time. Deferred work needed 21,838,291 bytes and 950 ms. Switching to messages after four parts needed 8,990,457 bytes and 500 ms.
+Over a link the first reading sees only the texts shown in T3's newest part, which ends after ten of the person's turns, 500 steps or 1 MB.
+
+A rig thread had 600 runs, 3,000 messages and 12,000 commands. Each command returned 1,500 characters. All three views returned the same 3,000 messages exactly once in 17 parts. The conversation view needed 5,864,472 bytes and a median 350 ms of server CPU time. Deferred work needed 21,838,291 bytes and 950 ms. Switching to messages after four parts needed 8,990,457 bytes and 500 ms.

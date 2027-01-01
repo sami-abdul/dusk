@@ -78,7 +78,7 @@ it('keeps the pane unchanged and marks missing history when the extra linked rea
   expect(partLines(parts).map(({ id }) => id)).toEqual(messages.map(({ id }) => id));
   const read = await thread.forReading(4, 'ask');
   expect(part.mock.calls.filter((args) => args[2])).toEqual([[null, 5_000, true]]);
-  expect(read.unknownPrevious.has('reply-6')).toBe(true);
+  expect(read.unknownSteps.has('reply-6')).toBe(true);
   expect(read.messages.at(-1)?.id).toBe('ask');
   expect(read.shown).toEqual([]);
 });
@@ -162,19 +162,19 @@ it('uses the start of the linked part to judge a later page, even with more hist
   });
   const read = await thread.forReading(2, 'ask');
   expect(read.messages.map((line) => line.id)).toEqual(['reply-6', 'ask']);
-  expect(read.unknownPrevious.size).toBe(0);
+  expect(read.unknownSteps.size).toBe(0);
   expect(read.shown).toEqual([]);
   const older = await thread.forReading(3, 'ask');
   expect(older.shown.map((line) => line.text)).toContain(access);
-  expect(older.unknownPrevious.size).toBe(0);
+  expect(older.unknownSteps.size).toBe(0);
 });
 
-it('marks only replies missing from a linked part or before the first agent words in it', async () => {
+it('marks replies before the first agent words in a partial linked read', async () => {
   const thread = new Conversation({
     newest: async () => ({ messages, runs: [], runtimeRequests: [] }),
     part: async () => ({ cursor: 'earlier', entries: [...parts.entries.slice(2, 6), step(draft, 4.5)] }),
   });
-  expect([...(await thread.forReading(5, 'ask')).unknownPrevious]).toEqual(['reply-3', 'reply-4']);
+  expect([...(await thread.forReading(5, 'ask')).unknownSteps]).toEqual(['reply-3', 'reply-4']);
 });
 
 it('dates a local gap at the first omitted step and lets later replies through', async () => {
@@ -243,20 +243,92 @@ it.each(['shown', 'unavailable', 'first'])('protects replies in a background end
 });
 
 it('keeps a short choice when the linked part covers more than the full card page', async () => {
-  const remote = await anotherMachine();
-  const notes = Array.from({ length: 28 }, (_, i) => said('note-' + i, 'assistant', 'Checking the shelves.', i));
-  remote.state.window = 26;
-  remote.hold(listed('shop', 'Shop', { updatedAt: at(51), latestRunCompletedAt: at(51), latestUserMessageAt: at(51) }), [
-    ...notes, said('first', 'user', 'Please go on.', 28),
+  const before = [
+    ...Array.from({ length: 28 }, (_, i) => said('note-' + i, 'assistant', 'Checking the shelves.', i)),
+    said('first', 'user', 'Please go on.', 28),
     ...Array.from({ length: 21 }, (_, i) => said('check-' + i, 'assistant', 'Checking the lights.', 29 + i)),
-    said('ask', 'assistant', NEEDS('Choose a shelf for the lamps.'), 50), said('choice', 'user', 'B2', 51),
+  ];
+  const text = await readChoice(before, 26);
+  expect(text('choice')).toBe('B2');
+});
+
+const shelf = said('ask', 'assistant', NEEDS('Choose a shelf for the lamps.'), 50);
+const choice = said('choice', 'user', 'B2', 51);
+const early = said('early', 'user', 'Take shelf C3', 3);
+const began = said('began', 'assistant', 'I am checking the lamps.', 0);
+
+/** The reply arrives between the card appearing and the plan reading the conversation. */
+async function readChoice(before: typeof messages, window: number, { notice = false, work = 0 } = {}) {
+  const remote = await anotherMachine();
+  remote.hold(listed('shop', 'Shop', { updatedAt: at(50), latestRunCompletedAt: at(50) }), [...before, shelf]);
+  remote.state.window = window;
+  remote.state.work.set('early', work);
+  remote.state.beforeNewest = () => remote.messages.set('shop', [
+    ...before, shelf,
+    ...(notice ? [{ ...said('notice', 'user', 'The shelf C3 subtask finished.', 50.5), createdBy: 'agent', delegatedCompletion: {} }] : []),
+    choice,
   ]);
-  const app = await dusk(remote, database());
-  await app.shows('Shop');
-  const page = await app.environments.conversation('@studio/shop').forReading(24, 'ask');
-  expect(page.messages[0].id).toBe('first');
-  expect(page.unknownPrevious.size).toBe(0);
-  expect(askQuestion(page.messages.map((m) => ({
-    by: m.role === 'assistant' ? 'agent' : 'person', id: m.id, text: m.text, at: m.createdAt, unknownPrevious: page.unknownPrevious.has(m.id),
-  })), 'ask')!.prompt).toContain('B2');
+  const plan = askPlan();
+  const app = await dusk(remote, database(), {}, undefined, { readAsk: plan.readAsk });
+  await vi.waitFor(() => expect(plan.asked).toHaveLength(1), { timeout: 5000 });
+  const { question } = plan.asked[0];
+  plan.says(() => []);
+  await vi.waitFor(() => expect(app.alerts).toHaveLength(1), { timeout: 5000 });
+  return (id: string) => question.messages.find((line) => line.id === id)?.text;
+}
+
+it('keeps the answer after a subtask notice without a turn entry', async () => {
+  const text = await readChoice([began], 10, { notice: true });
+  expect(text('notice')).toBe('The shelf C3 subtask finished.');
+  expect(text('choice')).toBe('B2');
+});
+
+it('reads only the older replies strictly when the newest part starts ten turns back', async () => {
+  const before = [began, said('one', 'user', 'Start here.', 1), said('two', 'user', 'Go on.', 2), early,
+    ...Array.from({ length: 9 }, (_, i) => said('next-' + i, 'user', 'Check another shelf.', 4 + i))];
+  const text = await readChoice(before, 11);
+  expect(text('early')).toBe('Take shelf [redacted]');
+  expect(text('choice')).toBe('B2');
+});
+
+it('keeps the answer after work pushed an earlier reply out of the newest part', async () => {
+  const text = await readChoice([began, early], 5, { work: 20 });
+  expect(text('early')).toBe('Take shelf [redacted]');
+  expect(text('choice')).toBe('B2');
+});
+
+it('keeps later replies strict when the full page starts with an uncertain reply', async () => {
+  const before = [early, ...Array.from({ length: 21 }, (_, i) => said('note-' + i, 'assistant', 'Checking.', 4 + i))];
+  const text = await readChoice(before, 5);
+  expect(text('choice')).toBe('[redacted]');
+});
+
+it('omits an uncertain reply from the ending check and keeps the later sentence whole', async () => {
+  const remote = await anotherMachine();
+  remote.state.window = 3;
+  remote.hold(listed('shop', 'Shop', { updatedAt: at(7), latestRunCompletedAt: at(7), latestRunStartedAt: at(6),
+    latestUserAuthoredMessageAt: at(6) }), [
+    began, early, said('later', 'assistant', 'Which shelf for the lamps?', 5),
+    said('choice', 'user', 'Take shelf B2', 6), said('end', 'assistant', 'Only the account owner can lift the lock.', 7),
+  ]);
+  const readEnding = vi.fn(async (_prompt: string) => ({ data: { quote: '' }, by: 'Test plan' }));
+  await dusk(remote, database(), {}, undefined, { readEnding });
+  await vi.waitFor(() => expect(readEnding).toHaveBeenCalledOnce(), { timeout: 5000 });
+  const prompt = readEnding.mock.calls[0][0];
+  expect(prompt).not.toContain('C3');
+  expect(prompt).toContain('"by":"person","text":"[redacted]"');
+  expect(prompt).toContain('Take shelf B2');
+});
+
+it('applies the same protection to a saved answer as to its source reply', () => {
+  const question = askQuestion([
+    { by: 'agent', id: 'ask', text: 'Which shelves?', at: at(0) },
+    { by: 'person', id: 'early', text: early.text, at: at(3), unknownSteps: true },
+    { by: 'person', id: 'choice', text: choice.text, at: at(51) },
+  ], 'ask', [{ ask: 'First shelf?' }, { ask: 'Second shelf?' }], { answers: {
+    0: { text: early.text, said: 'early', answeredAt: at(3) },
+    1: { text: choice.text, said: 'choice', answeredAt: at(51) },
+  } })!;
+  expect(question.prompt).not.toContain('C3');
+  expect(question.prompt).toContain('"answered":"B2"');
 });

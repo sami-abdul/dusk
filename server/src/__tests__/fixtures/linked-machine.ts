@@ -36,6 +36,7 @@ export type Said = {
   id: string; role: 'user' | 'assistant'; text: string; createdBy: string; createdAt: string; updatedAt: string; streaming: boolean;
   /** The run it belongs to. Left out, as by an older T3, the message names none. */
   runId?: string;
+  delegatedCompletion?: object;
   /** The schedule that sent it. T3 names the person who made that schedule as the one who wrote it. */
   scheduledTaskId?: string;
   /** The thread whose agent sent it, on this machine, or on another one. */
@@ -138,6 +139,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     shown: new Map<string, { id: string; at: string; text: string }[]>(),
     /** How many entries of a thread, commands and all, T3 has in its newest part and looks through for one before. */
     window: Infinity, part: 40,
+    /** A reply can arrive after the card appears, just before the plan reads the thread. */
+    beforeNewest: (_threadId: string) => {},
     /** The reads of a conversation, in order, and how many of the next ones for a part fail. */
     talk: [] as ('newest' | 'bounded' | 'history')[], failParts: 0,
     /** What a part waits for, as on a slow line. It does not come when this fails. */
@@ -241,6 +244,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     ?? [{ id: `run:${threadId}:1`, status: rows.get(threadId)?.status, startedAt: rows.get(threadId)?.latestRunStartedAt as string }];
   /** A thread entry by entry. A person's message is one from when the agent began with it, a moment before its run. */
   const entries = (threadId: string) => (messages.get(threadId) ?? []).flatMap((m) => {
+    if (m.delegatedCompletion) return [];
     const own = runs(threadId).find((r) => r.userMessageId === m.id);
     const run = own?.id === (m.runId ?? own?.id) ? own : undefined;
     // The message is an entry as soon as its run starts, while the run gets its time only once the agent works. The run
@@ -407,7 +411,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
         state.reads.push(payload.threadId);
         // Only with this does T3 add messages from before its newest part. It leaves out others then.
         const whole = payload.acceptPrunedOffWindowMessages === true;
-        if (!whole) state.talk.push('newest');
+        if (!whole) { state.talk.push('newest'); state.beforeNewest(payload.threadId); }
         const fails = state.failReads > 0;
         if (fails) state.failReads--;
         const answer = fails ? { _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2ReadError' } } }

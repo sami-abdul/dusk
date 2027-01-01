@@ -13,7 +13,7 @@ The plan SHALL read successful texts shown through T3 in time order on either ma
 
 - **WHEN** an agent asks for a key in a shown text
 - **THEN** the same replies stay private as after an ordinary request for a key
-- **AND** uncertain history gets the same protection as any other unknown history
+- **AND** when the linked read cannot verify the steps before a reply, the plan reads that reply strictly without changing how it reads later replies
 
 #### Scenario: A background check reads the end of a thread
 

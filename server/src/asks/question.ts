@@ -15,7 +15,17 @@ import { loose, SentText, short, type Span } from './words.js';
 export const QUESTION_VERSION = 8;
 
 /** A message of the thread, as T3 has it. `other`: another agent or a program wrote it, not the person. */
-export interface ThreadMessage { unknownPrevious?: boolean; askedForSecret?: boolean; runId?: string | null; id: string; by: 'agent' | 'person' | 'other'; text: string; at: string | null }
+export interface ThreadMessage {
+  /** Missing message history makes this and later replies strict. Missing steps affect only this reply. */
+  unknownPrevious?: boolean;
+  unknownSteps?: boolean;
+  askedForSecret?: boolean;
+  runId?: string | null;
+  id: string;
+  by: 'agent' | 'person' | 'other';
+  text: string;
+  at: string | null;
+}
 
 /** The first page for the plan. The ask and the replies come first. Cut long messages in the middle. */
 export const MOST = { messages: 20, characters: 20_000, asked: 9_000, agent: 6_000, other: 1_500, least: 200, guess: 200, guesses: 60 };
@@ -207,14 +217,14 @@ export function askQuestion(
   const isOffered = (text: string) => wordsOf(text).length === 1 && offered.has(wordsOf(text)[0]);
   let remaining = 0;
   const privateReply = new Set<string>();
-  const isPasswordAsked = thread.map(({ id, by, text, unknownPrevious, askedForSecret }, index) => {
+  const isPasswordAsked = thread.map(({ id, by, text, unknownPrevious, unknownSteps, askedForSecret }, index) => {
     if (askedForSecret || (index === place && secret) || (by === 'agent' && asksForAccess(text))) remaining = 3;
     isAsked ||= remaining > 0 || Boolean(unknownPrevious);
     if (by !== 'agent' && remaining) {
       privateReply.add(id);
       if (by === 'person') remaining--;
     }
-    return isAsked && !(index > place && isOffered(text));
+    return (isAsked || Boolean(unknownSteps)) && !(index > place && isOffered(text));
   });
   const links: string[] = [];
   const kept = new Map<number, SentMessage>();
@@ -263,8 +273,9 @@ export function askQuestion(
         : isShown(messages[index].id) ? { ...message, shown: true } : message),
       guesses: guesses.map(({ ask }, index) => {
         const answer = answers[index];
-        const given = !answer ? {} : answer.closed ? { closed: true } : isAccess || (answer.said && (privateReply.has(answer.said) || !thread.some(({ id }) => id === answer.said))) ? { answered: true } : {
-          answered: short(withoutLinksAndKeys(withoutSecrets(answer.text, isAsked)), MOST.other) || true, at: wall(answer.answeredAt),
+        const source = answer?.said ? thread.find(({ id }) => id === answer.said) : undefined;
+        const given = !answer ? {} : answer.closed ? { closed: true } : isAccess || (answer.said && (privateReply.has(answer.said) || !source)) ? { answered: true } : {
+          answered: short(withoutLinksAndKeys(withoutSecrets(answer.text, isAsked || Boolean(source?.unknownSteps))), MOST.other) || true, at: wall(answer.answeredAt),
         };
         return { guess: index + 1, ask: short(withoutLinksAndKeys(ask), MOST.guess), ...given };
       }),

@@ -125,12 +125,12 @@ export async function readingSteps(reader: ThreadReader, messages: ThreadMessage
   const lines = part ? partLines(part).sort(inOrder) : [];
   const steps = part?.entries.flatMap((entry) => shownText(entry) ?? []) ?? [];
   const firstAgent = [...lines.filter((line) => line.role === 'assistant'), ...steps].sort(inOrder)[0];
-  const present = new Set(lines.map((line) => line.id));
-  const unknownPrevious = new Set<string>();
+  // Some notices have no entry. The time of the first agent words tells us which replies the part covers.
+  const unknownSteps = new Set<string>();
   for (const line of messages) {
     if (line.role !== 'user') continue;
     const at = line.writtenAt ?? line.createdAt;
-    if (!present.has(line.id) || (part?.cursor !== null && (!firstAgent || at < firstAgent.createdAt))) unknownPrevious.add(line.id);
+    if (!part || (part.cursor !== null && (!firstAgent || at < firstAgent.createdAt))) unknownSteps.add(line.id);
   }
   // A question before the page can still protect a reply on it until the person has answered three times.
   const first = messages[0]?.writtenAt ?? messages[0]?.createdAt;
@@ -141,7 +141,7 @@ export async function readingSteps(reader: ThreadReader, messages: ThreadMessage
   const reply = messages.find((line) => line.role === 'user');
   if (reply) earlier.set(reply.id, lines.filter((line) => line.role === 'assistant' && line.createdAt >= since &&
     line.createdAt < first).map((line) => line.text));
-  return { shown, unknownPrevious, earlier };
+  return { shown, unknownSteps, earlier };
 }
 
 /** Keep the order of the messages, including any queued replies placed before the ask. */

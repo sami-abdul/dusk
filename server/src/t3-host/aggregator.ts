@@ -2460,11 +2460,11 @@ export class EnvironmentAggregator {
               byProgram: m.scheduledTaskId || m.senderThreadId || m.linkedSender || m.idleCompaction ? true as const : undefined,
               text: readableText(m.role === 'user' ? withoutReplyContext(m.text) : m.text),
             }));
-            const { shown, unknownPrevious, earlier } = await readingSteps(host.adapter.reader(id), page);
+            const { shown, unknownSteps, earlier } = await readingSteps(host.adapter.reader(id), page);
             // A tool result after the ending cannot replace the message being checked.
             return withSteps(page, shown, false).map((m) => ({
               id: m.id, by: m.role === 'assistant' ? 'agent' : m.createdBy === 'user' && !m.byProgram ? 'person' : 'other',
-              text: m.text, at: m.createdAt, unknownPrevious: unknownPrevious.has(m.id),
+              text: m.text, at: m.createdAt, unknownSteps: unknownSteps.has(m.id),
               askedForSecret: asksForAccessBefore(earlier.get(m.id) ?? []),
             }));
           },

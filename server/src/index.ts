@@ -5400,7 +5400,7 @@ export async function createApp(opts?: {
       : markOperatorMessages(page.messages, receipts.filter((receipt) => receipt.messageId));
     const asked = named.some(({ id }) => id === askMessageId) ? null
       : linked ? null : await getThreadSingleMessage(config, threadId, askMessageId);
-    const unknownPrevious = new Set<string>(local?.unknownPrevious ?? linkedPage?.unknownPrevious);
+    const unknownPrevious = new Set<string>(local?.unknownPrevious);
     if (linked) {
       const seen = new Set(named.map(({ id }) => id));
       const replies = answers.readFor(threadId, askMessageId).filter(({ messageId }) => !seen.has(messageId));
@@ -5427,9 +5427,11 @@ export async function createApp(opts?: {
     if (isCut) messages.pop();
     // A shown text can give context, but never decides which message is newest or still being written.
     const written = asWritten(messages, askMessageId);
-    if (local && page.messages.length >= MOST_TO_READ) {
+    if (page.messages.length >= MOST_TO_READ || linkedPage?.more) {
       for (const message of written) {
-        if (message.role === 'assistant' && !unknownPrevious.has(message.id) && message !== asked) break;
+        // The linked part can cover the start of the page. A message fetched by ID still stands alone.
+        const covered = message.role === 'assistant' || (linkedPage && !linkedPage.unknownSteps.has(message.id));
+        if (covered && !unknownPrevious.has(message.id) && message !== asked) break;
         unknownPrevious.add(message.id);
       }
     }
@@ -5438,7 +5440,8 @@ export async function createApp(opts?: {
     const context = withSteps(written, shown.filter((one) => !local || page.messages.length < MOST_TO_READ || one.createdAt >= first));
     return {
       messages: context.map(({ id, runId, role, createdBy, byProgram, sentByOperator, text, createdAt, writtenAt }): ThreadMessage => ({
-        id, runId, unknownPrevious: unknownPrevious.has(id), askedForSecret: asksForAccessBefore(isShown(id) ? [text] : page.earlier.get(id) ?? []),
+        id, runId, unknownPrevious: unknownPrevious.has(id), unknownSteps: linkedPage?.unknownSteps.has(id),
+        askedForSecret: asksForAccessBefore(isShown(id) ? [text] : page.earlier.get(id) ?? []),
         by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other',
         // What a reply is about is none of the person's words.
         text: role === 'user' ? withoutReplyContext(text) : text,
