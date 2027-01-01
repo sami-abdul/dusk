@@ -5,12 +5,13 @@ import { saysItNeedsYou } from '../collectors/t3.js';
 import { personOffsetMs, personTimeZone } from '../person-time.js';
 import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema, withoutLinksAndKeys } from '../services/automation-llm.js';
 import type { InboxCard, ThreadMessageItem } from '../types.js';
+import { isShown } from '../shown-text.js';
 import { asksForAccess, asksForSecretItem } from './reading.js';
 import { messagesForAsk } from './context.js';
 import { namedDay } from './needed.js';
 import { loose, SentText, short, type Span } from './words.js';
 
-/** Goes up with every change of the words or the shape below, so that an old reading is not taken for a new one. */
+/* Bump when the ordinary prompt changes. A shown text adds instructions only to its own reading. */
 export const QUESTION_VERSION = 8;
 
 /** A message of the thread, as T3 has it. `other`: another agent or a program wrote it, not the person. */
@@ -252,10 +253,12 @@ export function askQuestion(
   const { sentences, shown } = numberedMessages(messages);
   return {
     now, answered: new Set(Object.keys(answers).map(Number)),
-    prompt: INSTRUCTION + JSON.stringify({
+    prompt: INSTRUCTION + (messages.some(({ id }) => isShown(id))
+      ? 'The agent showed the texts marked "shown" for context. You may bring them. They never ask or settle anything themselves.\n' : '') + JSON.stringify({
       now: wall(now),
       zone: personTimeZone() ?? '',
-      conversation: shown.map((message, index) => (index === asked ? { ...message, card: true } : message)),
+      conversation: shown.map((message, index) => index === asked ? { ...message, card: true }
+        : isShown(messages[index].id) ? { ...message, shown: true } : message),
       guesses: guesses.map(({ ask }, index) => {
         const answer = answers[index];
         const given = !answer ? {} : answer.closed ? { closed: true } : isAccess || (answer.said && (privateReply.has(answer.said) || !thread.some(({ id }) => id === answer.said))) ? { answered: true } : {

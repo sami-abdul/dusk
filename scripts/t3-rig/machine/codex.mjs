@@ -20,12 +20,17 @@ if (args[0] === 'exec') {
   let question = '';
   for await (const part of process.stdin) question += part;
   let said = '';
+  // The rig checks how many times a particular card asked for a reading or a look.
+  const card = /"guess":1,"ask":"([^"]+)|"needs":\{"what":"([^"]+)/.exec(question);
+  if (card) log(`plan read ${card[1] ?? card[2]}`);
   log(`question on plan ${path.basename(HOME)} ${args.find((one) => one.startsWith('model_reasoning_effort')) ?? ''} ${JSON.stringify(question.slice(-300))}`);
   await play(nextScript(question), { stopped: () => false, say: (text) => { said = text; }, command: () => undefined, approve: async () => false, ask: async () => null });
   // A script cannot know the numbers in a question. "@line Ask Kim" is the number of the line with these words, "@n Ask Kim" that of the entry.
   process.stdout.write(said.replace(/"@(line|n) ([^"]+)"/g, (_, kind, words) => {
     const start = kind === 'n' ? '"n":(\\d+)' : '(\\d+)\\| ';
-    const found = new RegExp(`${start}(?:(?!${start.replace('(', '(?:')}).)*?${words.replace(/[^\w\s]/g, '\\$&')}`).exec(question);
+    // A search preview can repeat the words before the opened text. Stay inside the numbered JSON string.
+    const letter = kind === 'line' ? '[^"]' : '.';
+    const found = new RegExp(`${start}(?:(?!${start.replace('(', '(?:')})${letter})*?${words.replace(/[^\w\s]/g, '\\$&')}`).exec(question);
     if (!found) log(`the question has no ${kind} with "${words}"`);
     return found?.[1] ?? '0';
   }));

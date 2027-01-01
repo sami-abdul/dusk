@@ -4,6 +4,7 @@
 //
 // A script is a list of steps, run in order:
 //   { say: "text" }                                  a message from the agent
+//   { show: "text" }                                 shows the text with send_to_user
 //   { command: "npm test", output: "ok" }            a command it ran
 //   { approve: { command, then: [], otherwise: [] } }  asks to run a command and waits
 //   { ask: { question, options: [], then: [] } }     asks the person a question and waits. With
@@ -108,6 +109,7 @@ async function callTool(name, input) {
   const text = (result.content ?? []).map((part) => part.text ?? '').join('\n');
   log(`tool ${name} ${result.isError ? 'refused' : 'ok'} ${text.slice(0, 400).replaceAll('\n', ' ')}`);
   if (result.isError) throw new Error(text || `T3 refused ${name}.`);
+  return result;
 }
 
 /**
@@ -122,6 +124,9 @@ export async function play(steps, agent) {
       while (Date.now() < until && !agent.stopped()) await new Promise((resolve) => setTimeout(resolve, Math.min(250, until - Date.now())));
     } else if (step.say !== undefined) {
       agent.say(step.say);
+    } else if (step.show !== undefined) {
+      const input = { message: step.show };
+      agent.show(input, await callTool('send_to_user', input));
     } else if (step.command) {
       agent.command(step.command, step.output ?? '');
     } else if (step.approve) {

@@ -1,3 +1,4 @@
+import { sourceMessageId } from '../shown-text.js';
 import { LONGEST_BROUGHT, type BroughtKind } from '@dusk/shared/types';
 import { greeted, namesOf, passage, passedOn, theirParts } from '../asks/cited.js';
 import type { Sentence, SentMessage } from '../asks/question.js';
@@ -15,7 +16,9 @@ export const THREAD = 'thread';
 export interface FoundPiece {
   what: BroughtKind;
   text: string;
-  messageId: string;
+  messageId: string | null;
+  /** For reopening a shown text in this thread only. Never a message link. */
+  shownId?: string;
   by: Writer;
   who: string | null;
   at: string | null;
@@ -300,9 +303,10 @@ export class Look {
    */
   private async bringNewer(end: LookEnd, signal: AbortSignal): Promise<boolean> {
     let isNewer = false;
-    for (const { text, messageId, at, from, what } of end.is === 'found' ? end.pieces : []) {
+    for (const { text, messageId, shownId, at, from, what } of end.is === 'found' ? end.pieces : []) {
       const place = this.places.find(({ id }) => id === (from?.id ?? THREAD));
-      if (!place || !at || what === 'link' || this.compared.has(messageId)) continue;
+      const key = messageId ?? shownId;
+      if (!place || !key || !at || what === 'link' || this.compared.has(key)) continue;
       const words = searchWords(text);
       // Another place than the thread is no reason to wait. What was found there stands.
       const read = <T>(what: (stop: AbortSignal) => Promise<T>) => this.from(place, what, { name: 'newer', read: async () => false }, signal);
@@ -316,7 +320,7 @@ export class Look {
         const entry = (await read((stop) => place.open(key, stop)))?.find(({ id }) => id === key);
         if (entry && holdsHalf(entry.text)) isNewer = await this.open([this.entry(place, key)], signal, words) || isNewer;
       }
-      this.compared.add(messageId);
+      this.compared.add(key);
     }
     if (isNewer) {
       this.note = 'A later entry says much the same. See whether it is a newer version or takes the older one back, and name the newest one that still counts.';
@@ -523,6 +527,7 @@ export class Look {
   /** Each passage by itself. `isOpen`: the plan can still repair one of them, so what passed is no end yet. */
   private read(found: StepAnswer['found'], finished: boolean, sentences: readonly Sentence[]): { end: LookEnd | null; isOpen: boolean; refused: string[] } {
     const pieces: FoundPiece[] = [];
+    const byId = new Map<string, FoundPiece>();
     const refused = new Set<string>();
     const { isOutbound, to } = this.need;
     let isFinished = finished || !isOutbound;
@@ -604,9 +609,14 @@ export class Look {
         }
         const { entry: { place }, title, url, who, by, at, id } = message;
         const from_ = place.id === THREAD ? null : { id: place.id, place: place.name, title, url: safeUrl(url) };
-        const same = pieces.find(({ messageId }) => messageId === id);
+        const same = byId.get(id);
         if (same && !link) same.text += `\n${text}`;
-        else pieces.push({ what: this.need.what, text, messageId: id, by: isOthers ? 'other' : by, who, at, from: from_ });
+        else {
+          const messageId = from_ ? id : sourceMessageId(id);
+          const piece: FoundPiece = { what: this.need.what, text, messageId, ...(messageId === null && { shownId: id }), by: isOthers ? 'other' : by, who, at, from: from_ };
+          pieces.push(piece);
+          byId.set(id, piece);
+        }
       }
     }
     if (unusable.length) lacks(`A part of ${unusable.length > 1 ? 'lines' : 'line'} ${unusable.join(', ')} was left out before it came here, so nobody can use ${unusable.length > 1 ? 'them' : 'it'}.`, false);

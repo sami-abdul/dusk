@@ -142,6 +142,7 @@ import {
 } from './collectors/t3-runtime-requests.js';
 import { hasMaskedLink, matchesCleanedMaskedText, restoreTimelineLinks, stripMaskedMarkdownLinks } from './collectors/t3-sign-in-links.js';
 import { inOrder } from './t3-host/conversation.js';
+import { isShown } from './shown-text.js';
 import { unsortable } from './collectors/signed-in-trackers.js';
 import { draftNames, hasWords, type DraftCheck } from './collectors/thread-drafts.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
@@ -5399,7 +5400,7 @@ export async function createApp(opts?: {
       : markOperatorMessages(page.messages, receipts.filter((receipt) => receipt.messageId));
     const asked = named.some(({ id }) => id === askMessageId) ? null
       : linked ? null : await getThreadSingleMessage(config, threadId, askMessageId);
-    const unknownPrevious = new Set<string>(local?.unknownPrevious);
+    const unknownPrevious = new Set<string>(local?.unknownPrevious ?? linkedPage?.unknownPrevious);
     if (linked) {
       const seen = new Set(named.map(({ id }) => id));
       const replies = answers.readFor(threadId, askMessageId).filter(({ messageId }) => !seen.has(messageId));
@@ -5424,6 +5425,7 @@ export async function createApp(opts?: {
     // The agent may still be writing its newest one, and a message that was read is not read again.
     const isCut = isRunning && newest?.role === 'assistant' && newest.id !== askMessageId;
     if (isCut) messages.pop();
+    // A shown text can give context, but never decides which message is newest or still being written.
     const written = asWritten(messages, askMessageId);
     if (page.messages.length >= MOST_TO_READ || linkedPage?.more) {
       for (const message of written) {
@@ -5431,9 +5433,20 @@ export async function createApp(opts?: {
         unknownPrevious.add(message.id);
       }
     }
+    const shown = local?.shown ?? linkedPage?.shown ?? [];
+    const first = written[0]?.writtenAt ?? written[0]?.createdAt;
+    const steps = shown.filter((one) => !local || page.messages.length < MOST_TO_READ || one.createdAt >= first).sort(inOrder);
+    // Preserve the order of queued replies that asWritten put before the ask.
+    let next = 0;
+    const context = written.flatMap((message) => {
+      const start = next;
+      while (next < steps.length && steps[next].createdAt <= (message.writtenAt ?? message.createdAt)) next++;
+      return [...steps.slice(start, next), message];
+    });
+    context.push(...steps.slice(next));
     return {
-      messages: written.map(({ id, runId, role, createdBy, byProgram, sentByOperator, text, createdAt, writtenAt }): ThreadMessage => ({
-        id, runId, unknownPrevious: unknownPrevious.has(id), askedForSecret: asksForAccessBefore(local?.earlier.get(id) ?? []),
+      messages: context.map(({ id, runId, role, createdBy, byProgram, sentByOperator, text, createdAt, writtenAt }): ThreadMessage => ({
+        id, runId, unknownPrevious: unknownPrevious.has(id), askedForSecret: asksForAccessBefore(isShown(id) ? [text] : local?.earlier.get(id) ?? []),
         by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other',
         // What a reply is about is none of the person's words.
         text: role === 'user' ? withoutReplyContext(text) : text,

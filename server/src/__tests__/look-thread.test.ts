@@ -40,7 +40,7 @@ async function linked(messages: Said[], canSearch = true) {
   await opened;
   const place = threadPlace(linkedThread({
     allowed: async () => { if (!client.ready) throw new Error('Offline.'); },
-    newest: () => client.newest('thread'), part: (cursor, ms) => client.part('thread', cursor, ms), marked: (lines) => lines,
+    newest: () => client.newest('thread'), part: (cursor, ms, shown) => client.part('thread', cursor, ms, shown), marked: (lines) => lines,
   }));
   return { t3, client, place };
 }

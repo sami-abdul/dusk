@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { asWholeText } from '@dusk/shared/long-text';
+import { shownText } from '../shown-text.js';
 import { isScheduledPrompt } from '../collectors/t3.js';
 import { readableText } from '../long-texts.js';
 import type { ActiveRunInfo, ThreadMessageItem } from '../types.js';
@@ -12,7 +13,7 @@ export interface ThreadReader {
   /** The newest messages, the ones of a run that works or waits however old they are, and the runs of the thread. */
   newest(): Promise<Projection>;
   /** The part before the place `cursor` names, or with `null` the newest part. It fails when it takes longer than `ms`. */
-  part(cursor: string | null, ms?: number): Promise<ThreadPart>;
+  part(cursor: string | null, ms?: number, withShown?: boolean): Promise<ThreadPart>;
 }
 /** A place in a conversation: the message it stands at. */
 export type Place = Pick<ThreadMessageItem, 'createdAt' | 'id'>;
@@ -221,7 +222,7 @@ export class Conversation {
    * waiting notes cannot push an unfinished assistant line out of the window, and names user messages
    * that came only from older parts whose true written time T3 did not give.
    */
-  forReading(limit: number, askId?: string): Promise<ConversationPage & { unknownWritten: ReadonlySet<string> }> {
+  forReading(limit: number, askId?: string): Promise<ConversationPage & { unknownWritten: ReadonlySet<string>; shown: ThreadMessageItem[]; unknownPrevious: Set<string> }> {
     return this.next(async (asked) => {
       await this.readNewest(asked);
       const writtenPlace = (line: ThreadMessageItem): Place => ({ createdAt: line.writtenAt ?? line.createdAt, id: line.id });
@@ -242,7 +243,23 @@ export class Conversation {
       const unknownWritten = new Set(
         chosen.filter((line) => line.role === 'user' && !this.knownWritten.has(line.id)).map((line) => line.id)
       );
+      // Keep this read out of the conversation cache. The pane never asks for, or displays, steps.
+      const part = await this.reader.part(null, 700, true).catch(() => null);
+      const shown = part?.entries.flatMap((entry) => shownText(entry) ?? []) ?? [];
+      const unknownPrevious = new Set<string>();
+      if (part?.cursor !== null) {
+        // The three replies after the gap can still answer a question in the missing part.
+        const present = new Set(part?.entries.map((entry) => entry.messageId));
+        let replies = 0;
+        for (const line of chosen) {
+          if (!present.has(line.id)) replies = 0;
+          if (line.role !== 'user') continue;
+          if (replies < 3) unknownPrevious.add(line.id);
+          if (present.has(line.id) && !line.byProgram && line.createdBy === 'user') replies++;
+        }
+      }
       return {
+        shown, unknownPrevious,
         messages: chosen.map((line) => {
           const text = readableText(line.text);
           return { ...line, text, truncated: text !== line.text };

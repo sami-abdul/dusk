@@ -1,3 +1,4 @@
+import { isShown } from '../shown-text.js';
 import type { ThreadMessage } from './question.js';
 
 const COMMON = new Set(('that this with from have will your about when then been were what which they them there their would could should into over also only just '
@@ -21,7 +22,11 @@ export function messagesForAsk(thread: readonly ThreadMessage[], asked: number, 
   const replies = new Map<number, number>();
   let next: number | undefined;
   for (const index of newest) {
-    const { by, runId } = thread[index];
+    const { by, runId, id } = thread[index];
+    if (isShown(id)) {
+      if (index > asked) progress.add(index);
+      continue;
+    }
     if (by === 'agent') {
       if (runId && ends.has(runId)) progress.add(index);
       else {

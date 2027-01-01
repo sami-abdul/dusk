@@ -27,6 +27,11 @@ function speaker(sessionId, turn) {
         update({ sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text: piece } });
       }
     },
+    show(rawInput, rawOutput) {
+      const toolCallId = crypto.randomUUID();
+      update({ sessionUpdate: 'tool_call', toolCallId, title: 'mcp__t3-code__send_to_user', kind: 'other', status: 'in_progress', rawInput });
+      update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', rawOutput });
+    },
     command(command, output) {
       const toolCallId = crypto.randomUUID();
       update({ sessionUpdate: 'tool_call', toolCallId, title: command, kind: 'execute', status: 'in_progress', rawInput: { command } });

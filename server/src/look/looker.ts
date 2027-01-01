@@ -178,7 +178,7 @@ export class Looker {
     entry.at = new Date(this.now).toISOString();
     entry.news = undefined;
     const before = this.results.of(card.threadId, card.askMessageId, need);
-    const found = before?.end.is === 'found' ? before.end.pieces.flatMap(({ from, messageId }) => (from ? [] : [messageId])) : [];
+    const found = before?.end.is === 'found' ? before.end.pieces.flatMap(({ from, messageId, shownId }) => (from ? [] : messageId ?? shownId ?? [])) : [];
     // Of many the newest.
     const first = [...new Set([...found, ...(before?.news ?? []).slice(-6)])];
     // What came from a connected tool goes out only as long as the person lets it.

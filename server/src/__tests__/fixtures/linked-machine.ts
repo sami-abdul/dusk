@@ -135,6 +135,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     wentWrong: new Map<string, object[]>(),
     /** How many commands an agent ran after a message, by the message's ID. */
     work: new Map<string, number>(),
+    shown: new Map<string, { id: string; at: string; text: string }[]>(),
     /** How many entries of a thread, commands and all, T3 has in its newest part and looks through for one before. */
     window: Infinity, part: 40,
     /** The reads of a conversation, in order, and how many of the next ones for a part fail. */
@@ -206,9 +207,9 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
         projection: { messages: [], turnItems: [], visibleTurnItems: all.slice(from) } });
     }
     const to = all.findIndex((_, index) => index > 0 && place(index) === url.searchParams.get('cursor'));
-    if (to < 0 || url.searchParams.get('view') !== 'conversation') return respond({ code: 'invalid_request', reason: 'invalid_history_cursor' }, 400);
+    if (to < 0 || (url.searchParams.get('view') !== 'conversation' && url.searchParams.get('deferWork') !== '1')) return respond({ code: 'invalid_request', reason: 'invalid_history_cursor' }, 400);
     const from = Math.max(0, to - state.part);
-    respond({ items: all.slice(from, to).filter(({ item }) => 'text' in item), nextCursor: place(from), hasMoreHistory: from > 0 });
+    respond({ items: all.slice(from, to).filter(({ item }) => 'text' in item || url.searchParams.get('deferWork') === '1'), nextCursor: place(from), hasMoreHistory: from > 0 });
   });
   const sockets = new WebSocketServer({ server, path: '/ws' });
   let socket: WebSocket | undefined;
@@ -251,6 +252,9 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     return [
       { ...item, id: 'turn-item:message:' + m.id, type: m.role + '_message', messageId: m.id, text: m.text,
         ...(m.role === 'user' ? { createdBy: m.createdBy, scheduledTaskId: m.scheduledTaskId, senderThreadId: m.senderThreadId, linkedSender: m.linkedSender, idleCompaction: m.idleCompaction } : {}) },
+      ...(state.shown.get(m.id) ?? []).map(({ id, at, text }) => ({
+        ...item, id, startedAt: at, completedAt: at, updatedAt: at, type: 'dynamic_tool', toolName: 't3-code.send_to_user', output: { sentMessage: text },
+      })),
       ...Array.from({ length: state.work.get(m.id) ?? 0 }, (_, i) => ({ ...item, id: `turn-item:command:${m.id}:${i}`, type: 'command_execution', output: 'ok' })),
     ];
   }).sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))

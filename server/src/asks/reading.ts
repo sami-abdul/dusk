@@ -1,3 +1,4 @@
+import { isShown, sourceMessageId } from '../shown-text.js';
 import {
   asksTwice, BROUGHT_NAMES, LONGEST_BROUGHT, PLAIN_ANSWERS,
   type AnswerEffect, type AskItem, type AskItemKind, type AskReading, type Brought, type Needed, type NeedsOperatorItem, type NextNeeded, type OfferedAnswer, type OfferedDefault,
@@ -344,7 +345,7 @@ class Reader {
   /** What the agent says itself in these sentences, in the message that asks or in a later one. `orDoubtful` as below. */
   private own(numbers: readonly number[], orDoubtful = false): Place[] {
     const { messages, asked } = this.question;
-    return this.places(numbers, (message) => message.by === 'agent' && messages.indexOf(message) >= asked, orDoubtful);
+    return this.places(numbers, (message) => message.by === 'agent' && !isShown(message.id) && messages.indexOf(message) >= asked, orDoubtful);
   }
 
   /**
@@ -511,7 +512,7 @@ class Reader {
   /** When somebody is needed, where the agent or the person says it themselves in a message that counts, by its place among all. */
   private needed({ line, more, ...given }: GivenNeed & { line: number; more: number[] }, counts: (message: SentMessage, at: number) => boolean): Needed | null {
     const { messages } = this.question;
-    const isTheirs = (message: SentMessage) => message.by !== 'other' && counts(message, messages.indexOf(message));
+    const isTheirs = (message: SentMessage) => message.by !== 'other' && !isShown(message.id) && counts(message, messages.indexOf(message));
     const [day] = this.places([line], isTheirs);
     if (!day) return null;
     const places = this.places([line, ...more], isTheirs);
@@ -532,7 +533,7 @@ class Reader {
       const text = links[link - 1];
       const from = text && this.givenBy(text);
       if (!text) return null;
-      return from ? { what, to: this.name(given.to), via, text, messageId: from.id, writtenAt: from.at } : 'hidden';
+      return from ? { what, to: this.name(given.to), via, text, messageId: sourceMessageId(from.id), writtenAt: from.at } : 'hidden';
     }
     const [from, until] = [Math.min(...lines), Math.max(...lines)];
     const [first, last] = [sentences[from - 1], sentences[until - 1]];
@@ -547,7 +548,7 @@ class Reader {
     const to = this.name(given.to, text);
     // The agent's text for somebody that the person has to send is a message, whatever the plan calls it. One that the agent sends is none.
     const isMessage = isToDo && to !== null && first.message.by === 'agent';
-    return { what: !isWords ? what : isMessage ? 'message' : 'text', to, via, text, messageId: first.message.id, writtenAt: first.message.at };
+    return { what: !isWords ? what : isMessage ? 'message' : 'text', to, via, text, messageId: sourceMessageId(first.message.id), writtenAt: first.message.at };
   }
 
   /** A name as the agent or the person has it, also in the text that goes there. It goes out in the person's voice, so it has to be a plain one. */
@@ -581,7 +582,7 @@ const quoted = ({ by }: SentMessage, words: string): string => plainWords(by ===
 /** The words on this line, when the person said them after the message at `place`, or the agent where its word is enough. */
 export function settlingWords({ sentences, messages }: Pick<AskQuestion, 'sentences' | 'messages'>, line: number, place: number, source: 'person' | 'verified' | 'either' = 'either'): SettlingWords | null {
   const { message, span } = sentences[line - 1] ?? {};
-  if (!message || !span || messages.indexOf(message) <= place || !(message.by === 'person' || (message.by === 'agent' && source !== 'person'))) return null;
+  if (!message || !span || isShown(message.id) || messages.indexOf(message) <= place || !(message.by === 'person' || (message.by === 'agent' && source !== 'person'))) return null;
   const { reported, doubtful } = theirParts(message.text);
   if ([...citedParts(message.text), ...passedOn(message.text), ...reported, ...doubtful].some((part) => touches(part, span))) return null;
   if (!message.sent.whole(span, source !== 'either')) return null;
@@ -805,7 +806,7 @@ function once(before: readonly Brought[], after: readonly Brought[]): { before: 
   const [old, now]: (Brought | null)[][] = [[...before], [...after]];
   for (const [i, one] of before.entries()) for (const [j, other] of after.entries()) {
     const [a, b] = [old[i], now[j]];
-    if (!a || !b || one.messageId !== other.messageId || (one.from?.place ?? null) !== (other.from?.place ?? null)) continue;
+    if (!a || !b || one.messageId === null || one.messageId !== other.messageId || (one.from?.place ?? null) !== (other.from?.place ?? null)) continue;
     if (a.to && b.to && loose(a.to).text !== loose(b.to).text) continue;
     const isOld = b.what !== 'message' && (a.to && !b.to ? true : b.to && !a.to ? false : !without(b, a));
     if (isOld) now[j] = without(b, a);

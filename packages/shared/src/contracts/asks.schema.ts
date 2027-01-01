@@ -18,7 +18,7 @@ export const broughtSchema = z.object({
   to: z.string().nullable(),
   via: z.string().nullable(),
   text: z.string(),
-  messageId: z.string(),
+  messageId: z.string().nullable(),
   writtenAt: z.string().nullable(),
   draftId: z.string().nullish(),
   commsId: z.string().nullish(),

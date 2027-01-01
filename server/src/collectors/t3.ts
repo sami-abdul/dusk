@@ -12,6 +12,7 @@ import type { AnswerReader, OpenAsk, PersonsWords, WordsRead } from '../answers/
 import {
   classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, NON_ROOT_THREAD_PREFIXES, threadOwner, type ThreadOrigin,
 } from '../config.js';
+import { shownText } from '../shown-text.js';
 import { cutText, keeping, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
 import { isImplicitReferenceApproval, onlyRests, ownDefault, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
@@ -4070,6 +4071,37 @@ async function dispatchedForReading(config: RuntimeConfig, thread: string, recei
   return matched;
 }
 
+/**
+ * Read just the inline tool results. Older installations have no such column. Any other failure
+ * leaves a gap, so a caller must protect replies whose preceding question might be in that gap.
+ */
+export async function shownInThread(config: RuntimeConfig, threadId: string, recentOnly = false) {
+  const lines: ThreadMessageItem[] = [];
+  let upper = Infinity;
+  for (;;) {
+    const before = Number.isFinite(upper) ? `AND ordinal < ${upper}` : '';
+    const { rows, error, stderr } = await runT3SqlDetailed<{ payload_json: string; ordinal: number }>(config, `
+      SELECT payload_json, ordinal FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ${sqlId(threadId)} AND inline_work_output >= 0 AND inline_work_output = 1
+        AND type = 'dynamic_tool' AND status = 'completed' AND payload_json LIKE '%sentMessage%' ${before}
+      ORDER BY ordinal DESC LIMIT 256`, 256, { noteFailure: false });
+    if (error) {
+      const legacy = isMissingTurnItemsTableError(stderr) || /no such column:\s*inline_work_output\b/i.test(stderr);
+      return { lines, complete: legacy };
+    }
+    for (const row of rows) {
+      try {
+        const line = shownText(JSON.parse(row.payload_json));
+        if (line) lines.push(line);
+      } catch { return { lines, complete: false }; }
+    }
+    if (rows.length < 256) return { lines, complete: true };
+    const ordinal = rows.at(-1)!.ordinal;
+    if (recentOnly || !Number.isSafeInteger(ordinal) || ordinal >= upper || lines.length >= 32_000) return { lines, complete: false };
+    upper = ordinal;
+  }
+}
+
 /** Page back to the ask, including the middle of a long run of scheduled checks. */
 export async function messagesForReading(config: RuntimeConfig, threadId: string, askId: string, recent: number, receipts: DispatchedReplyRecord[] = []) {
   if (!isValidThreadId(threadId) || !isMessageId(askId) || !Number.isSafeInteger(recent) || recent <= 0) return null;
@@ -4101,32 +4133,40 @@ export async function messagesForReading(config: RuntimeConfig, threadId: string
   const cli = sent.filter(({ at }) => at < messages[0]?.createdAt).slice(-3).map((r) => sqlId(r.messageId!));
   const person = `role = 'user' AND ${NOT_AUTOMATED} AND (json_extract(payload_json, '$.createdBy') = 'user'
     ${cli.length ? `OR message_id IN (${cli.join(',')})` : ''})`;
+  const shown = await shownInThread(config, threadId, true);
   const earlier = new Map<string, string[]>();
   const unknownPrevious = new Set<string>();
+  if (!shown.complete) for (const line of messages) if (line.role === 'user') unknownPrevious.add(line.id);
   // Only the first replies can depend on a request outside the page.
   const replies = messages.filter((m) => m.role === 'user' && !m.byProgram && (m.createdBy === 'user' || m.sentByOperator) && isMessageId(m.id)).slice(0, 3).map(({ id }) => sqlId(id));
   if (replies.length) {
-    const history = await runT3Sql<{ message_id: string; text: string | null }>(config, `SELECT message_id,
-        CASE WHEN role = 'assistant' THEN COALESCE(json_extract(payload_json, '$.text'), '') END AS text
-      FROM orchestration_v2_projection_messages WHERE thread_id = ${thread}
-        AND (role = 'assistant' OR message_id IN (${replies.join(',')}))
-        AND created_at >= COALESCE((SELECT created_at FROM orchestration_v2_projection_messages
+    const history = await runT3Sql<{ message_id: string; text: string | null; since: string }>(config, `WITH boundary AS (
+      SELECT COALESCE((SELECT created_at FROM orchestration_v2_projection_messages
           WHERE thread_id = ${thread} AND ${person} AND created_at < (SELECT created_at FROM orchestration_v2_projection_messages
             WHERE thread_id = ${thread} AND message_id = ${replies[0]})
-          ORDER BY created_at DESC, message_id DESC LIMIT 1 OFFSET 2), '')
+          ORDER BY created_at DESC, message_id DESC LIMIT 1 OFFSET 2), '') AS since)
+      SELECT message_id, since, CASE WHEN role = 'assistant' THEN COALESCE(json_extract(payload_json, '$.text'), '') END AS text
+      FROM orchestration_v2_projection_messages, boundary WHERE thread_id = ${thread}
+        AND (role = 'assistant' OR message_id IN (${replies.join(',')})) AND created_at >= since
         AND created_at <= (SELECT created_at FROM orchestration_v2_projection_messages
           WHERE thread_id = ${thread} AND message_id = ${replies.at(-1)})
-      ORDER BY created_at DESC, message_id DESC LIMIT 256`, 256, ['message_id', 'text']);
+      ORDER BY created_at DESC, message_id DESC LIMIT 256`, 256, ['message_id', 'text', 'since']);
     let before: string[] | undefined;
     for (const { message_id, text } of history.rows) {
       if (text == null) earlier.set(message_id, before = []);
       else before?.push(text);
     }
+    // Only steps before the page need carrying forward. Those on it count at their own place.
+    const since = history.rows[0]?.since;
+    const first = messages[0]?.writtenAt ?? messages[0]?.createdAt;
+    if (since !== undefined && before) {
+      for (const line of shown.lines) if (line.createdAt >= since && line.createdAt < first) before.push(line.text);
+    }
     for (const { id } of messages) {
       if (replies.includes(sqlId(id)) && (!earlier.has(id) || (history.rows.length === 256 && earlier.get(id) === before))) unknownPrevious.add(id);
     }
   }
-  return { messages, activeRun, partial, earlier, unknownPrevious };
+  return { messages, activeRun, partial, earlier, unknownPrevious, shown: shown.lines };
 }
 
 /** Those of these messages that the timeline of a thread shows, however old they are. Null when that cannot be read. */

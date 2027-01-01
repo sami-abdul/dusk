@@ -437,6 +437,7 @@ export const followed = projection.extend({
  * forked begins with the entries of the thread before it, and in each the entries are numbered in order.
  */
 const entry = z.object({ item: z.object({
+  id: z.string().optional(), toolName: z.string().nullish(), output: z.unknown().optional(),
   threadId, ordinal: z.number(), type: z.string(), status: z.string().nullish(), messageId: threadId.nullish(), runId: z.string().nullish(),
   createdBy: z.string().nullish(), text: spoken.nullish(),
   scheduledTaskId: z.string().nullish(), senderThreadId: z.string().nullish(), linkedSender: z.unknown().optional(), idleCompaction: z.unknown().optional(),

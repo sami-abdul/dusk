@@ -74,8 +74,8 @@ export interface Brought {
   via: string | null;
   /** The newest one that counts. One that the agent replaced later is not here. */
   text: string;
-  /** The message of T3 it stands in, and when that was written. */
-  messageId: string;
+  /** The T3 message, or null for text shown in a tool step. */
+  messageId: string | null;
   writtenAt: string | null;
   /** The draft in Comms that holds this very text, once somebody made one. Found by code. */
   draftId?: string | null;
