@@ -7,6 +7,12 @@ import { AuthError, BASE_SCOPES, HostError, authSession, descriptor, ticket, typ
 
 export { directTarget, safeLookup, target, type Target } from './address.js';
 
+/** T3 can send several messages together. Each client validates them in order as it reads them. */
+export function rpcMessages(text: string): unknown[] {
+  const data: unknown = JSON.parse(text);
+  return Array.isArray(data) ? data : [data];
+}
+
 export async function requestJson(
   to: Target, path: string, signal: AbortSignal,
   options: { method?: string; headers?: Record<string, string>; body?: URLSearchParams | object; maxBytes?: number } = {},
