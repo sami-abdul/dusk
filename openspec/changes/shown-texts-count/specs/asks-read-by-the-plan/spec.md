@@ -14,3 +14,14 @@ The plan SHALL read successful texts shown through T3 in time order on either ma
 - **WHEN** an agent asks for a key in a shown text
 - **THEN** the same replies stay private as after an ordinary request for a key
 - **AND** uncertain history gets the same protection as any other unknown history
+
+#### Scenario: A background check reads the end of a thread
+
+- **WHEN** the plan checks whether the last agent message asks for something
+- **THEN** the check protects replies after a shown request for access and replies whose history it cannot verify
+- **AND** a later shown text leaves the last message in place
+
+#### Scenario: A run was undone
+
+- **WHEN** T3 rolls back a run but still holds its completed steps
+- **THEN** the plan ignores every text shown by that run

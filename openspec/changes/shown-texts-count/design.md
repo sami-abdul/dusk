@@ -8,8 +8,8 @@ Give the plan the text under the existing limits. Never treat the step as a card
 
 ## Decisions
 
-Read completed results with T3's name, error and length checks. Use private lookup keys for steps and keep them out of message links. Read local inline outputs separately so older databases still work. Over a link, ask once for the newest part with a short timeout. Use deferred work only on the plan's reads.
+Read completed results with T3's name, error and length checks. Use private lookup keys for steps and keep them out of message links. Read local inline outputs separately so older databases still work. Over a link, ask once for the newest part with a five-second timeout after the conversation queue releases the messages. Background checks use the same rules and leave the last message in place. A look requests deferred work for the newest four parts, then uses the conversation view with the same cursor.
 
 ## Risks / Trade-offs
 
-A missing part leaves the preceding question uncertain. Apply the existing privacy rule for unknown history. On a rig with 3,000 messages and 2,997 commands, deferred work took 4 parts, 5,118,908 bytes and a median 353 ms over three reads. The conversation view took 7 parts, 5,132,975 bytes and 287 ms.
+A missing part leaves the preceding question uncertain. Apply the existing privacy rule for unknown history. A rig thread had 600 runs, 3,000 messages and 12,000 commands. Each command returned 1,500 characters. All three views returned the same 3,000 messages exactly once in 17 parts. The conversation view needed 5,864,472 bytes and a median 350 ms of server CPU time. Deferred work needed 21,838,291 bytes and 950 ms. Switching to messages after four parts needed 8,990,457 bytes and 500 ms.

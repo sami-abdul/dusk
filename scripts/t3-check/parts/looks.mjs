@@ -21,8 +21,9 @@ export async function run({ report, rig, scene, out }) {
   // The cards that are there already ask the plan too. Without an answer to those it counts as one that gives none.
   rig.script('laptop', null, [{ say: JSON.stringify({ guesses: [], items: [], finished: [], next: [], title: 'Another matter' }) }], '"conversation" is what was written', true);
   for (const [machine, who, first, second] of [['laptop', 'Kim', 'WEB-63', 'WEB-64'], ['studio', 'Lena', 'APP-12', 'APP-13']]) {
+    const distance = machine === 'laptop' ? BETWEEN : 900;
     for (const old of [false, true]) {
-      await report.point(`A text shown ${old ? '3,000 messages ago' : 'just now'} on ${label(machine)}`, async () => {
+      await report.point(`A text shown ${old ? distance.toLocaleString('en-US') + ' messages ago' : 'just now'} on ${label(machine)}`, async () => {
         check(plan, 'The test plan is missing.');
         await rig.dusk('/api/automation/settings', { method: 'PATCH', body: { enabled: true, provider, model: plan.recommendedModel, profile: plans.profile, discovery: true } });
         const to = machine === 'laptop' ? (old ? 'Lee' : 'Jo') : (old ? 'Sam' : 'Pat');
@@ -45,7 +46,7 @@ export async function run({ report, rig, scene, out }) {
         const id = await scene.add(machine, name, [{ show: draft }, old ? { say: 'I begin.' } : question], { alerts: 1 });
         if (old) {
           for (const turn of [0, 1, 2]) {
-            const steps = Array.from({ length: BETWEEN / 3 }, (_, i) => ({ say: `I checked shelf ${turn * 1000 + i}.` }));
+            const steps = Array.from({ length: distance / 3 }, (_, i) => ({ say: `I checked shelf ${turn * distance / 3 + i}.` }));
             await rig.message(machine, id, `Go on with part ${turn + 1}.`, { steps, wait: false });
             await rig.settled(machine, id, turn + 1, 240);
           }

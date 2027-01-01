@@ -141,7 +141,7 @@ import {
   normalizeRuntimeQuestions,
 } from './collectors/t3-runtime-requests.js';
 import { hasMaskedLink, matchesCleanedMaskedText, restoreTimelineLinks, stripMaskedMarkdownLinks } from './collectors/t3-sign-in-links.js';
-import { inOrder } from './t3-host/conversation.js';
+import { inOrder, withSteps } from './t3-host/conversation.js';
 import { isShown } from './shown-text.js';
 import { unsortable } from './collectors/signed-in-trackers.js';
 import { draftNames, hasWords, type DraftCheck } from './collectors/thread-drafts.js';
@@ -5427,7 +5427,7 @@ export async function createApp(opts?: {
     if (isCut) messages.pop();
     // A shown text can give context, but never decides which message is newest or still being written.
     const written = asWritten(messages, askMessageId);
-    if (page.messages.length >= MOST_TO_READ || linkedPage?.more) {
+    if (local && page.messages.length >= MOST_TO_READ) {
       for (const message of written) {
         if (message.role === 'assistant' && !unknownPrevious.has(message.id) && message !== asked) break;
         unknownPrevious.add(message.id);
@@ -5435,18 +5435,10 @@ export async function createApp(opts?: {
     }
     const shown = local?.shown ?? linkedPage?.shown ?? [];
     const first = written[0]?.writtenAt ?? written[0]?.createdAt;
-    const steps = shown.filter((one) => !local || page.messages.length < MOST_TO_READ || one.createdAt >= first).sort(inOrder);
-    // Preserve the order of queued replies that asWritten put before the ask.
-    let next = 0;
-    const context = written.flatMap((message) => {
-      const start = next;
-      while (next < steps.length && steps[next].createdAt <= (message.writtenAt ?? message.createdAt)) next++;
-      return [...steps.slice(start, next), message];
-    });
-    context.push(...steps.slice(next));
+    const context = withSteps(written, shown.filter((one) => !local || page.messages.length < MOST_TO_READ || one.createdAt >= first));
     return {
       messages: context.map(({ id, runId, role, createdBy, byProgram, sentByOperator, text, createdAt, writtenAt }): ThreadMessage => ({
-        id, runId, unknownPrevious: unknownPrevious.has(id), askedForSecret: asksForAccessBefore(isShown(id) ? [text] : local?.earlier.get(id) ?? []),
+        id, runId, unknownPrevious: unknownPrevious.has(id), askedForSecret: asksForAccessBefore(isShown(id) ? [text] : page.earlier.get(id) ?? []),
         by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other',
         // What a reply is about is none of the person's words.
         text: role === 'user' ? withoutReplyContext(text) : text,

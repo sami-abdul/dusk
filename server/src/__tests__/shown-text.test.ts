@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { askQuestion } from '../asks/question.js';
-import { readAnswer, settlingWords } from '../asks/reading.js';
+import { readAnswer, settlingWords, withLooked } from '../asks/reading.js';
 import { messagesForReading, shownInThread } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
 import { linkedThread } from '../look/linked-thread.js';
@@ -77,7 +77,7 @@ it('keeps the pane unchanged and marks missing history when the extra linked rea
   const thread = new Conversation({ newest: async () => ({ messages, runs: [], runtimeRequests: [] }), part });
   expect(partLines(parts).map(({ id }) => id)).toEqual(messages.map(({ id }) => id));
   const read = await thread.forReading(4, 'ask');
-  expect(part.mock.calls.filter((args) => args[2])).toEqual([[null, 700, true]]);
+  expect(part.mock.calls.filter((args) => args[2])).toEqual([[null, 5_000, true]]);
   expect(read.unknownPrevious.has('reply-6')).toBe(true);
   expect(read.messages.at(-1)?.id).toBe('ask');
   expect(read.shown).toEqual([]);
@@ -122,4 +122,141 @@ it('lets the plan bring a shown draft but never cite it as an ask or a settlemen
   const read = readAnswer(answer, question);
   expect(read).toMatchObject({ askedIn: ['ask'], items: [{ reading: { brings: [{ messageId: null, text: draft }] } }] });
   expect(settlingWords(question, 2, 0)).toBeNull();
+  expect(question.prompt.indexOf('texts marked "shown"')).toBeGreaterThan(0);
+  expect(question.prompt.indexOf('texts marked "shown"')).toBeLessThan(question.prompt.indexOf('All that follows'));
+  if ('wrong' in read) throw Error(read.wrong);
+  const card = read.items[0];
+  card.reading!.missing = { what: 'message', to: 'Lee', says: 'Give me the draft.' };
+  const bring = (minute: number) => withLooked(card, { is: 'found', finished: true, pieces: [
+    { what: 'message', by: 'agent', messageId: null, text: draft, at: at(minute), who: null, from: null },
+  ] }).reading!.brings;
+  expect(bring(1)).toHaveLength(1);
+  expect(bring(2)).toHaveLength(2);
+});
+
+it('lets the pane read while the plan waits for the extra part', async () => {
+  const pending = Promise.withResolvers<typeof parts>();
+  const started = Promise.withResolvers<void>();
+  const thread = new Conversation({
+    newest: async () => ({ messages, runs: [], runtimeRequests: [] }),
+    part: async (_cursor, _ms, shown) => {
+      if (!shown) return parts;
+      started.resolve();
+      return pending.promise;
+    },
+  });
+  const read = thread.forReading(4, 'ask');
+  await started.promise;
+  try {
+    expect((await thread.page(4)).messages.at(-1)?.id).toBe('ask');
+  } finally {
+    pending.resolve(parts);
+  }
+  expect((await read).shown).toHaveLength(2);
+});
+
+it('uses the start of the linked part to judge a later page, even with more history before it', async () => {
+  const thread = new Conversation({
+    newest: async () => ({ messages, runs: [], runtimeRequests: [] }),
+    part: async () => ({ ...parts, cursor: 'earlier' }),
+  });
+  const read = await thread.forReading(2, 'ask');
+  expect(read.messages.map((line) => line.id)).toEqual(['reply-6', 'ask']);
+  expect(read.unknownPrevious.size).toBe(0);
+  expect(read.shown).toEqual([]);
+  const older = await thread.forReading(3, 'ask');
+  expect(older.shown.map((line) => line.text)).toContain(access);
+  expect(older.unknownPrevious.size).toBe(0);
+});
+
+it('marks only replies missing from a linked part or before the first agent words in it', async () => {
+  const thread = new Conversation({
+    newest: async () => ({ messages, runs: [], runtimeRequests: [] }),
+    part: async () => ({ cursor: 'earlier', entries: [...parts.entries.slice(2, 6), step(draft, 4.5)] }),
+  });
+  expect([...(await thread.forReading(5, 'ask')).unknownPrevious]).toEqual(['reply-3', 'reply-4']);
+});
+
+it('dates a local gap at the first omitted step and lets later replies through', async () => {
+  const local = localShop();
+  const insert = (n: number) => {
+    const line = step(draft, 2 + n / 1000);
+    return `('${line.id}', 'shop', NULL, ${n + 2}, 'dynamic_tool', 'completed', '${line.updatedAt}', '${JSON.stringify(line)}', 1)`;
+  };
+  const config = { ...loadConfig(), ...local.config };
+  local.change('INSERT INTO orchestration_v2_projection_turn_items VALUES ' + Array.from({ length: 254 }, (_, i) => insert(i + 1)).join(','));
+  expect((await shownInThread(config, 'shop', true)).complete).toBe(true);
+  local.change('INSERT INTO orchestration_v2_projection_turn_items VALUES ' + insert(255));
+  expect((await shownInThread(config, 'shop')).lines).toHaveLength(257);
+  const read = await messagesForReading(config, 'shop', 'ask', 5);
+  expect([...read!.unknownPrevious]).toEqual(['reply-3', 'reply-4', 'reply-5']);
+  expect([...(await messagesForReading(config, 'shop', 'ask', 3))!.unknownPrevious]).toEqual(['reply-5']);
+  expect((await messagesForReading(config, 'shop', 'ask', 2))!.unknownPrevious.size).toBe(0);
+});
+
+it('skips undone drafts, unrelated results and failed tool calls without spending the local limit', async () => {
+  const local = localShop();
+  local.change(`
+    UPDATE orchestration_v2_projection_runs SET status = 'rolled_back' WHERE run_id = 'start-run';
+    UPDATE orchestration_v2_projection_turn_items SET run_id = 'start-run' WHERE turn_item_id = 'step-1';
+    WITH RECURSIVE copies(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM copies WHERE n < 260)
+    INSERT INTO orchestration_v2_projection_turn_items
+      SELECT 'fake-' || n, 'shop', NULL, n + 2, 'dynamic_tool', 'completed', '${at(3)}',
+        json_set('${JSON.stringify(step(draft, 3))}', '$.toolName', 'mcp__unrelated__send_to_user'), 1 FROM copies;
+    INSERT INTO orchestration_v2_projection_turn_items VALUES
+      ('file', 'shop', NULL, 263, 'dynamic_tool', 'completed', '${at(4)}',
+        json_set('${JSON.stringify(step(draft, 4))}', '$.toolName', 'read_file'), 1),
+      ('long', 'shop', NULL, 264, 'dynamic_tool', 'completed', '${at(5)}',
+        json_set('${JSON.stringify(step(draft, 5))}', '$.toolName', 'execute', '$.output.other', printf('%050000d', 1)), 1);
+  `);
+  for (const recent of [true, false]) {
+    const result = await shownInThread({ ...loadConfig(), ...local.config }, 'shop', recent);
+    expect(result.complete).toBe(true);
+    expect(result.lines.map((line) => line.text)).toEqual([access]);
+  }
+});
+
+it.each(['shown', 'unavailable', 'first'])('protects replies in a background ending check when the step is %s', async (mode) => {
+  const remote = await anotherMachine();
+  const ending = 'Only the account owner can lift the lock.';
+  remote.hold(listed('shop', 'Shop', { updatedAt: at(7), latestRunCompletedAt: at(7), latestRunStartedAt: at(6),
+    latestUserAuthoredMessageAt: at(6) }), [
+    ...(mode === 'first' ? [] : [said('opening', 'assistant', 'Checking the shop.', 0)]),
+    said('start', 'user', 'Please check the shop.', 1),
+    ...messages.slice(1, -1), said('end', 'assistant', ending, 7),
+  ]);
+  remote.state.shown.set('start', [{ id: 'before', at: at(2), text: mode === 'first' ? draft : access }]);
+  remote.state.shown.set('end', [{ id: 'after', at: at(8), text: 'Later text.' }]);
+  if (mode === 'unavailable') remote.state.failParts = 1;
+  const readEnding = vi.fn(async (_prompt: string) => ({ data: { quote: '' }, by: 'Test plan' }));
+  await dusk(remote, database(), {}, undefined, { readEnding });
+  await vi.waitFor(() => expect(readEnding).toHaveBeenCalledOnce(), { timeout: 5000 });
+  const prompt = readEnding.mock.calls[0][0];
+  expect(prompt).toContain(ending);
+  expect(prompt).not.toContain('Later text.');
+  expect(prompt).not.toMatch(/cedar and clover [345]/);
+  if (mode === 'shown') {
+    expect(prompt).toContain(access);
+    expect(prompt).toContain('cedar and clover 6');
+  } else expect(prompt).not.toContain('cedar and clover 6');
+  expect(remote.state.talk.filter((kind) => kind === 'bounded')).toHaveLength(1);
+});
+
+it('keeps a short choice when the linked part covers more than the full card page', async () => {
+  const remote = await anotherMachine();
+  const notes = Array.from({ length: 28 }, (_, i) => said('note-' + i, 'assistant', 'Checking the shelves.', i));
+  remote.state.window = 26;
+  remote.hold(listed('shop', 'Shop', { updatedAt: at(51), latestRunCompletedAt: at(51), latestUserMessageAt: at(51) }), [
+    ...notes, said('first', 'user', 'Please go on.', 28),
+    ...Array.from({ length: 21 }, (_, i) => said('check-' + i, 'assistant', 'Checking the lights.', 29 + i)),
+    said('ask', 'assistant', NEEDS('Choose a shelf for the lamps.'), 50), said('choice', 'user', 'B2', 51),
+  ]);
+  const app = await dusk(remote, database());
+  await app.shows('Shop');
+  const page = await app.environments.conversation('@studio/shop').forReading(24, 'ask');
+  expect(page.messages[0].id).toBe('first');
+  expect(page.unknownPrevious.size).toBe(0);
+  expect(askQuestion(page.messages.map((m) => ({
+    by: m.role === 'assistant' ? 'agent' : 'person', id: m.id, text: m.text, at: m.createdAt, unknownPrevious: page.unknownPrevious.has(m.id),
+  })), 'ask')!.prompt).toContain('B2');
 });

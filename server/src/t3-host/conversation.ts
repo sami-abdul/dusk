@@ -119,6 +119,44 @@ export function partLines({ entries }: ThreadPart): ThreadMessageItem[] {
   });
 }
 
+/** One extra part per reading or ending check. It never changes the conversation cache. */
+export async function readingSteps(reader: ThreadReader, messages: ThreadMessageItem[]) {
+  const part = await reader.part(null, 5_000, true).catch(() => null);
+  const lines = part ? partLines(part).sort(inOrder) : [];
+  const steps = part?.entries.flatMap((entry) => shownText(entry) ?? []) ?? [];
+  const firstAgent = [...lines.filter((line) => line.role === 'assistant'), ...steps].sort(inOrder)[0];
+  const present = new Set(lines.map((line) => line.id));
+  const unknownPrevious = new Set<string>();
+  for (const line of messages) {
+    if (line.role !== 'user') continue;
+    const at = line.writtenAt ?? line.createdAt;
+    if (!present.has(line.id) || (part?.cursor !== null && (!firstAgent || at < firstAgent.createdAt))) unknownPrevious.add(line.id);
+  }
+  // A question before the page can still protect a reply on it until the person has answered three times.
+  const first = messages[0]?.writtenAt ?? messages[0]?.createdAt;
+  const since = lines.filter((line) => line.createdAt < first && line.role === 'user' && line.createdBy === 'user' &&
+    !line.byProgram && line.deliveryState !== 'queued').at(-3)?.createdAt ?? '';
+  const shown = steps.filter((line) => line.createdAt >= since);
+  const earlier = new Map<string, string[]>();
+  const reply = messages.find((line) => line.role === 'user');
+  if (reply) earlier.set(reply.id, lines.filter((line) => line.role === 'assistant' && line.createdAt >= since &&
+    line.createdAt < first).map((line) => line.text));
+  return { shown, unknownPrevious, earlier };
+}
+
+/** Keep the order of the messages, including any queued replies placed before the ask. */
+export function withSteps(messages: ThreadMessageItem[], shown: ThreadMessageItem[], keepTrailing = true) {
+  const steps = [...shown].sort(inOrder);
+  let next = 0;
+  const context = messages.flatMap((message) => {
+    const start = next;
+    while (next < steps.length && steps[next].createdAt <= (message.writtenAt ?? message.createdAt)) next++;
+    return [...steps.slice(start, next), message];
+  });
+  if (keepTrailing) context.push(...steps.slice(next));
+  return context;
+}
+
 /** The run that works now. While it waits for an answer of the person, none does. */
 function workingRun({ runs, runtimeRequests }: Projection, before: ActiveRunInfo | null): ActiveRunInfo | null {
   if (runtimeRequests.some((request) => request.status === 'pending')) return null;
@@ -222,8 +260,8 @@ export class Conversation {
    * waiting notes cannot push an unfinished assistant line out of the window, and names user messages
    * that came only from older parts whose true written time T3 did not give.
    */
-  forReading(limit: number, askId?: string): Promise<ConversationPage & { unknownWritten: ReadonlySet<string>; shown: ThreadMessageItem[]; unknownPrevious: Set<string> }> {
-    return this.next(async (asked) => {
+  async forReading(limit: number, askId?: string) {
+    const page = await this.next(async (asked) => {
       await this.readNewest(asked);
       const writtenPlace = (line: ThreadMessageItem): Place => ({ createdAt: line.writtenAt ?? line.createdAt, id: line.id });
       const there = () => this.lines
@@ -243,23 +281,7 @@ export class Conversation {
       const unknownWritten = new Set(
         chosen.filter((line) => line.role === 'user' && !this.knownWritten.has(line.id)).map((line) => line.id)
       );
-      // Keep this read out of the conversation cache. The pane never asks for, or displays, steps.
-      const part = await this.reader.part(null, 700, true).catch(() => null);
-      const shown = part?.entries.flatMap((entry) => shownText(entry) ?? []) ?? [];
-      const unknownPrevious = new Set<string>();
-      if (part?.cursor !== null) {
-        // The three replies after the gap can still answer a question in the missing part.
-        const present = new Set(part?.entries.map((entry) => entry.messageId));
-        let replies = 0;
-        for (const line of chosen) {
-          if (!present.has(line.id)) replies = 0;
-          if (line.role !== 'user') continue;
-          if (replies < 3) unknownPrevious.add(line.id);
-          if (present.has(line.id) && !line.byProgram && line.createdBy === 'user') replies++;
-        }
-      }
       return {
-        shown, unknownPrevious,
         messages: chosen.map((line) => {
           const text = readableText(line.text);
           return { ...line, text, truncated: text !== line.text };
@@ -269,6 +291,8 @@ export class Conversation {
         ...(more && { more }),
       };
     });
+    // A slow read of steps must never hold up the open conversation.
+    return { ...page, ...await readingSteps(this.reader, page.messages) };
   }
 
   /** One message with its whole text as T3 has it now, or null when the thread has none with this ID. */

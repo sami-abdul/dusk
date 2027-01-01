@@ -806,7 +806,8 @@ function once(before: readonly Brought[], after: readonly Brought[]): { before: 
   const [old, now]: (Brought | null)[][] = [[...before], [...after]];
   for (const [i, one] of before.entries()) for (const [j, other] of after.entries()) {
     const [a, b] = [old[i], now[j]];
-    if (!a || !b || one.messageId === null || one.messageId !== other.messageId || (one.from?.place ?? null) !== (other.from?.place ?? null)) continue;
+    if (!a || !b || one.messageId !== other.messageId || (one.from?.place ?? null) !== (other.from?.place ?? null)) continue;
+    if (one.messageId === null && (!one.writtenAt || one.writtenAt !== other.writtenAt)) continue;
     if (a.to && b.to && loose(a.to).text !== loose(b.to).text) continue;
     const isOld = b.what !== 'message' && (a.to && !b.to ? true : b.to && !a.to ? false : !without(b, a));
     if (isOld) now[j] = without(b, a);

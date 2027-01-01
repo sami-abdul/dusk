@@ -163,7 +163,9 @@ export class LinkedThreads {
       if (back.cursor !== null) {
         if (back.cursor === undefined && !back.previous) back.counter = thread.counter?.();
         const cursor = back.cursor ?? null;
-        const part = await pace.request((ms) => thread.part(cursor, ms, true));
+        // Every deferred part also carries commands. After four, ask for messages alone.
+        const withShown = back.cursors.size < 4;
+        const part = await pace.request((ms) => thread.part(cursor, ms, withShown));
         signal.throwIfAborted();
         back.add(part);
         // An agent can write while a long conversation is on the way. Refresh once, even if it keeps writing.
