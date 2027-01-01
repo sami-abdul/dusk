@@ -1,16 +1,16 @@
 ## Why
 
-A tidying question can contain messages from other people. Claude Code can send usage figures and error reports during the run. Dusk needs neither to tidy the inbox.
+A tidying question can contain messages from other people. Claude Code can send Anthropic usage figures and error reports during the run. Dusk needs neither to tidy the inbox.
 
 ## What Changes
 
-Turn off both reports for each Claude Code process that Dusk starts for tidying. Leave the person's own Claude Code settings alone.
+Turn off usage and error reporting to Anthropic for each Claude Code process that Dusk starts for tidying. Leave the person's own Claude Code settings alone.
 
 ## Capabilities
 
 ### Modified Capabilities
 
-- `background-tidying` turns off reporting during Claude Code runs.
+- `background-tidying` turns off reporting to Anthropic during Claude Code runs.
 
 ## Impact
 

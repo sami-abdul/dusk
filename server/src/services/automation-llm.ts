@@ -85,7 +85,7 @@ const CLAUDE_ANSWER_ONLY = [
 ];
 /**
  * The same for what only a variable switches off. A version that does not know one passes over it.
- * Tidying questions can contain other people's messages, so turn off usage figures and error reports.
+ * Tidying questions can contain other people's messages, so turn off usage and error reporting to Anthropic.
  */
 const CLAUDE_ANSWER_ONLY_ENV = {
   ENABLE_CLAUDEAI_MCP_SERVERS: 'false', CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
