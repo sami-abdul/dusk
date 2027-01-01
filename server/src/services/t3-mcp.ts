@@ -7,7 +7,7 @@ import { askerStillIn, SIGNED_OUT } from '../access/asker.js';
 import { t3CliBaseArgs, t3CliProblem } from '../adapters/t3-cli.js';
 import { t3Runtime } from '../adapters/t3-install.js';
 import { isExecutableFile, t3ProfileProblem } from '../config.js';
-import { descriptor, environmentId } from '../t3-host/types.js';
+import { environmentId } from '../t3-host/types.js';
 import { clientName } from '../this-computer.js';
 
 const execFileAsync = promisify(execFile);
@@ -32,7 +32,7 @@ export interface T3McpAuthSession {
   expiresAtMs?: number | null;
 }
 
-type McpConfig = Pick<RuntimeConfig, 't3CliBin' | 't3DataDir'> & Partial<Pick<RuntimeConfig, 't3EnvironmentId' | 't3BoundEnvironmentId'>>;
+type McpConfig = Pick<RuntimeConfig, 't3CliBin' | 't3DataDir' | 't3BoundEnvironmentId'>;
 
 export interface T3McpTransport {
   verifyEndpoint?(config: McpConfig, url: string, timeoutMs: number): Promise<void>;
@@ -145,7 +145,8 @@ function localOrigin(config: McpConfig): string | null | undefined {
 }
 
 export function createDefaultT3McpTransport(): T3McpTransport {
-  let direct = false;
+  // A later discovery must not turn off the check for an earlier call still waiting for its token.
+  const localUrls = new Set<string>();
   let plainEndpoint = false;
   return {
     // Older CLIs return a bare URL for local sessions. Negotiate credentials
@@ -161,9 +162,10 @@ export function createDefaultT3McpTransport(): T3McpTransport {
         const installed = bin.includes(path.sep) ? isExecutableFile(bin)
           : process.env.PATH?.split(path.delimiter).some(dir => isExecutableFile(path.join(dir, bin)));
         if (!origin || !installed) return null;
-        direct = true;
+        const url = origin + '/mcp';
+        localUrls.add(url);
         plainEndpoint = true;
-        return origin + '/mcp';
+        return url;
       };
       const here = localOrigin(config);
       if (here !== undefined) return useLocal(here);
@@ -175,7 +177,6 @@ export function createDefaultT3McpTransport(): T3McpTransport {
           // T3 can start while the command is running and print a relay for a local server.
           const started = localOrigin(config);
           if (started !== undefined) return useLocal(started);
-          direct = false;
           const trimmed = stdout.trim();
           const plain = isSafeMcpUrl(trimmed.split(/\r?\n/)[0]);
           if (plain) {
@@ -197,20 +198,18 @@ export function createDefaultT3McpTransport(): T3McpTransport {
     // A cached port can belong to another program, even between a 401 and issuing a token.
     async verifyEndpoint(config, url, timeoutMs) {
       const origin = localOrigin(config);
+      const direct = localUrls.has(url);
       if (!direct && origin === undefined) return;
       if (!direct || !origin || !config.t3DataDir || url !== origin + '/mcp' || t3ProfileProblem(config)) {
         throw new Error('The local T3 endpoint changed.');
       }
       const id = environmentId.parse(readFileSync(path.join(config.t3DataDir, 'environment-id'), 'utf8').trim());
-      if (config.t3EnvironmentId && config.t3EnvironmentId !== 'local' && config.t3EnvironmentId !== id) {
-        throw new Error('The local T3 identity changed.');
-      }
       const response = await fetch(origin + '/.well-known/t3/environment', {
         headers: { Accept: 'application/json', 'x-t3-orchestration-protocol': '2' },
         redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
       });
       const body = await readRpcBody(response);
-      if (response.status !== 200 || descriptor.parse(JSON.parse(body)).environmentId !== id) {
+      if (response.status !== 200 || environmentId.parse(JSON.parse(body)?.environmentId) !== id) {
         throw new Error('The local T3 identity changed.');
       }
     },

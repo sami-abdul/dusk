@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { answerFor, SIGNED_OUT } from '../access/asker.js';
-import { T3McpClient } from '../services/t3-mcp.js';
+import { createDefaultT3McpTransport, T3McpClient } from '../services/t3-mcp.js';
 
 const relay = 'https://relay.example.test/mcp';
 const servers: Server[] = [];
@@ -19,7 +19,7 @@ function write(origin?: string, pid = 123) {
   fs.writeFileSync(runtime, JSON.stringify({ origin, pid, startedAt: String(pid), connectTunnel: { pid, hostname: 'relay.example.test' } }));
 }
 
-async function listener(host = '127.0.0.1') {
+async function listener(host = '127.0.0.1', details: object = { platform: {}, label: 'Shop' }) {
   const calls: string[] = [];
   const auth: (string | undefined)[] = [];
   const listener = { environmentId: 'shop', calls, auth, url: '', probes: 0, delay: 0, challenged: () => {}, checked: () => {}, lose: false };
@@ -28,7 +28,7 @@ async function listener(host = '127.0.0.1') {
       if (++listener.probes === 1 && listener.delay) await new Promise(resolve => setTimeout(resolve, listener.delay));
       listener.checked();
       expect(req.headers.authorization).toBeUndefined();
-      res.end(JSON.stringify({ environmentId: listener.environmentId, platform: {}, label: 'Shop' }));
+      res.end(JSON.stringify({ environmentId: listener.environmentId, ...details }));
       return;
     }
     auth.push(req.headers.authorization);
@@ -286,12 +286,66 @@ it.each(['http://localhost:80', 'http://[::1]:800'])('uses the local origin %s o
   expect(commands()).toEqual([]);
 });
 
-it.each(['incomplete', 'too large'])('refuses an identity response that is %s even with the right ID', async problem => {
+it.each([
+  ['the ID alone', {}],
+  ['a long name', { label: 'Shop'.repeat(30), platform: {} }],
+  ['a later protocol', { label: 'Shop', platform: {}, orchestrationProtocolVersion: 3 }],
+] as const)('recognises this T3 with %s', async (_case, details) => {
+  const here = await listener('127.0.0.1', details);
+  write(here.url);
+  expect((await plans()).ok).toBe(true);
+  expect(here.calls).toEqual(['orchestrator_capabilities']);
+  expect(remote).toEqual([]);
+});
+
+it.each(['missing', 'malformed', 'too large'])('refuses a %s identity response', async problem => {
   write('http://127.0.0.1:3773');
-  const info = problem === 'incomplete' ? { environmentId: 'shop' }
-    : { environmentId: 'shop', label: 'Shop', platform: {}, padding: 'x'.repeat(4 * 1024 * 1024) };
+  const info = problem === 'missing' ? {} : problem === 'malformed' ? { environmentId: 'not an ID' }
+    : { environmentId: 'shop', padding: 'x'.repeat(4 * 1024 * 1024) };
   const request = vi.mocked(fetch).mockResolvedValue(Response.json(info));
   expect(await plans()).toMatchObject({ ok: false, unavailable: true });
   expect(request).toHaveBeenCalledTimes(1);
   expect(commands()).toEqual([]);
+});
+
+it('follows a new ID written in an unbound folder after startup', async () => {
+  const here = await listener();
+  const config = { t3DataDir: directory, t3CliBin: cli, t3EnvironmentId: here.environmentId };
+  client = new T3McpClient(config);
+  write(here.url);
+  expect((await plans()).ok).toBe(true);
+  here.environmentId = 'new-shop';
+  fs.writeFileSync(path.join(directory, 'environment-id'), here.environmentId);
+  write(here.url, 456);
+  expect((await plans()).ok).toBe(true);
+  expect(here.calls).toEqual(['orchestrator_capabilities', 'orchestrator_capabilities']);
+});
+
+it('keeps checking the first local address when a second call asks the command', async () => {
+  const here = await listener();
+  write(here.url);
+  const transport = createDefaultT3McpTransport();
+  const challenged = Promise.withResolvers<void>();
+  const discovered = Promise.withResolvers<string | null>();
+  transport.issueSessionToken = async () => {
+    challenged.resolve();
+    await discovered.promise;
+    return { token: 'synthetic' };
+  };
+  client = new T3McpClient({ t3DataDir: directory, t3CliBin: cli }, transport);
+  const first = plans();
+  await challenged.promise;
+  // T3 closes while the first call waits for its token. Another listener takes the port.
+  fs.unlinkSync(runtime);
+  here.environmentId = 'other';
+  const discover = transport.resolveMcpUrl;
+  transport.resolveMcpUrl = config => {
+    const next = discover(config);
+    discovered.resolve(next);
+    return next;
+  };
+  await Promise.all([first, plans()]);
+  expect(await discovered.promise).toBe(relay);
+  expect(here.auth).toEqual([undefined]);
+  expect(here.calls).toEqual([]);
 });
