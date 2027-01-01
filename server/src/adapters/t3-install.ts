@@ -33,13 +33,18 @@ export function configuredCommandMissing(file: string): string {
  * Which run of T3 has this data folder, from the file T3 writes as it starts and removes as it ends. Another run can be
  * another version, and has read its settings anew. Empty while T3 is closed.
  */
-export function t3Run({ t3DataDir }: Pick<RuntimeConfig, 't3DataDir'>): string {
-  if (!t3DataDir) return '';
+export function t3Run(config: Pick<RuntimeConfig, 't3DataDir'>): string {
+  return t3Runtime(config)?.run ?? '';
+}
+
+/** Undefined when absent, null when present but unreadable. A partial write can hide a local origin. */
+export function t3Runtime({ t3DataDir }: Pick<RuntimeConfig, 't3DataDir'>) {
+  if (!t3DataDir) return undefined;
   try {
-    const { pid, startedAt } = JSON.parse(fs.readFileSync(path.join(t3DataDir, 'server-runtime.json'), 'utf8')) as Record<string, unknown>;
-    return `${pid} ${startedAt}`;
-  } catch {
-    return '';
+    const { pid, startedAt, origin } = JSON.parse(fs.readFileSync(path.join(t3DataDir, 'server-runtime.json'), 'utf8')) as Record<string, unknown>;
+    return { run: `${pid} ${startedAt}`, origin: typeof origin === 'string' ? origin : undefined };
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : null;
   }
 }
 

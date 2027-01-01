@@ -1,9 +1,13 @@
 import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import type { RuntimeConfig } from '../types.js';
 import { askerStillIn, SIGNED_OUT } from '../access/asker.js';
 import { t3CliBaseArgs, t3CliProblem } from '../adapters/t3-cli.js';
-import { t3ProfileProblem } from '../config.js';
+import { t3Runtime } from '../adapters/t3-install.js';
+import { isExecutableFile, t3ProfileProblem } from '../config.js';
+import { environmentId } from '../t3-host/types.js';
 import { clientName } from '../this-computer.js';
 
 const execFileAsync = promisify(execFile);
@@ -14,6 +18,7 @@ const URL_CACHE_TTL_MS = 60_000;
 const AUTH_REFRESH_MARGIN_MS = 2 * 60_000;
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 const DEFAULT_CALL_TIMEOUT_MS = 8_000;
+const END_SESSION_MS = 1500;
 
 export interface T3McpHttpResponse {
   status: number;
@@ -27,8 +32,11 @@ export interface T3McpAuthSession {
   expiresAtMs?: number | null;
 }
 
+type McpConfig = Pick<RuntimeConfig, 't3CliBin' | 't3DataDir' | 't3BoundEnvironmentId'>;
+
 export interface T3McpTransport {
-  resolveMcpUrl(config: Pick<RuntimeConfig, 't3CliBin' | 't3DataDir'>): Promise<string | null>;
+  verifyEndpoint?(config: McpConfig, url: string, timeoutMs: number): Promise<void>;
+  resolveMcpUrl(config: McpConfig): Promise<string | null>;
   issueSessionToken?(config: Pick<RuntimeConfig, 't3CliBin' | 't3DataDir'>): Promise<T3McpAuthSession | null>;
   revokeSession?(config: Pick<RuntimeConfig, 't3CliBin' | 't3DataDir'>, sessionId: string): Promise<void>;
   readonly authOnChallenge?: boolean;
@@ -126,7 +134,19 @@ async function readRpcBody(response: Response, expectedId?: number): Promise<str
   }
 }
 
+// Undefined leaves discovery to the command. A file in the middle of a write must wait.
+function localOrigin(config: McpConfig): string | null | undefined {
+  const runtime = t3Runtime(config);
+  if (!runtime) return runtime;
+  const origin = runtime.origin && isSafeMcpUrl(runtime.origin);
+  if (!origin || !isLoopbackUrl(origin)) return undefined;
+  const url = new URL(origin);
+  return url.pathname === '/' && !url.search && !url.hash ? url.origin : undefined;
+}
+
 export function createDefaultT3McpTransport(): T3McpTransport {
+  // A later discovery must not turn off the check for an earlier call still waiting for its token.
+  const localUrls = new Set<string>();
   let plainEndpoint = false;
   return {
     // Older CLIs return a bare URL for local sessions. Negotiate credentials
@@ -137,11 +157,26 @@ export function createDefaultT3McpTransport(): T3McpTransport {
       const base = t3CliBaseArgs(config);
       // A folder the command cannot be pointed at would give the URL of another T3.
       if (!base) return null;
+      const useLocal = (origin: string | null) => {
+        const bin = config.t3CliBin;
+        const installed = bin.includes(path.sep) ? isExecutableFile(bin)
+          : process.env.PATH?.split(path.delimiter).some(dir => isExecutableFile(path.join(dir, bin)));
+        if (!origin || !installed) return null;
+        const url = origin + '/mcp';
+        localUrls.add(url);
+        plainEndpoint = true;
+        return url;
+      };
+      const here = localOrigin(config);
+      if (here !== undefined) return useLocal(here);
       for (const args of [['mcp', 'url', ...base], ['mcp', 'url', ...base, '--json']]) {
         try {
           const { stdout } = await execFileAsync(config.t3CliBin, args, {
             timeout: 5_000, maxBuffer: MAX_CLI_BYTES,
           });
+          // T3 can start while the command is running and print a relay for a local server.
+          const started = localOrigin(config);
+          if (started !== undefined) return useLocal(started);
           const trimmed = stdout.trim();
           const plain = isSafeMcpUrl(trimmed.split(/\r?\n/)[0]);
           if (plain) {
@@ -158,6 +193,25 @@ export function createDefaultT3McpTransport(): T3McpTransport {
         }
       }
       return null;
+    },
+
+    // A cached port can belong to another program, even between a 401 and issuing a token.
+    async verifyEndpoint(config, url, timeoutMs) {
+      const origin = localOrigin(config);
+      const direct = localUrls.has(url);
+      if (!direct && origin === undefined) return;
+      if (!direct || !origin || !config.t3DataDir || url !== origin + '/mcp' || t3ProfileProblem(config)) {
+        throw new Error('The local T3 endpoint changed.');
+      }
+      const id = environmentId.parse(readFileSync(path.join(config.t3DataDir, 'environment-id'), 'utf8').trim());
+      const response = await fetch(origin + '/.well-known/t3/environment', {
+        headers: { Accept: 'application/json', 'x-t3-orchestration-protocol': '2' },
+        redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
+      });
+      const body = await readRpcBody(response);
+      if (response.status !== 200 || environmentId.parse(JSON.parse(body)?.environmentId) !== id) {
+        throw new Error('The local T3 identity changed.');
+      }
     },
 
     async issueSessionToken(config) {
@@ -243,7 +297,7 @@ export function createDefaultT3McpTransport(): T3McpTransport {
 
     async endSession(url, headers) {
       const response = await fetch(url, {
-        method: 'DELETE', headers, redirect: 'error', signal: AbortSignal.timeout(1500),
+        method: 'DELETE', headers, redirect: 'error', signal: AbortSignal.timeout(END_SESSION_MS),
       });
       await response.body?.cancel();
     },
@@ -500,6 +554,7 @@ function extractToolPayload<T>(result: unknown): { ok: true; data: T } | { ok: f
 export class T3McpClient {
   private readonly transport: T3McpTransport;
   private cachedUrl: { url: string; fetchedAtMs: number } | null = null;
+  private runtime?: ReturnType<typeof t3Runtime>;
   private cachedAuth: T3McpAuthSession | null = null;
   private initialized = false;
   private mcpSessionId: string | null = null;
@@ -510,14 +565,23 @@ export class T3McpClient {
   private inFlightInit: Promise<InitResult> | null = null;
 
   constructor(
-    private readonly config: Pick<RuntimeConfig, 't3CliBin' | 't3DataDir'>,
+    private readonly config: McpConfig,
     transport?: T3McpTransport
   ) {
     this.transport = transport ?? createDefaultT3McpTransport();
   }
 
-  private async resolveUrl(force = false): Promise<string | null> {
-    if (!force && this.cachedUrl && Date.now() - this.cachedUrl.fetchedAtMs < URL_CACHE_TTL_MS) {
+  private async resolveUrl(): Promise<string | null> {
+    const current = t3Runtime(this.config);
+    if (current === null) { this.cachedUrl = null; return null; }
+    // A new run can use the same port. A command-only runtime can also gain an origin.
+    if (current?.run !== this.runtime?.run || current?.origin !== this.runtime?.origin) {
+      this.cachedUrl = null;
+      this.initialized = false;
+      this.mcpSessionId = null;
+    }
+    this.runtime = current;
+    if (this.cachedUrl && Date.now() - this.cachedUrl.fetchedAtMs < URL_CACHE_TTL_MS) {
       return this.cachedUrl.url;
     }
     const url = await this.transport.resolveMcpUrl(this.config);
@@ -530,6 +594,7 @@ export class T3McpClient {
       this.cachedUrl = null;
       return null;
     }
+    this.runtime = t3Runtime(this.config);
     this.cachedUrl = { url: safe, fetchedAtMs: Date.now() };
     return safe;
   }
@@ -605,13 +670,13 @@ export class T3McpClient {
         (this.cachedAuth || (!this.transport.authOnChallenge && !isLoopbackUrl(url)))) {
       token = await this.ensureAuthToken(false);
     }
-    if (changes && !askerStillIn()) return { ok: false, error: SIGNED_OUT, rejected: true };
-
     const doPost = async (authToken: string | null) =>
       this.transport.postJson(url, this.buildHeaders(authToken, includeSession), body, timeoutMs);
 
     let res: T3McpHttpResponse;
     try {
+      await this.transport.verifyEndpoint?.(this.config, url, timeoutMs);
+      if (changes && !askerStillIn()) return { ok: false, error: SIGNED_OUT, rejected: true };
       res = await doPost(token);
     } catch (err) {
       this.cachedUrl = null;
@@ -629,6 +694,7 @@ export class T3McpClient {
       const freshToken = await this.ensureAuthToken(true);
       if (freshToken && !includeSession) {
         try {
+          await this.transport.verifyEndpoint?.(this.config, url, timeoutMs);
           res = await doPost(freshToken);
         } catch (err) {
           this.cachedUrl = null;
@@ -735,7 +801,11 @@ export class T3McpClient {
     const headers = this.buildHeaders(this.cachedAuth?.token ?? null, true);
     this.initialized = false;
     this.mcpSessionId = null;
-    await this.transport.endSession(this.cachedUrl.url, headers).catch(() => {});
+    const { url } = this.cachedUrl;
+    try {
+      await this.transport.verifyEndpoint?.(this.config, url, END_SESSION_MS);
+      await this.transport.endSession(url, headers);
+    } catch { /* Never send cleanup credentials to a replacement listener. */ }
   }
 
   private async invoke<T>(
@@ -745,7 +815,7 @@ export class T3McpClient {
     // An endpoint found before T3 turned out to be another profile, or became unidentifiable, is not used.
     const refused = t3ProfileProblem(this.config);
     if (refused) return { ok: false, error: refused, unavailable: true, unreachable: true };
-    const url = await this.resolveUrl(false);
+    const url = await this.resolveUrl();
     if (!url) {
       // The `t3` command cannot be pointed at the T3 folder this server reads, so it gives no endpoint.
       if (!t3CliBaseArgs(this.config)) return { ok: false, error: t3CliProblem(this.config), unavailable: true, unreachable: true };
