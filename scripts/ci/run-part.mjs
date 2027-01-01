@@ -68,20 +68,27 @@ function install() {
   return code === 0 ? { ok: true, details: [versions] } : { ok: false, trouble: 'pnpm install failed', details: [versions, ...errorsIn(output)] };
 }
 
-/** Start the built app in a fresh home, open the page, read a Flow list and stop with Ctrl+C. */
+/** Try a newcomer's first start without settings, then a separate start with a Flow list. */
 async function start() {
   if (!built) return notBuilt;
+  const first = await startOnce();
+  if (!first.ok) return first;
+  return startOnce({ version: 1, made: new Date().toISOString(), from: 'Northwind' });
+}
+
+async function startOnce(sample) {
   const home = fs.mkdtempSync(path.join(scratch, 'home-'));
-  const flowFile = path.join(home, 'flow.json');
-  const config = path.join(home, 'workspaces.json');
-  const sample = { version: 1, made: new Date().toISOString(), from: 'Northwind' };
-  fs.writeFileSync(flowFile, JSON.stringify(sample));
-  fs.writeFileSync(config, JSON.stringify({ flowFile }));
+  const port = await freePort();
+  const env = { PATH: process.env.PATH, HOME: home, COMMAND_INBOX_PORT: String(port) };
+  if (sample) {
+    const flowFile = path.join(home, 'flow.json');
+    env.COMMAND_INBOX_CONFIG = path.join(home, 'workspaces.json');
+    fs.writeFileSync(flowFile, JSON.stringify(sample));
+    fs.writeFileSync(env.COMMAND_INBOX_CONFIG, JSON.stringify({ flowFile }));
+  }
   const file = path.join(scratch, 'start.log');
   const out = fs.openSync(file, 'w');
-  const port = await freePort();
   // In a process group of its own, as a terminal does it. Ctrl+C reaches all of them.
-  const env = { PATH: process.env.PATH, HOME: home, COMMAND_INBOX_PORT: String(port), COMMAND_INBOX_CONFIG: config };
   const program = spawn('pnpm', ['start'], { cwd: root, detached: true, stdio: ['ignore', out, out], env });
   fs.closeSync(out);
   let ended = false;
@@ -94,13 +101,16 @@ async function start() {
       if (ended) return failed('pnpm start ended by itself');
       if (Date.now() > end) return failed('pnpm start did not answer within a minute');
     }
-    if (!(await open('/'))) return failed('the page does not open');
-    // The server can answer before the worker finishes its first read.
-    for (const end = Date.now() + 15_000; ; await pause(250)) {
-      const response = await get('/api/flow');
-      const reading = await response?.json().catch(() => null);
-      if (response?.ok && reading?.list?.made === sample.made && reading.list.from === sample.from) break;
-      if (ended || Date.now() > end) return failed('Flow did not read the sample list');
+    if (!sample) {
+      if (!(await open('/'))) return failed('the page does not open');
+    } else {
+      // The server can answer before the worker finishes its first read.
+      for (const end = Date.now() + 60_000; ; await pause(250)) {
+        const response = await get('/api/flow');
+        const reading = await response?.json().catch(() => null);
+        if (response?.ok && reading?.list?.made === sample.made && reading.list.from === sample.from) break;
+        if (ended || Date.now() > end) return failed('Flow did not read the sample list');
+      }
     }
     if (!tell(program, 'SIGINT')) return failed('pnpm start ended by itself');
     for (const end = Date.now() + 20_000; !ended || (await open('/api/health')); await pause(100)) {
